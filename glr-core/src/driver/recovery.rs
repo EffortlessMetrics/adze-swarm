@@ -969,6 +969,27 @@ impl Driver<'_> {
                 unscanned.push((index, own));
             }
             search.stopped = stopped;
+            // As in a plain parse, ask the scanner for any token if nothing
+            // else fits.
+            if self.tokens_per_stack
+                && scans.is_empty()
+                && !unscanned.is_empty()
+                && unscanned.iter().all(|(_, own)| own.is_none())
+                && let Some(scanner) = search.scanner.as_deref_mut()
+            {
+                unscanned.retain(|(index, _)| {
+                    let (Some(head), Some(&top)) = (state.heads.get(*index), tops.get(*index))
+                    else {
+                        return true;
+                    };
+                    let any = self.scan_branch(scanner, head, top, search.input, pos, Scan::Any);
+                    let Some((token, after)) = any else {
+                        return true;
+                    };
+                    scans.push((token, *index, after));
+                    false
+                });
+            }
             // A scanner token is only for the stacks whose scan gave it.
             let mut groups: Vec<Group> = Vec::new();
             for (token, index, _) in &scans {

@@ -127,7 +127,9 @@ fn alias_names(grammar: &Grammar, production: usize) -> &[Option<String>] {
     let sequence = u16::try_from(production)
         .ok()
         .and_then(|id| grammar.alias_sequences.get(&ProductionId(id)));
-    let names = sequence.map_or(&[][..], |sequence| &sequence.aliases);
+    let names = sequence
+        .map(|sequence| sequence.aliases.as_slice())
+        .unwrap_or_default();
     let last = names.iter().rposition(Option::is_some);
     last.and_then(|last| names.get(..=last)).unwrap_or_default()
 }

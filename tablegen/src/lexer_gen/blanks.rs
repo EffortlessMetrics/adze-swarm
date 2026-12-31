@@ -108,6 +108,14 @@ impl Blanks {
                 let Some(search) = follow(&candidates.eligible, &automata, separated) else {
                     continue;
                 };
+                // Only the plain search tells a keyword from a longer word.
+                let keyword = |candidate: &LexCandidate| {
+                    candidate.text_len.is_some()
+                        && search.complete.contains(&Some(candidate.symbol_index))
+                };
+                if candidates.word_boundary.is_some() && candidates.eligible.iter().any(keyword) {
+                    continue;
+                }
                 let next = known.len();
                 *slot = Some(*known.entry(search).or_insert(next));
             }

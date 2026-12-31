@@ -22,7 +22,12 @@ imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(behind, "/grammar_behind/parser_behind.rs");
+imported!(bounds, "/grammar_bounds/parser_bounds.rs");
 imported!(breaks, "/grammar_breaks/parser_breaks.rs");
+imported!(
+    forked_breaks,
+    "/grammar_forked_breaks/parser_forked_breaks.rs"
+);
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
@@ -49,7 +54,9 @@ imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_behind() -> *const ();
+    fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
+    fn tree_sitter_forked_breaks() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
@@ -1425,21 +1432,46 @@ fn repetitions_are_joined_as_in_tree_sitter() {
 /// An extra that a rule needs, and a token that the scanner did not offer.
 #[test]
 fn a_state_that_expects_a_comment_does_not_skip_it() {
-    let language = unsafe { LanguageFn::from_raw(tree_sitter_breaks) };
-    same!(
-        breaks,
-        language,
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_breaks) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_breaks) };
+            same!(breaks, plain, $($source),+);
+            same!(forked_breaks, forked, $($source),+);
+        };
+    }
+    both!(
         "let a #x#",
         "let a #x# let b = c;",
         "let a = b #x# #y# c",
         "#x# let #y# a;",
-        "a @ b",
+        "a @ b <c> @",
         "(@ 12 @ #x# 3) @",
         "\"x ~\n  y\" a ~\n b",
         "\" ~\n ~\n\" \"~\n~\n#x\"",
     );
-    let document = breaks::parse_document("let a #x#;").unwrap();
-    assert!(!document.diagnostics().is_empty());
+    // Beside a mistake, the scanner is asked for the same tokens.
+    for (source, expected) in [("let a #x#;", ";"), ("a @ b ? c @ d", "?")] {
+        for document in [
+            breaks::parse_document(source).unwrap(),
+            forked_breaks::parse_document(source).unwrap(),
+        ] {
+            let mistakes: Vec<_> = (document.diagnostics().iter())
+                .map(|mistake| &source[mistake.byte_span()])
+                .collect();
+            assert_eq!(mistakes, [expected]);
+        }
+    }
+}
+
+#[test]
+fn a_separator_of_letters_does_not_split_a_word() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_bounds) };
+    same!(bounds, language, "@abc", "@ a");
+    for bad in ["abc", "abcbc", "ab bc"] {
+        let document = bounds::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
 }
 
 #[cfg(feature = "go")]

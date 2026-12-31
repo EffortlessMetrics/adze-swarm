@@ -410,7 +410,7 @@ impl<'a> States<'a> {
             return *known;
         }
         let own = [StateId(first)];
-        let states = self.twins.get(&first).map_or(&own[..], |twins| twins);
+        let states = self.twins.get(&first).map_or(own.as_slice(), |twins| twins);
         let rule = self.only_unit(states);
         self.skipped.borrow_mut().insert(first, rule);
         rule
