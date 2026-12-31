@@ -145,6 +145,10 @@ Changes for the release after 0.10.0.
     the level of that rule decides, as for definitions in jq.
   - No white space is skipped in front of a token that can match nothing, so
     BibTeX refuses `@article{ key}`.
+- The parser of an imported grammar no longer refuses valid input when one
+  reading accepts it and another reads its end again without success. Most
+  MATLAB files failed with "too many reductions without a token" since the
+  change for `reserved` word sets below, and a few before it (#876).
 - In imported grammars, a stray token can no longer hide the text behind it. Kotlin
   accepted `val x = 1 }` and everything that followed, without an error (#876).
 - Imported grammars without ambiguity keep a token through the reductions in front
