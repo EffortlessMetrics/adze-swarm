@@ -26,8 +26,9 @@ Changes for the release after 0.10.0.
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
   accepts, two are refused. All other trees have equal nodes, except that the
-  root starts elsewhere in a few Haskell files. Perl, Verilog and Markdown
-  remain refused, with the reason. The [compatibility
+  root starts elsewhere in a few Haskell files. The block grammar of Markdown is
+  accepted too, with equal trees for 400 of 400 files. Perl, Verilog and
+  Markdown's inline grammar remain refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time

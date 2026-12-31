@@ -351,6 +351,7 @@ range and anonymous token agrees.
 | D | yes | 50 of 50 valid files | Nothing in this sample. |
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
+| Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. The grammar for inline text is refused, see below. |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
 with `glr` on source packages of a Linux distribution. Few or no files were at
@@ -361,8 +362,11 @@ The import refuses three grammars, with an error that names the reason:
 
 - Perl and Verilog have a token that can match nothing. There, Tree-sitter's
   lexer never reads some of the other tokens, and Adze's lexer would.
-- A token of Markdown lists every HTML entity, which is too large for the
-  generated lexer.
+- The inline grammar of Markdown, for emphasis, links and code spans, leaves
+  most decisions open and asks its scanner for a different token in each
+  reading. Adze would choose another reading than Tree-sitter in about one file
+  of twenty. The import refuses a grammar with more than two conflicts per state
+  if some are over a scanner token. The block grammar of Markdown is accepted.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A

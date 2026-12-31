@@ -5,7 +5,9 @@ module.exports = grammar({
   extras: _ => [/[a-z ]+/],
   word: $ => $.name,
   rules: {
-    source: $ => choice(seq('a', 'bc'), seq('@', $.name)),
+    source: $ => choice(seq('a', 'bc'), seq('@', $.name), seq('@', $._never)),
+    // Matches nothing. Markdown declares such a rule.
+    _never: _ => choice(),
     name: _ => /[a-z]+/,
   },
 });
