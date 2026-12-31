@@ -261,9 +261,10 @@ fn build_table(
     let reference_states = imported.map(|(steps, interference)| {
         // Tree-sitter joins states where only a keyword and the word that it
         // is spelled like get in each other's way, or tokens in invalid text.
+        let keywords = reference_merge::keywords(steps, &merger);
         let known = |&&(added, present): &&(SymbolId, SymbolId)| {
-            steps.keywords.contains(&(added, present))
-                || steps.keywords.contains(&(present, added))
+            keywords.contains(&(added, present))
+                || keywords.contains(&(present, added))
                 || steps.harmless.contains(&(added, present))
         };
         let interference = interference.iter().filter(|pair| !known(pair));

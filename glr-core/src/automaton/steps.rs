@@ -70,6 +70,9 @@ pub struct StepPrecedences {
     /// Each keyword, paired with the word token. States where such a pair
     /// interferes still merge if the automaton is too large otherwise.
     pub keywords: BTreeSet<(SymbolId, SymbolId)>,
+    /// Pairs of a keyword and another token. Where a state offers both without
+    /// the word, Tree-sitter does not count the first one as a keyword.
+    pub rivals: BTreeSet<(SymbolId, SymbolId)>,
     /// Pairs that only interfere in invalid text. Tree-sitter joins states in
     /// spite of them.
     pub harmless: BTreeSet<(SymbolId, SymbolId)>,
