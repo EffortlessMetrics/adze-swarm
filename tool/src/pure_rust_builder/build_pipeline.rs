@@ -420,6 +420,9 @@ impl BuildPipeline {
                 );
 
                 self.check_choices(&normalized, grammar)?;
+                if self.steps.is_some() {
+                    check_contested_scanner(&normalized, grammar)?;
+                }
                 Ok(BuildTable(normalized, primary_states))
             }
             Err(e) => {
@@ -1105,6 +1108,47 @@ fn ensure_symbols_fit_automaton(grammar: &Grammar) -> Result<()> {
                 grammar.name
             )
         });
+    }
+    Ok(())
+}
+
+/// Refuse an imported grammar that leaves most of its decisions open, scanner
+/// tokens included, as the inline grammar of Markdown does. Its readings ask
+/// the scanner for different tokens at one place and get different answers.
+/// Which reading wins then depends on when Tree-sitter drops each of them, and
+/// Adze does not always drop the same ones.
+fn check_contested_scanner(table: &ParseTable, grammar: &Grammar) -> Result<()> {
+    fn leaves(cell: &ActionCell) -> (usize, usize) {
+        cell.iter()
+            .fold((0, 0), |(all, shifts), action| match action {
+                Action::Fork(branches) => {
+                    let (more, more_shifts) = leaves(branches);
+                    (all + more, shifts + more_shifts)
+                }
+                Action::Shift(_) => (all + 1, shifts + 1),
+                _ => (all + 1, shifts),
+            })
+    }
+    let cells = table.action_table.iter().flatten();
+    let conflicts = cells.filter(|cell| leaves(cell).0 > 1).count();
+    // The published grammars that agree with Tree-sitter stay below this.
+    if conflicts <= 2 * table.state_count {
+        return Ok(());
+    }
+    for external in &grammar.externals {
+        let Some(&column) = table.symbol_to_index.get(&external.symbol_id) else {
+            continue;
+        };
+        let contested = |row: &Vec<ActionCell>| {
+            let (all, shifts) = row.get(column).map_or((0, 0), leaves);
+            shifts > 0 && all > shifts
+        };
+        ensure!(
+            !table.action_table.iter().any(contested),
+            "the grammar has {conflicts} conflicts in {} states, and some are over the external token '{}'. With so many readings open at once, Adze could choose another one than Tree-sitter",
+            table.state_count,
+            external.name
+        );
     }
     Ok(())
 }

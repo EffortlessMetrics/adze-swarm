@@ -264,6 +264,10 @@ impl Lowering<'_> {
             count_tokens(body, &mut uses)?;
         }
         for (name, body) in &self.source.rules {
+            if is_never(body) {
+                ensure!(name != start, "start rule '{name}' matches nothing");
+                continue;
+            }
             // A hidden name says nothing about fixed text, so Tree-sitter keeps
             // the text as an anonymous node below the rule. An alias of the
             // rule shows it.
@@ -293,7 +297,8 @@ impl Lowering<'_> {
         // two patterns to the earlier one. C relies on that to read `#include`
         // as itself and not as any directive.
         for literal in [true, false] {
-            for (name, body) in &self.source.rules {
+            let rules = self.source.rules.iter();
+            for (name, body) in rules.filter(|(_, body)| !is_never(body)) {
                 if self.rules.contains_key(name) || self.inline.contains(name) {
                     self.parts(body, literal)
                         .with_context(|| format!("in rule '{name}'"))?;
@@ -764,6 +769,10 @@ impl Lowering<'_> {
                     }
                 }
                 Ok(all)
+            }
+            // `choice()` matches nothing, so no alternative can hold the rule.
+            JsRule::Symbol { name } if self.source.rules.get(name).is_some_and(is_never) => {
+                Ok(Vec::new())
             }
             JsRule::Symbol { name } if self.inline.contains(name) => {
                 ensure!(
@@ -1363,6 +1372,12 @@ fn nonempty(hir: &Hir) -> Hir {
         // Nothing but the empty string.
         _ => Hir::fail(),
     }
+}
+
+/// Whether a rule is `choice()`. Markdown uses one to change the tokens that
+/// Tree-sitter's lexer looks for.
+fn is_never(rule: &JsRule) -> bool {
+    matches!(rule, JsRule::Choice { members } if members.is_empty())
 }
 
 fn check_productions(count: usize, owner: &str) -> Result<()> {

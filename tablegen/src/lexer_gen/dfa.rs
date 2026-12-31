@@ -16,7 +16,7 @@ use regex_automata::{
     util::primitives::StateID,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Most states one token may use. Transitions are stored as `u16`.
 const MAX_STATES: usize = 4096;
@@ -29,6 +29,10 @@ const NFA_SIZE_LIMIT: usize = 1 << 20;
 /// because that step is superlinear.
 const DFA_SIZE_LIMIT: usize = 2 << 20;
 const DETERMINIZE_SIZE_LIMIT: usize = 8 << 20;
+/// How much larger an automaton without a loop can be before its equal states
+/// are merged, which takes linear time. The HTML entities of Markdown shrink
+/// to a third.
+const MERGED_FROM: usize = 4;
 
 /// Index of the dead state in every emitted table.
 const DEAD: u16 = 0;
@@ -50,11 +54,63 @@ pub(super) struct DfaPattern {
     pub(super) max_length: usize,
 }
 
+/// Map each state to the first of those that accept the same input, or `None`
+/// if the automaton has a loop. Without one, states are equal if they report
+/// the same matches and lead to equal states, so one pass from the last states
+/// back to the first finds them all.
+fn merge_equal_states(
+    dfa: &dense::DFA<Vec<u32>>,
+    start: StateID,
+) -> Option<HashMap<StateID, StateID>> {
+    let bytes: Vec<u8> = (dfa.byte_classes().representatives(0..=u8::MAX))
+        .filter_map(|unit| unit.as_u8())
+        .collect();
+    let mut merged: HashMap<StateID, StateID> = HashMap::new();
+    let mut known: HashMap<(bool, bool, Vec<StateID>), StateID> = HashMap::new();
+    let mut open = HashSet::new();
+    let mut pending = vec![(start, false)];
+    while let Some((state, expanded)) = pending.pop() {
+        if merged.contains_key(&state) {
+            continue;
+        }
+        if dfa.is_dead_state(state) || dfa.is_quit_state(state) {
+            merged.insert(state, state);
+            continue;
+        }
+        let targets = bytes.iter().map(|&byte| dfa.next_state(state, byte));
+        if expanded {
+            let targets = targets.map(|target| merged.get(&target).copied());
+            let row = targets.collect::<Option<Vec<_>>>()?;
+            let ends = dfa.is_match_state(dfa.next_eoi_state(state));
+            let key = (dfa.is_match_state(state), ends, row);
+            merged.insert(state, *known.entry(key).or_insert(state));
+            open.remove(&state);
+        } else if open.insert(state) {
+            pending.push((state, true));
+            for target in targets.filter(|target| !merged.contains_key(target)) {
+                if open.contains(&target) {
+                    return None;
+                }
+                pending.push((target, false));
+            }
+        }
+    }
+    Some(merged)
+}
+
 impl DfaPattern {
     pub(super) fn lower(pattern: &str) -> Option<Self> {
+        Self::lower_as(pattern, false).or_else(|| Self::lower_as(pattern, true))
+    }
+
+    fn lower_as(pattern: &str, merge: bool) -> Option<Self> {
+        let larger = if merge { MERGED_FROM } else { 1 };
         let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
         let properties = hir.properties();
         if properties.minimum_len()? == 0 || !properties.look_set().is_empty() {
+            return None;
+        }
+        if merge && properties.maximum_len().is_none() {
             return None;
         }
         let nfa = thompson::Compiler::new()
@@ -76,8 +132,8 @@ impl DfaPattern {
                     })
                     .accelerate(false)
                     .minimize(false)
-                    .dfa_size_limit(Some(DFA_SIZE_LIMIT))
-                    .determinize_size_limit(Some(DETERMINIZE_SIZE_LIMIT)),
+                    .dfa_size_limit(Some(DFA_SIZE_LIMIT * larger))
+                    .determinize_size_limit(Some(DETERMINIZE_SIZE_LIMIT * larger)),
             )
             .build_from_nfa(&nfa)
             .ok()?;
@@ -85,12 +141,19 @@ impl DfaPattern {
             .start_state_forward(&Input::new("").anchored(Anchored::Yes))
             .ok()?;
 
+        let merged = if merge {
+            merge_equal_states(&dfa, start)?
+        } else {
+            HashMap::new()
+        };
+
         // Renumber reachable states breadth-first so the emitted tables do
         // not depend on the automaton's internal layout. Dead is always 0,
         // and each state's row is pushed in the order its id was assigned.
         let mut ids: BTreeMap<StateID, u16> = BTreeMap::new();
         let mut queue: VecDeque<StateID> = VecDeque::new();
         let mut intern = |state: StateID, queue: &mut VecDeque<StateID>| -> Option<u16> {
+            let state = merged.get(&state).copied().unwrap_or(state);
             if dfa.is_dead_state(state) {
                 return Some(DEAD);
             }
@@ -441,8 +504,33 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(DfaPattern::lower(r"[01]*1[01]{14}").is_none());
         assert!(DfaPattern::lower(r"\p{L}{1,40}\d{1,40}\p{L}{1,40}").is_none());
+        // Without a loop, equal states are merged first.
+        assert!(DfaPattern::lower(r"[01]{1,15}1[01]{14}").is_none());
         // Generous bound: the limits stop work long before minutes pass.
         assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_long_list_of_words_is_merged_to_fit() {
+        // Markdown has a token like this one, for the HTML entities.
+        let word = |number: usize| -> String {
+            let scrambled = number * 7919 % 17576;
+            let letters = [scrambled % 26, scrambled / 26 % 26, scrambled / 676];
+            let head: String = letters
+                .iter()
+                .map(|&at| char::from(b'a' + at as u8))
+                .collect();
+            format!("{head}acutecap;")
+        };
+        let words: Vec<String> = (0..1300).map(word).collect();
+        let pattern = format!("&({})", words.join("|"));
+        assert_eq!(DfaPattern::lower_as(&pattern, false), None);
+        let lowered = DfaPattern::lower(&pattern).expect("fits when merged");
+        for word in &words {
+            let text = format!("&{word}x");
+            assert_eq!(lowered.match_len(text.as_bytes()), Some(text.len() - 1));
+        }
+        assert_eq!(lowered.match_len(b"&aaaacutecap"), None);
     }
 
     #[test]

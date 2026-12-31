@@ -424,6 +424,18 @@ fn an_import_reports_what_it_cannot_represent() {
             "more than 255 children",
         ),
         ("", "a: $ => prec.dynamic(70000, same('a'))", "out of range"),
+        (
+            "",
+            "a: $ => same(choice())",
+            "start rule 'a' matches nothing",
+        ),
+        // Every operator can follow or end every other operation, and the
+        // scanner finds one of them.
+        (
+            "conflicts: $ => [[$.a]], externals: $ => [$.sum],",
+            "a: $ => choice('x', ...[$.sum, ...'-*/%&|^+=!?~:'.split('')].map(same).map(operator => seq($.a, operator, $.a)))",
+            "over the external token 'sum'",
+        ),
     ] {
         let result = import(&grammar(members, rules)).map(|_| ());
         let error = format!("{:#}", result.expect_err(rules));
