@@ -344,6 +344,7 @@ range and anonymous token agrees.
 | PowerShell | yes | 86 of 86 valid files | Nothing in this sample. |
 | Fortran | yes | 56 of 56 valid files | Nothing in this sample. |
 | D | yes | 50 of 50 valid files | Nothing in this sample. |
+| Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
@@ -351,12 +352,12 @@ with `glr` on source packages of a Linux distribution. Few or no files were at
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-The import refuses four grammars, with an error that names the reason:
+The import refuses three grammars, with an error that names the reason:
 
 - Perl and Verilog have a token that can match nothing. There, Tree-sitter's
   lexer never reads some of the other tokens, and Adze's lexer would.
-- A rule of Objective-C has more than 4,096 forms once its optional parts are
-  written out, and one of Markdown is too large in the same way.
+- A token of Markdown lists every HTML entity, which is too large for the
+  generated lexer.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A

@@ -25,8 +25,9 @@ use std::collections::{HashMap, HashSet};
 mod limit_tests;
 mod twin_order;
 
-/// Alternatives of one rule after expanding its choices.
-const MAX_PRODUCTIONS: usize = 4096;
+/// Alternatives of one rule after expanding its choices. A method of
+/// Objective-C has more than 4,096.
+const MAX_PRODUCTIONS: usize = 1 << 16;
 /// Inline rules may refer to each other, but only to this depth.
 const MAX_INLINE_DEPTH: usize = 32;
 /// Children of one production, as in the generated tables.

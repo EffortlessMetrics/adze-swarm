@@ -17,10 +17,12 @@ Changes for the release after 0.10.0.
 ### Changed
 
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
-  OCaml, SQL, PowerShell, Fortran, D, Make, Julia, F#, INI and assembly, which it
-  refused. On more than 900 real files that Tree-sitter accepts, two are refused
-  and all other trees are equal. Perl, Objective-C and Markdown remain refused,
-  and Verilog now is too, because of a token that can match nothing. The [compatibility reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
+  OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
+  assembly, which it refused. On more than 1,100 real files that Tree-sitter
+  accepts, two are refused and all other trees are equal. Perl and Markdown
+  remain refused, and Verilog now is too, because of a token that can match
+  nothing. The [compatibility
+  reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
   for nested optional parts, such as `if` with an optional `else` and no
