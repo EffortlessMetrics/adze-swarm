@@ -108,6 +108,13 @@ Changes for the release after 0.10.0.
   slowest rejected files of an imported SQL and an imported Fortran grammar, of
   20 to 165 KB, took up to 1 second in an optimized build and now take up to
   half a second. Trees and errors are unchanged (#875).
+- Very long damaged text and long white space take time in proportion to their
+  length. With `glr`, 64 KB of unusable tokens took 3 seconds and now take 0.3,
+  and 32 KB of open brackets in an imported C grammar took 18 seconds and now
+  take 1. In some imported grammars, such as Bash, white space at the end of the
+  text took time by the square of its length. A run of white space inside
+  damaged text is now one node of the tree instead of one for each character
+  (#875).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).

@@ -9,6 +9,7 @@ use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod graph;
@@ -278,6 +279,29 @@ pub struct Driver<'t> {
     telemetry: Option<&'t Telemetry>,
 }
 
+/// Pieces of skipped input, in order. Error recovery copies the stacks at every
+/// step, and all of a long text can be pending, so copies share one list.
+#[derive(Clone, Default)]
+struct Skipped(Rc<Vec<NodeId>>);
+
+impl Skipped {
+    fn push(&mut self, node: NodeId) {
+        Rc::make_mut(&mut self.0).push(node);
+    }
+
+    fn into_nodes(self) -> Vec<NodeId> {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
+impl std::ops::Deref for Skipped {
+    type Target = [NodeId];
+
+    fn deref(&self) -> &[NodeId] {
+        &self.0
+    }
+}
+
 /// GLR parser state
 struct GlrState {
     /// Tops of the live stacks, all at the same input boundary.
@@ -297,7 +321,7 @@ struct GlrState {
     tried_insertions: bool,
     /// Skipped input after the last symbol of every stack. It is laid down
     /// with the next symbol, so what is complete before it reduces first.
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
     // One branch can reach EOF with an incomplete stack while its sibling
     // reduces the entire input. Keep the first rejection until all branches
     // at that lookahead have had a chance to supply a complete root.
@@ -322,7 +346,7 @@ impl GlrState {
             repeats: 0,
             shifted_tokens: 0,
             tried_insertions: false,
-            skipped: Vec::new(),
+            skipped: Skipped::default(),
             rejected_accept: None,
         }
     }
@@ -345,7 +369,7 @@ impl GlrState {
 
     /// Lay the pending skipped input over `heads`.
     fn lay_skipped(&mut self, heads: &mut [Head]) -> Result<(), GlrError> {
-        for node in std::mem::take(&mut self.skipped) {
+        for node in std::mem::take(&mut self.skipped).into_nodes() {
             for head in &mut *heads {
                 self.graph.skip(head, node)?;
             }
