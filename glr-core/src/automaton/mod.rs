@@ -283,8 +283,9 @@ fn build_table(
                 || keywords.contains(&(present, added))
                 || steps.harmless.contains(&(added, present))
         };
+        let ends = reference_merge::ends(grammar, steps, interference, eof_symbol);
         let interference = interference.iter().filter(|pair| !known(pair));
-        let interference = interference.copied().collect();
+        let interference = interference.copied().chain(ends).collect();
         reference_merge::reference_states(grammar, steps, &interference, &merger)
     });
     let reference_states = reference_states.unwrap_or_default();

@@ -420,3 +420,51 @@ fn harmless_tokens_do_not_keep_reference_states_apart() {
         ..Default::default()
     }));
 }
+
+/// Whether Tree-sitter has one state behind the `t` of `a` and of `x a last`,
+/// where only the first one can end the input. `tokens` are in its order.
+fn joined_beside_the_end(tokens: [&str; 3]) -> bool {
+    let grammar = numbered(
+        GrammarBuilder::new("ends")
+            .token("x", "x")
+            .token("t", "t")
+            .token("last", "l")
+            .rule("s", vec!["a", "last"])
+            .rule("s", vec!["a"])
+            .rule("s", vec!["x", "a", "last"])
+            .rule("a", vec!["t"])
+            .start("s")
+            .build(),
+    );
+    let id = |name: &str| {
+        let mut tokens = grammar.tokens.iter();
+        *tokens.find(|(_, token)| token.name == name).unwrap().0
+    };
+    let steps = StepPrecedences {
+        tokens: tokens.map(id).into(),
+        ..Default::default()
+    };
+    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
+    let interference = [(id("x"), id("last"))].into();
+    let imported =
+        build_imported_automaton(&grammar, &first_follow, &steps, &interference).unwrap();
+    let (table, primary) = (imported.table, imported.primary_states);
+    let next = |state, token| {
+        let actions = table.actions(state, id(token));
+        let Action::Shift(state) = actions[0] else {
+            panic!("{actions:?}")
+        };
+        state
+    };
+    let alone = next(table.initial_state, "t");
+    let behind = next(next(table.initial_state, "x"), "t");
+    primary[usize::from(alone.0)] == primary[usize::from(behind.0)]
+}
+
+/// Tree-sitter takes the end of the input for the lexer's first token when it
+/// asks whether tokens get in each other's way.
+#[test]
+fn the_end_of_the_input_interferes_like_the_first_token() {
+    assert!(joined_beside_the_end(["t", "x", "last"]));
+    assert!(!joined_beside_the_end(["x", "t", "last"]));
+}

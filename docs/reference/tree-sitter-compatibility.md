@@ -280,31 +280,44 @@ Declare a level when the grouping matters.
 
 #### Ties in an imported grammar
 
-A parser built from a `grammar.js` or `grammar.json` breaks ties as
-Tree-sitter does, because its authors tested against that choice. In C, for
-example, `(a)(b)` is a call and not a cast. The selection reason is
-`TreeSitterOrder`. To find that choice, Adze repeats the order in which
-Tree-sitter's parser handles its stacks, with the same limits. After error
-recovery, or if that takes too many steps, Adze's own order decides.
+A parser built from a `grammar.js` or `grammar.json` takes the steps of
+Tree-sitter's parser, with the same limits. Its authors tested the grammar
+against the choices that come out of them. In C, for example, `(a)(b)` is a call
+and not a cast. The parser follows at most 6 readings and stores 8 ways down from
+one stack entry, so it needs far less time and memory than one that keeps every
+reading.
+
+`document.ambiguities()` still lists the other readings, with `TreeSitterOrder`
+as the reason for a choice between equal ones. The first call parses the text
+again and keeps every reading this time, so it can take longer than the parse
+did. The JSON form of a document lists them too, so writing it makes that call.
+The list is empty if the text has more readings than the
+[built-in limit](api.md#limit-for-ambiguous-input) allows.
+
+Inside `adze::ambiguity_budget::with_ambiguity_limit`, the parser keeps every
+reading from the start, because the limit counts them. It then finds
+Tree-sitter's choice by repeating the steps on the finished parse. The same
+happens to text with a mistake, and if a text takes too many steps. If that
+search gives up too, Adze's own order decides.
 
 Some grammars leave most decisions open and ask their scanner for a different
 token in each reading, as the inline grammar of Markdown does. There, no choice
-among finished trees repeats what Tree-sitter's limits drop on the way. The
-parser of such a grammar takes Tree-sitter's steps from the first token on, so
-it finds one tree and reports no ambiguities. The import chooses this for a
-grammar with more conflicts than states if more than one state of 200 has
-several ways to go on with two or more scanner tokens, and for one with twice as
-many conflicts if any is over a scanner token. If a text takes too many steps,
-the parse ends with an error, because Adze's own order would give another tree.
+among finished trees repeats what Tree-sitter's limits drop on the way. Such a
+parser only takes Tree-sitter's steps, so it reports no ambiguities and has no
+use for a limit. The import chooses this for a grammar with more conflicts than
+states if more than one state of 200 has several ways to go on with two or more
+scanner tokens, and for one with twice as many conflicts if any is over a scanner
+token. If a text takes too many steps, the parse ends with an error, because
+Adze's own order would give another tree.
 
 A score from `prec.dynamic` counts only where Tree-sitter counts it. If a
 hidden rule has one part and the parser has no other choice behind that part,
 Tree-sitter leaves out the rule and its score.
 
-The highest total score still wins first. Tree-sitter can lose that reading,
-because it follows at most 6 stacks and stores 8 ways down from one stack
-entry. Adze keeps it, so the trees differ there. In Go this happens in a
-parameter list with ten or more entries.
+Where it follows every reading, Adze keeps the one with the highest total score.
+Tree-sitter can lose that reading to its limits, so a lower ambiguity limit can
+change the tree of such a text. In Go this happens in a parameter list with ten
+or more entries.
 
 In a comparison of random imported grammars without scores, the trees matched
 on 950 of 954 ambiguous inputs. With scores, 427 of 431 matched. In the other
@@ -337,7 +350,7 @@ range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 242 of 242 valid files | Nothing in this sample. |
-| Go | yes | 116 of 119 valid files | A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
+| Go | yes | 400 of 400 valid files | Nothing in this sample. |
 | JavaScript | yes | 399 of 399 valid files | Nothing in this sample. |
 | Python | yes | 120 of 120 files | Nothing in this sample. |
 | PHP | yes | 109 of 109 files | Nothing in this sample. |
@@ -353,7 +366,7 @@ range and anonymous token agrees.
 | Ruby | yes | 39 of 39 files | Nothing in this sample. |
 | C# | yes | 316 of 316 valid files | Nothing in this sample. |
 | Bash | yes | 860 of 860 valid files | Tree-sitter refuses a file that ends with a line continuation. Adze accepts it. |
-| C++ | yes | 584 of 586 valid files | Where seven or more readings stay open, one with a higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
+| C++ | yes | 652 of 652 valid files | Nothing in this sample. |
 | Kotlin | yes | 194 of 194 valid files | Nothing in this sample. |
 | Swift | yes | 85 of 85 valid files | Nothing in this sample. |
 | Haskell | yes | 239 of 239 valid files | Nothing in this sample. |
@@ -370,8 +383,8 @@ range and anonymous token agrees.
 | Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. |
 | Markdown, inline text | yes | 894 of 894 valid files | Nothing in this sample. Its parser takes [Tree-sitter's own steps](#ties-in-an-imported-grammar). |
 
-The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
-with `glr` on source packages of a Linux distribution. Few or no files were at
+The Go, JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were
+counted with `glr` on source packages of a Linux distribution. Few or no files were at
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 

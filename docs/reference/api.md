@@ -185,6 +185,8 @@ when it would keep more than about a million extra stack links and readings.
 `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit for the parses
 that one closure starts on the current thread. See
 [how large an input can I accept](known-limitations.md#how-large-an-input-can-i-accept).
+The parser of an [imported grammar](tree-sitter-compatibility.md#ties-in-an-imported-grammar)
+follows only a few readings of valid text, so it reaches a limit only if you set one.
 
 ## Feature Flags
 

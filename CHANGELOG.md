@@ -22,6 +22,15 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- The parser of an imported grammar takes Tree-sitter's own steps on valid text
+  instead of keeping every reading and choosing among them. In optimized builds,
+  large files of Go, C++, Kotlin, Java and Python parse 2 to 13 times faster, and
+  languages with little ambiguity as fast as before. `document.ambiguities()`
+  lists the same readings as before. It now looks for them when it is first
+  called, which takes about as long as the whole parse used to. Inside
+  `with_ambiguity_limit` nothing changes. A few texts get another tree, the one
+  that Tree-sitter has, because it drops the reading with the higher score: a Go
+  parameter list with ten or more entries, and some nested C++ templates (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
@@ -119,10 +128,6 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
-- The parser of an imported grammar no longer refuses valid input when one
-  reading accepts it and another reads its end again without success. Most
-  MATLAB files failed with "too many reductions without a token" since the
-  change for `reserved` word sets below, and a few before it (#876).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides

@@ -218,11 +218,12 @@ impl Source for Live<'_> {
         start: u32,
         token: Token,
     ) -> Option<SymbolId> {
-        if self.given(start, token).is_some() {
+        let name = u32::from(self.language.keyword_capture_token);
+        if name == 0 || token.symbol == name || self.given(start, token).is_some() {
             return None;
         }
         let word = self.lex(states, state, start)?;
-        let same = (word.start, word.end) == (start, token.end) && word.kind != token.symbol;
+        let same = (word.start, word.end, word.kind) == (start, token.end, name);
         same.then(|| u16::try_from(word.kind).ok().map(SymbolId))?
     }
 

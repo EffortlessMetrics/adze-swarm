@@ -6,6 +6,9 @@
 //! links and readings, or 1,024 for each token of an input over 1,024 tokens.
 //! That can still take several seconds and more than a gigabyte. For text that
 //! you do not trust, set a lower limit with [`with_ambiguity_limit`].
+//!
+//! The parser of a grammar imported from Tree-sitter keeps 6 readings at most
+//! unless such a limit is set or the text has a mistake.
 
 use std::cell::Cell;
 
@@ -28,7 +31,10 @@ pub(crate) fn ambiguity_limit() -> usize {
 /// A parse that needs more stops. `parse` returns
 /// [`GlrStackLimit`](crate::errors::ParseErrorReason::GlrStackLimit) with the
 /// limit, and `parse_document` returns a failed document with that diagnostic.
-/// Input that stays within the limit gives the same result as without it.
+/// Input that stays within the limit gives the same result as without it. Text
+/// for a grammar imported from Tree-sitter can be an exception: without a limit
+/// its parser follows only the readings that Tree-sitter keeps, and in rare cases
+/// Tree-sitter drops the one with the highest score.
 ///
 /// The limit holds for every parse that `body` starts on this thread, and the
 /// earlier limit returns when `body` ends or panics. It does not reach threads

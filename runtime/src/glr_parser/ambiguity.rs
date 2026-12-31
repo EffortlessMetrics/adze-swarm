@@ -68,7 +68,7 @@ pub(super) struct SelectedCompleteStack {
 
 /// Keep the canonical preorder for summary keys and for selecting a winner.
 /// A comparison only needs the prefix through the first difference.
-fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
+pub(crate) fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
     enum Step<'a> {
         Edge(&'a crate::subtree::ChildEdge),
         Node(&'a Subtree),

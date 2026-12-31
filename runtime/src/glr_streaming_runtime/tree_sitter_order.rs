@@ -730,6 +730,26 @@ struct Nested {
     element: Option<StateId>,
 }
 
+/// See [`Replay::rivals`].
+fn rivals(table: &ParseTable) -> Vec<bool> {
+    let names = |rule: usize| {
+        let aliases = table.alias_sequences.get(rule);
+        let aliases = aliases.map(Vec::as_slice).unwrap_or_default();
+        let last = aliases.iter().rposition(Option::is_some);
+        aliases.iter().take(last.map_or(0, |last| last + 1))
+    };
+    let mut first: HashMap<_, (usize, bool)> = HashMap::new();
+    for (rule, syntax) in table.rules.iter().enumerate() {
+        let known = first.entry((syntax.lhs, syntax.rhs_len));
+        let known = known.or_insert((rule, false));
+        known.1 |= !names(known.0).eq(names(rule));
+    }
+    let rules = table.rules.iter();
+    rules
+        .map(|syntax| (first.get(&(syntax.lhs, syntax.rhs_len))).is_some_and(|known| known.1))
+        .collect()
+}
+
 struct Replay<'a, S> {
     table: &'a ParseTable,
     states: States<'a>,
@@ -740,6 +760,10 @@ struct Replay<'a, S> {
     /// element by `r: x`, and then joins two parts by `r: r r`. The replay does
     /// the same, because stacks can meet in between.
     continues: Vec<bool>,
+    /// Whether another rule for the same name has as many parts but gives them
+    /// other names. Where a part has one alias everywhere, Tree-sitter keeps
+    /// the alias out of its rules, so one of its states can stand for both.
+    rivals: Vec<bool>,
     /// A rule of each repetition that adds an element.
     repetitions: HashMap<SymbolId, RuleId>,
     /// Their state numbers follow those from [`Self::joined`].
@@ -773,6 +797,7 @@ impl<'a, S: Source> Replay<'a, S> {
             states,
             places,
             continues,
+            rivals: rivals(table),
             repetitions,
             nested: Vec::new(),
             tokens,
@@ -1097,6 +1122,82 @@ impl<'a, S: Source> Replay<'a, S> {
         known.copied().unwrap_or(false)
     }
 
+    /// The rule that has `children` as its parts, if a state of Tree-sitter
+    /// that stands for several reduces by `rule` on top of `base`.
+    fn own_rule(&self, base: usize, rule: RuleId, children: &Path) -> Option<RuleId> {
+        if self.rivals.get(usize::from(rule.0)) != Some(&true) {
+            return Some(rule);
+        }
+        let below = self.table_state(self.nodes.get(base)?.state);
+        let twins = self.states.twins(below).iter().copied();
+        let states = std::iter::once(below).chain(twins.filter(|twin| *twin != below));
+        for state in states {
+            let mut state = Some(state);
+            for &child in children {
+                let child = self.trees.get(child)?;
+                if child.extra {
+                    continue;
+                }
+                let symbol = SymbolId(u16::try_from(child.key.0).ok()?);
+                state = state.and_then(|state| self.step(state, symbol));
+            }
+            let Some(state) = state else { continue };
+            let known = self.reductions_like(state, rule)?;
+            if known.contains(&rule) {
+                return Some(rule);
+            }
+            if let Some(own) = known.first() {
+                return Some(*own);
+            }
+        }
+        Some(rule)
+    }
+
+    /// The state of the table behind one more part.
+    fn step(&self, state: StateId, symbol: SymbolId) -> Option<StateId> {
+        if self.places.contains_key(&symbol) {
+            return self.table.goto(state, symbol).filter(|next| next.0 != 0);
+        }
+        let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
+        pending.extend(self.table.actions(state, symbol));
+        while let Some(action) = pending.pop() {
+            match action {
+                Action::Shift(target) => return Some(*target),
+                Action::Fork(branches) => pending.extend(branches),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The reductions of a state to the name of `rule` over as many parts.
+    fn reductions_like(&self, state: StateId, rule: RuleId) -> Option<SmallVec<[RuleId; 2]>> {
+        let shape = |rule: RuleId| {
+            let syntax = self.table.rules.get(usize::from(rule.0))?;
+            Some((syntax.lhs, syntax.rhs_len))
+        };
+        let wanted = shape(rule)?;
+        let mut found: SmallVec<[RuleId; 2]> = SmallVec::new();
+        let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
+        for cell in self.table.action_table.get(usize::from(state.0))? {
+            pending.extend(cell);
+            while let Some(action) = pending.pop() {
+                match action {
+                    Action::Reduce(own) => {
+                        let element = u16::from(self.continues(*own));
+                        let own = RuleId(own.0.checked_sub(element)?);
+                        if shape(own) == Some(wanted) && !found.contains(&own) {
+                            found.push(own);
+                        }
+                    }
+                    Action::Fork(branches) => pending.extend(branches),
+                    _ => {}
+                }
+            }
+        }
+        Some(found)
+    }
+
     /// The state after two parts of a repetition, which the table does not
     /// have. These follow its own states.
     fn joined(&self, repetition: SymbolId) -> Option<StateId> {
@@ -1206,7 +1307,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 };
                 let key = (u32::from(lhs.0), span.0, span.1);
                 let rule = match rule {
-                    Some(rule) => rule,
+                    Some(rule) => self.own_rule(base, rule, &children)?,
                     // Adze has the elements of the second part in the first.
                     None => {
                         let element = self.trees.get(*children.last()?)?.rule?;
