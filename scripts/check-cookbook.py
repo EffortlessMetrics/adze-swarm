@@ -182,7 +182,7 @@ ambiguity summary: span=0..9 alternatives=2 selected=Some(0) reason=StableStruct
   alternative #0: root=SymbolId(N) span=0..9 nodes=10 cost=0 error=false
   alternative #1: root=SymbolId(N) span=0..9 nodes=10 cost=0 error=false
 valid syntax, integer out of range:
-leaf conversion failed: number too large to fit in target type at 1:5 (bytes 4..14)
+leaf conversion failed: number too large for `i32` (-2147483648 to 2147483647) at 1:5 (bytes 4..14)
 2 * 2147483648 + 3
     ^^^^^^^^^^
 syntax error:

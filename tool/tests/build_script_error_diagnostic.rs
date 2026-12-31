@@ -98,6 +98,12 @@ adze-tool = {{ path = {:?} }}
         "expected the cause exactly once; stderr:\n{stderr}"
     );
 
+    // The line of the declaration follows the cause, with a marker.
+    assert!(
+        stderr.contains("4 |     pub struct Root {}\n    | "),
+        "missing source line; stderr:\n{stderr}"
+    );
+
     // The documented entry uses Cargo's Result termination. An Err from
     // generation must reach it without a panic or a successful fallback.
     std::fs::write(

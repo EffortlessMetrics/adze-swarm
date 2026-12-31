@@ -22,7 +22,7 @@ def check_typed(case, stdout, stderr):
         expected = b"retries=3\ntargets=api,worker\ntimeout_seconds=30\n"
         require(stdout.replace(b"\r\n", b"\n") == expected and not stderr, "wrong policy values")
     else:
-        diagnostic = (b"leaf conversion failed: number too large to fit in target type at 1:11 (bytes 10..15)\n"
+        diagnostic = (b"leaf conversion failed: number too large for `u16` (0 to 65535) at 1:11 (bytes 10..15)\n"
                       b"retries = 65536;\n          ^^^^^\n")
         require(case == "overflow" and not stdout and stderr.replace(b"\r\n", b"\n") == diagnostic,
                 "expected only the u16 conversion diagnostic at bytes 10..15")

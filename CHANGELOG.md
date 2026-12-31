@@ -24,6 +24,12 @@ Changes for the release after 0.10.0.
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).
+- A grammar error with a position also shows its source line and a marker, in
+  `adze check`, `adze build` and a build script that generates the Rust
+  parser (#1130).
+- When a `try_transform` returns the standard integer overflow error, the
+  parse error names the type and its limits, as in ``number too large for `u16`
+  (0 to 65535)`` (#864).
 
 ### Fixed
 
@@ -33,6 +39,8 @@ Changes for the release after 0.10.0.
   whole tree of an ambiguous grammar. Each mistake is reported with every
   token that was valid there, and the text around it stays in the document.
   Direct users of `adze-glr-core` can call `Driver::parse_with_recovery` (#875).
+- `display_with_source` no longer shows only an empty line when unfinished input
+  ends in a line break. It shows the last text above that line (#875).
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
 - A comment that consists of several tokens, as in imported Rust, C# and PHP

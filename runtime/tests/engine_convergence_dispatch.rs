@@ -122,9 +122,8 @@ fn parser_selection_conversion_failure_runs_exactly_once() {
     assert!(
         errors[0]
             .to_string()
-            .contains("number too large to fit in target type")
-            || errors[0].to_string().contains("too large"),
-        "exact converter message must be preserved, got: {}",
+            .contains("number too large for `i32` (-2147483648 to 2147483647)"),
+        "the converter's cause must be preserved, got: {}",
         errors[0]
     );
 

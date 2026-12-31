@@ -222,7 +222,11 @@ fn source_excerpt_handles_line_breaks_and_imprecise_offsets() {
     for (source, span, expected) in [
         ("first\r\nλ日!\nnext", 9..16, "λ日!\n ^^^"),
         ("a\r\nb", 2..2, "a\n ^"),
-        ("a\n", 2..2, "\n^"),
+        // Unfinished input keeps its own line and shows the last text above it.
+        ("a\n", 2..2, "a\n\n^"),
+        ("a\r\nλ\tb \r\n\r\n  ", 14..14, "λ       b\n  \n  ^"),
+        ("\n \n", 3..3, "\n^"),
+        ("a\n\nb", 2..2, "\n^"),
         ("a日?", 2..3, "a日?\n ^^"),
         ("a日?", std::ops::Range { start: 4, end: 0 }, "a日?\n   ^"),
         ("a日?", 100..200, "a日?\n    ^"),

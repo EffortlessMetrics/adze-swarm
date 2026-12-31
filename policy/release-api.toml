@@ -193,6 +193,13 @@ owner = "#931"
 note = "Build pipeline details for scanner integration."
 
 [[surface]]
+path = "adze_tool::source_excerpt"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Source lines for grammar errors, shared with the CLI."
+
+[[surface]]
 path = "adze_tool::grammar_js"
 class = "experimental"
 desired = "experimental"
