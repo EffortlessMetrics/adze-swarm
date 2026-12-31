@@ -267,6 +267,10 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/openings.js"),
         ),
         (
+            "scores.js",
+            include_str!("fixtures/upstream_grammar_import/scores.js"),
+        ),
+        (
             "spaces.js",
             include_str!("fixtures/upstream_grammar_import/spaces.js"),
         ),
@@ -309,7 +313,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 60 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 61 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

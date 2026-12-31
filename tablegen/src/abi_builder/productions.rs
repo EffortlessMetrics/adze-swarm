@@ -1,6 +1,7 @@
 use super::AbiLanguageBuilder;
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl<'a> AbiLanguageBuilder<'a> {
     /// Native ACTION columns are dense even for sparse public symbols.
@@ -461,31 +462,8 @@ impl<'a> AbiLanguageBuilder<'a> {
             0
         };
         let mut before: Option<&adze_ir::Rule> = None;
-        // Where a rule has another name, its own node is of use.
-        let mut renamed = std::collections::BTreeSet::new();
-        for rule in self.grammar.all_rules() {
-            if let Some(names) = self.grammar.alias_sequences.get(&rule.production_id) {
-                let named = rule.rhs.iter().zip(&names.aliases);
-                renamed.extend(named.filter_map(|(symbol, name)| match symbol {
-                    adze_ir::Symbol::NonTerminal(id) if name.is_some() => Some(*id),
-                    _ => None,
-                }));
-            }
-        }
-        let hidden = |id| {
-            self.repetitions.is_some_and(|known| known.contains(&id))
-                || (self.grammar.rule_names.get(&id)).is_some_and(|name| name.starts_with('_'))
-        };
-        let plain = |rule: &adze_ir::Rule| {
-            rule.fields.is_empty()
-                && hidden(rule.lhs)
-                && !renamed.contains(&rule.lhs)
-                && !self.grammar.supertypes.contains(&rule.lhs)
-                && !self.grammar.extras.contains(&rule.lhs)
-                && (self.grammar.alias_sequences.get(&rule.production_id))
-                    .is_none_or(|names| names.aliases.iter().all(Option::is_none))
-        };
-        for rule in self.grammar.all_rules() {
+        let units = unit_rules(self.grammar, self.repetitions);
+        for (rule, unit) in self.grammar.all_rules().zip(units) {
             let continues = self
                 .repetitions
                 .is_some_and(|known| known.contains(&rule.lhs))
@@ -496,7 +474,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             before = Some(rule);
             let lhs = self.checked_lhs_column(rule)?;
             let rhs_len = self.checked_rhs_len(rule)?;
-            let unit = order != 0 && rhs_len == 1 && plain(rule);
+            let unit = order != 0 && unit;
             let order =
                 Literal::u8_unsuffixed(order | u8::from(continues) << 1 | u8::from(unit) << 2);
             ts_rules.push(quote! {
@@ -517,6 +495,98 @@ impl<'a> AbiLanguageBuilder<'a> {
             self.parse_table,
             self.calculate_production_count(),
         )
+    }
+}
+
+/// For each rule, whether it only gives its one part another hidden name.
+fn unit_rules(
+    grammar: &adze_ir::Grammar,
+    repetitions: Option<&BTreeSet<adze_ir::SymbolId>>,
+) -> Vec<bool> {
+    // Where a rule has another name, its own node is of use.
+    let mut renamed = BTreeSet::new();
+    for rule in grammar.all_rules() {
+        if let Some(names) = grammar.alias_sequences.get(&rule.production_id) {
+            let named = rule.rhs.iter().zip(&names.aliases);
+            renamed.extend(named.filter_map(|(symbol, name)| match symbol {
+                adze_ir::Symbol::NonTerminal(id) if name.is_some() => Some(*id),
+                _ => None,
+            }));
+        }
+    }
+    let hidden = |id| {
+        repetitions.is_some_and(|known| known.contains(&id))
+            || (grammar.rule_names.get(&id)).is_some_and(|name| name.starts_with('_'))
+    };
+    let unit = |rule: &adze_ir::Rule| {
+        rule.rhs.len() == 1
+            && rule.fields.is_empty()
+            && hidden(rule.lhs)
+            && !renamed.contains(&rule.lhs)
+            && !grammar.supertypes.contains(&rule.lhs)
+            && !grammar.extras.contains(&rule.lhs)
+            && (grammar.alias_sequences.get(&rule.production_id))
+                .is_none_or(|names| names.aliases.iter().all(Option::is_none))
+    };
+    grammar.all_rules().map(unit).collect()
+}
+
+/// Take the score from each hidden rule that Tree-sitter's parser never reduces.
+///
+/// Its `remove_unit_reductions` leaves out a state that can only give one
+/// hidden name to what is before it, and does not look at the score of the
+/// rule. In SystemVerilog, one decides between two kinds of declaration.
+/// `primary_states` are those of an imported automaton.
+pub fn drop_skipped_scores(
+    table: &mut adze_glr_core::ParseTable,
+    grammar: &adze_ir::Grammar,
+    repetitions: Option<&BTreeSet<adze_ir::SymbolId>>,
+    primary_states: &[u16],
+) {
+    use adze_glr_core::Action;
+
+    // An extra with parts can begin in every state, so none is left out.
+    let mut extras = grammar.extras.iter();
+    if extras.any(|extra| grammar.rules.contains_key(extra)) {
+        return;
+    }
+    let units = unit_rules(grammar, repetitions);
+    // The rules of each state of Tree-sitter, and whether it is left out.
+    let mut states: BTreeMap<u16, (BTreeSet<u16>, bool)> = BTreeMap::new();
+    for (first, row) in primary_states.iter().zip(&table.action_table) {
+        let (rules, skipped) = states
+            .entry(*first)
+            .or_insert_with(|| (BTreeSet::new(), true));
+        for (column, cell) in row.iter().enumerate() {
+            let mut pending: Vec<&Action> = cell.iter().collect();
+            while let Some(action) = pending.pop() {
+                match action {
+                    Action::Reduce(rule) => {
+                        rules.insert(rule.0);
+                    }
+                    Action::Fork(branches) => pending.extend(branches),
+                    Action::Error => {}
+                    Action::Shift(_) => {
+                        let symbol = table.index_to_symbol.get(column);
+                        *skipped &= symbol.is_some_and(|symbol| grammar.extras.contains(symbol));
+                    }
+                    _ => *skipped = false,
+                }
+            }
+        }
+    }
+    let (mut dropped, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    for (rules, skipped) in states.into_values() {
+        let unit = |rule: &u16| units.get(usize::from(*rule)).copied().unwrap_or(false);
+        let names = rules.iter().map(|rule| table.rules.get(usize::from(*rule)));
+        let names: BTreeSet<_> = names.map(|rule| rule.map(|rule| rule.lhs)).collect();
+        let skipped = skipped && names.len() == 1 && rules.iter().all(unit);
+        (if skipped { &mut dropped } else { &mut kept }).extend(rules);
+    }
+    for rule in dropped.difference(&kept) {
+        if let Some(score) = table.dynamic_prec_by_rule.get_mut(usize::from(*rule)) {
+            *score = 0;
+        }
     }
 }
 

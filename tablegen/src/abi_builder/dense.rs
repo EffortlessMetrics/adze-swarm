@@ -61,10 +61,10 @@ impl AbiLanguageBuilder<'_> {
         let mut scores: BTreeMap<u16, Option<i16>> = BTreeMap::new();
         for (index, rule) in self.grammar.all_rules().enumerate() {
             let score = match rule.precedence {
-                Some(PrecedenceKind::Dynamic(level)) => level,
+                // The table of an imported grammar has the scores that count.
+                Some(PrecedenceKind::Dynamic(level)) if self.primary_states.is_none() => level,
                 Some(PrecedenceKind::Static(_)) => 0,
-                // Only a `StepPrecedences` score reaches the table this way.
-                None => {
+                _ => {
                     let scores = &self.parse_table.dynamic_prec_by_rule;
                     scores.get(index).copied().unwrap_or(0)
                 }

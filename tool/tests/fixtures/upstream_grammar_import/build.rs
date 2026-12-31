@@ -82,6 +82,7 @@ fn main() {
 
     import(Path::new("wrapped.js"), &out);
     import(Path::new("openings.js"), &out);
+    import(Path::new("scores.js"), &out);
     import(Path::new("spaces.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("keywords.js"), &out);
@@ -113,6 +114,7 @@ fn main() {
         ("reserved", "reserved.js"),
         ("overlap", "overlap.js"),
         ("openings", "openings.js"),
+        ("scores", "scores.js"),
         ("spaces", "spaces.js"),
         ("trivia", "trivia.js"),
         ("helpers", "helpers.js"),

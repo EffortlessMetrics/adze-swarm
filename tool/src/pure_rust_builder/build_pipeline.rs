@@ -447,7 +447,8 @@ impl BuildPipeline {
                 if let Some(word) = grammar.word_token {
                     let keywords = adze_tablegen::lexer_gen::keywords(grammar, word);
                     steps.keywords = keywords.into_iter().map(|id| (id, word)).collect();
-                    steps.rivals = adze_tablegen::lexer_gen::keyword_rivals(grammar);
+                    steps.rivals =
+                        adze_tablegen::lexer_gen::keyword_rivals(grammar, &self.nullable);
                 }
                 build_imported_automaton(grammar, first_follow, &steps, &interference)
                     .map(|built| (built.table, Some((built.primary_states, built.reserved))))
@@ -484,6 +485,14 @@ impl BuildPipeline {
                 self.check_choices(&normalized, grammar)?;
                 if self.steps.is_some() {
                     check_contested_scanner(&normalized, grammar)?;
+                }
+                if let (Some(steps), Some((states, _))) = (&self.steps, &imported) {
+                    adze_tablegen::abi_builder::drop_skipped_scores(
+                        &mut normalized,
+                        grammar,
+                        Some(&steps.repetitions),
+                        states,
+                    );
                 }
                 Ok(BuildTable(normalized, imported))
             }

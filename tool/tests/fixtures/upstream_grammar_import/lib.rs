@@ -47,6 +47,7 @@ imported!(shell, "/grammar_shell/parser_shell.rs");
 imported!(twigs, "/grammar_twigs/parser_twigs.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(openings, "/grammar_openings/parser_openings.rs");
+imported!(scores, "/grammar_scores/parser_scores.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(ties, "/grammar_ties/parser_ties.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
@@ -82,6 +83,7 @@ unsafe extern "C" {
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_shell() -> *const ();
     fn tree_sitter_openings() -> *const ();
+    fn tree_sitter_scores() -> *const ();
     fn tree_sitter_twigs() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
@@ -625,6 +627,22 @@ fn a_space_belongs_to_the_token_behind_it() {
         "\"$a\n $b\" \"\n\" \"\\\n$a\" \"$a \\\n \"",
         "'x ~\n  y' '~\n ' ' ~\nz~\n' a ~\n b",
         "class a Class b classes class classy",
+    );
+}
+
+/// SystemVerilog's declarations of nets and data differ like this.
+#[test]
+fn a_rule_that_tree_sitter_never_reduces_has_no_score() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_scores) };
+    same!(
+        scores,
+        language,
+        "int a;",
+        "a b;",
+        "int a; a b;",
+        "a b; int c; d e; f g;",
+        "(a)",
+        "(a) (a, b) c d;",
     );
 }
 

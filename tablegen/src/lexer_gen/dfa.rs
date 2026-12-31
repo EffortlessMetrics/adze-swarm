@@ -16,7 +16,7 @@ use regex_automata::{
     util::primitives::StateID,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Most states one token may use. Transitions are stored as `u16`.
 const MAX_STATES: usize = 4096;
@@ -25,13 +25,13 @@ const MAX_TRANSITIONS: usize = 1 << 18;
 /// Bound generation work: the Thompson compiler has no default limit, so a
 /// counted repetition is refused here before any automaton is determinized.
 const NFA_SIZE_LIMIT: usize = 1 << 20;
-/// Determinization stops at these sizes, and the automaton is not minimized
-/// because that step is superlinear.
+/// Determinization stops at these sizes. `regex-automata` does not minimize the
+/// automaton, because that takes minutes on some patterns.
 const DFA_SIZE_LIMIT: usize = 2 << 20;
 const DETERMINIZE_SIZE_LIMIT: usize = 8 << 20;
-/// How much larger an automaton without a loop can be before its equal states
-/// are merged, which takes linear time. The HTML entities of Markdown shrink
-/// to a third.
+/// How much larger an automaton can be before its equal states are merged. The
+/// HTML entities of Markdown shrink to a third, and the macro text of
+/// SystemVerilog from 4,656 states to 195.
 const MERGED_FROM: usize = 4;
 
 /// Index of the dead state in every emitted table.
@@ -54,10 +54,9 @@ pub(super) struct DfaPattern {
     pub(super) max_length: usize,
 }
 
-/// Map each state to the first of those that accept the same input, or `None`
-/// if the automaton has a loop. Without one, states are equal if they report
-/// the same matches and lead to equal states, so one pass from the last states
-/// back to the first finds them all.
+/// Map each state to the first of those that accept the same input. States
+/// that report the same matches start in one group. A group is split where its
+/// states lead to different groups, until none is.
 fn merge_equal_states(
     dfa: &dense::DFA<Vec<u32>>,
     start: StateID,
@@ -65,37 +64,54 @@ fn merge_equal_states(
     let bytes: Vec<u8> = (dfa.byte_classes().representatives(0..=u8::MAX))
         .filter_map(|unit| unit.as_u8())
         .collect();
-    let mut merged: HashMap<StateID, StateID> = HashMap::new();
-    let mut known: HashMap<(bool, bool, Vec<StateID>), StateID> = HashMap::new();
-    let mut open = HashSet::new();
-    let mut pending = vec![(start, false)];
-    while let Some((state, expanded)) = pending.pop() {
-        if merged.contains_key(&state) {
-            continue;
-        }
-        if dfa.is_dead_state(state) || dfa.is_quit_state(state) {
-            merged.insert(state, state);
-            continue;
-        }
+    let mut numbers = HashMap::from([(start, 0)]);
+    let mut states = vec![start];
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    while let Some(&state) = states.get(rows.len()) {
         let targets = bytes.iter().map(|&byte| dfa.next_state(state, byte));
-        if expanded {
-            let targets = targets.map(|target| merged.get(&target).copied());
-            let row = targets.collect::<Option<Vec<_>>>()?;
-            let ends = dfa.is_match_state(dfa.next_eoi_state(state));
-            let key = (dfa.is_match_state(state), ends, row);
-            merged.insert(state, *known.entry(key).or_insert(state));
-            open.remove(&state);
-        } else if open.insert(state) {
-            pending.push((state, true));
-            for target in targets.filter(|target| !merged.contains_key(target)) {
-                if open.contains(&target) {
-                    return None;
-                }
-                pending.push((target, false));
-            }
-        }
+        let row = targets.map(|target| {
+            *numbers.entry(target).or_insert_with(|| {
+                states.push(target);
+                states.len() - 1
+            })
+        });
+        rows.push(row.collect());
     }
-    Some(merged)
+    let ends = |state| dfa.is_match_state(dfa.next_eoi_state(state));
+    let mut groups: Vec<usize> = states
+        .iter()
+        .map(|&state| match (dfa.is_match_state(state), ends(state)) {
+            _ if dfa.is_dead_state(state) => 0,
+            _ if dfa.is_quit_state(state) => 1,
+            (matched, ends) => 2 + usize::from(matched) + 2 * usize::from(ends),
+        })
+        .collect();
+    let mut count = 0;
+    loop {
+        let mut split: HashMap<(usize, Vec<usize>), usize> = HashMap::new();
+        let mut next = Vec::with_capacity(groups.len());
+        for (group, row) in groups.iter().zip(&rows) {
+            let row = row.iter().map(|target| groups.get(*target).copied());
+            let fresh = split.len();
+            next.push(
+                *split
+                    .entry((*group, row.collect::<Option<_>>()?))
+                    .or_insert(fresh),
+            );
+        }
+        groups = next;
+        if split.len() == count {
+            break;
+        }
+        count = split.len();
+    }
+    let mut first = HashMap::new();
+    let merged = states.iter().zip(&groups);
+    Some(
+        merged
+            .map(|(&state, group)| (state, *first.entry(*group).or_insert(state)))
+            .collect(),
+    )
 }
 
 impl DfaPattern {
@@ -108,9 +124,6 @@ impl DfaPattern {
         let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
         let properties = hir.properties();
         if properties.minimum_len()? == 0 || !properties.look_set().is_empty() {
-            return None;
-        }
-        if merge && properties.maximum_len().is_none() {
             return None;
         }
         let nfa = thompson::Compiler::new()
@@ -531,6 +544,24 @@ mod tests {
             assert_eq!(lowered.match_len(text.as_bytes()), Some(text.len() - 1));
         }
         assert_eq!(lowered.match_len(b"&aaaacutecap"), None);
+    }
+
+    /// Before equal states are merged, they remember which of `a` and `b` each
+    /// of the last twelve characters was, although nothing depends on it.
+    #[test]
+    fn test_a_loop_with_many_equal_states_is_merged_to_fit() {
+        let pattern = format!(
+            "{}[ab]*(?:a[ab]{{11}}|b[ab]{{11}})",
+            super::super::LONGEST_MATCH_PREFIX
+        );
+        assert_eq!(DfaPattern::lower_as(&pattern, false), None);
+        let lowered = DfaPattern::lower(&pattern).expect("fits when merged");
+        assert!(lowered.matched.len() < 20, "{}", lowered.matched.len());
+        assert_eq!(lowered.match_len(b"abababababa"), None);
+        assert_eq!(lowered.match_len(b"ababababababc"), Some(12));
+        assert_eq!(lowered.match_len(&[b'b'; 100]), Some(100));
+        // Here every state is of use.
+        assert_eq!(DfaPattern::lower("[01]*1[01]{14}"), None);
     }
 
     #[test]
