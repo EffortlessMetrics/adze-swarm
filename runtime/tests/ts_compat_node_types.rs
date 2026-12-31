@@ -209,6 +209,8 @@ fn node_types_json_combines_targets_and_requires_a_field_present_on_all_arms() {
     assert_eq!(field(expression, "right")["required"], false);
 }
 
+/// The build-time file lists alias names. This view reads a decoded
+/// language, whose grammar does not say which children have an alias.
 #[test]
 fn node_types_json_keeps_alias_projection_gap_explicit() {
     let lang = arithmetic_with_expression_child_alias("binary_expression");

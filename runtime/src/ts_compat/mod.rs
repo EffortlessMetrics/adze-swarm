@@ -268,8 +268,9 @@ impl Language {
     /// placeholder names. A field is required only when every alternative guarantees it.
     /// Its types include anonymous literals by ABI display name. A custom
     /// display name can differ from the original matched text. This API
-    /// lists visible named tokens as top-level entries. Alias-visible node
-    /// types and query-compatible alias metadata remain outside its scope.
+    /// lists visible named tokens as top-level entries. It keeps grammar
+    /// names where a tree shows an alias. The `NODE_TYPES.json` file that a
+    /// build writes lists the aliases.
     pub fn node_types_json(&self) -> String {
         if let Some(NativeSource::Generated { node_types, .. }) = &self.source {
             return node_types.to_string();

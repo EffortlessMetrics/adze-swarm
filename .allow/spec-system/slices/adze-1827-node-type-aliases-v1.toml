@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.1827.node-type-aliases.v1"
+generation = 1
+source_issue = "issue:1827"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "The node types file that a build writes lists the names that aliases give to nodes: each alias has a row with the fields and children of the rules shown under it, parents name it among their types, and a symbol that only appears under an alias has no row of its own."
+non_goals = ["No alias names in ts_compat::Language::node_types_json(). No change to the field schema, typed accessors, parse trees, query checks or the file of a grammar without aliases."]
+return_conditions = ["Compare with Tree-sitter's file again when alias import, the alias table or the field analysis changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-1827-node-type-aliases-v1.toml",
+    "tablegen/src/node_types/aliases.rs",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/reference/ts-compat-alias-semantics.md",
+    "runtime/src/ts_compat/mod.rs",
+    "runtime/tests/ts_compat_node_types.rs",
+    "tablegen/src/node_types.rs",
+    "tool/tests/fixtures/node_types_aliases/grammar.js",
+    "tool/tests/fixtures/node_types_aliases/node-types.json",
+    "tool/tests/node_types_aliases.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "macro/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

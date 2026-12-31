@@ -18,12 +18,14 @@ Current Adze runtime state:
   `kind_id()`, `is_named()`, and `to_sexp()` while keeping
   `grammar_name()`/`grammar_id()` on the raw parsed symbol,
 - `ts_compat::Language::node_types_json()` projects advisory node-types metadata
-  from grammar metadata, but does not yet project alias-visible node-types.
+  from grammar metadata, but does not yet project alias-visible node-types,
+- the `NODE_TYPES.json` file that a build writes lists alias names, as
+  Tree-sitter's file does.
 
 This document is the target contract for the projection layer. The current
 runtime implements the node-identity and S-expression portions for known
-production alias sequence entries; node-types and query-compatible alias
-metadata remain future work.
+production alias sequence entries; alias names in `node_types_json()` remain
+future work.
 
 ## Upstream Shape
 
@@ -113,7 +115,9 @@ what Tree-sitter tooling and queries inspect.
 The output must still retain enough metadata to relate visible aliases back to
 grammar symbols for diagnostics, parse-state metadata, and native provenance.
 
-Minimum future node-types canaries:
+The build-time file meets the first four points below
+(`cargo test -p adze-tool --test node_types_aliases`). They remain the minimum
+canaries for `node_types_json()`:
 
 - an aliased named node appears under its visible alias name,
 - the original grammar symbol does not appear as a separate visible node type
@@ -179,7 +183,7 @@ named-child filtering, and S-expression projection. Future node-types and query
 alias canaries should be added beside them rather than inferred from these
 narrower tests.
 
-The current advisory node-types projection also pins the alias gap explicitly:
+The advisory projection of `node_types_json()` pins its alias gap explicitly:
 
 ```bash
 cargo test -p adze --features "pure-rust,ts-compat" \
@@ -192,7 +196,7 @@ cargo test -p adze --features "pure-rust,ts-compat" \
 
 Remaining limitations:
 
-- advisory node-types output is generated from grammar metadata and does not
-  yet claim alias-visible parity,
+- `node_types_json()` is generated from grammar metadata and does not yet claim
+  alias-visible parity,
 - query metadata/execution does not yet claim alias-visible parity,
 - imported grammar corpus parity remains future work.
