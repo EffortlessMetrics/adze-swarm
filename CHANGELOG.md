@@ -27,11 +27,16 @@ Changes for the release after 0.10.0.
 - With `glr`, an ambiguous grammar's parse table is prepared once per program
   instead of on every parse. A small Go file parses in well under a millisecond
   instead of about 50 on the same machine (#879).
+- Generating a parser from a large grammar with conflicts takes about a tenth
+  less time, with the same output (#876).
 
 ### Fixed
 
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
+- `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
+  its siblings. The parser could refuse valid input when they were merged
+  (#876).
 - With `glr`, a mistake in the middle of the input no longer discards the
   whole tree of an ambiguous grammar. Each mistake is reported with every
   token that was valid there, and the text around it stays in the document.
