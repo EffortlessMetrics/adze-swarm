@@ -108,7 +108,7 @@ Use this decision rule:
 | Byte and point ranges | document node ranges |
 | `ERROR`, missing, extra, aggregate error state | document flags and diagnostics where facts exist |
 | S-expression | selected document tree |
-| `node-types.json` | language metadata projection, still advisory for alias-visible parity |
+| `node-types.json` | the file that a build writes lists alias names; `Language::node_types_json()` is an advisory projection with grammar names |
 | Queries | documented subset in [`query-compatibility.md`](query-compatibility.md) |
 
 Use the native APIs for typed Rust AST values, GLR ambiguity summaries,
@@ -197,7 +197,7 @@ and UTF-8 byte columns. The JSON cases also run the installed
 | Missing brace and invalid value | Diagnostic spans, missing/error flags and the corresponding upstream position | Adze's failed tree exposes its first diagnostic as a child. Upstream keeps more of the object. |
 | A block comment after a number | Upstream reports a named comment extra. Adze reports recovery and refuses typed extraction. | The example Adze grammar does not admit JSON comments. |
 | Arithmetic and a reduce/reduce ambiguity | Native typed precedence and the selected GLR alternative agree with the adapter. | These are Adze comparisons. The compatibility view exposes one winner. |
-| Generated node types | `Object.entries` is optional and repeated. `Entry` targets and unfielded children use the generated schema. | Metadata is advisory. Aliases can affect selected nodes without creating new node-type rows. |
+| Generated node types | `Object.entries` is optional and repeated. `Entry` targets and unfielded children use the generated schema. | Metadata is advisory. In `Language::node_types_json()`, aliases can affect selected nodes without creating new node-type rows. |
 
 ### Comparing independent generated parsers
 
@@ -453,7 +453,7 @@ fixture and imported-grammar proof before promotion:
 These are not product claims yet:
 
 - full Tree-sitter query parity;
-- alias-visible node-types parity;
+- alias-visible names in `Language::node_types_json()`;
 - parse-state metadata;
 - changed-range/incremental edit parity;
 - C ABI stability for arbitrary external consumers;
@@ -466,7 +466,8 @@ The selected-tree adapter is not a promise that every Tree-sitter consumer can
 switch without inspection. Before adopting it, check these boundaries:
 
 - query behavior is a documented subset, not full Tree-sitter query parity;
-- alias-visible `node-types.json` parity is not promoted yet;
+- alias names are in the `NODE_TYPES.json` of a build, not in
+  `Language::node_types_json()`;
 - imported grammar corpus parity is not promoted yet;
 - parse-state metadata and incremental changed-range parity are not promoted;
 - raw GLR forest data is native Adze data and is not exposed through
@@ -600,8 +601,14 @@ called `minus` that matches `-` appears as `minus` in this view. The build-time
 file can instead use the literal `-` because the generator has the original
 token patterns. The raw ABI alone cannot recover that spelling.
 
-Alias-visible node-types remain intentionally future work. Current alias
-metadata can be preserved at the table/native identity layers while
-`node_types_json()` still reports the underlying grammar node types. Do not
-promote this surface to query-compatible node-types parity until alias-visible
-node-types canaries are added.
+The `NODE_TYPES.json` that a build writes lists the names that trees show. An
+alias has its own row, with the fields and children of every rule shown under
+it, and parents list it among their types. The grammar name stays beside it only
+where a node also appears without the alias. For a small grammar with aliases of
+tokens, rules and literals the file has the same rows, fields, children and
+cardinalities as tree-sitter 0.25.10. Some published grammars still differ in
+other ways. For example, Adze lists the members of a supertype where Tree-sitter
+names only the supertype, and it lists hidden tokens in fields.
+
+`Language::node_types_json()` still reports the grammar's own names, because a
+decoded language does not say which children of a hidden rule have an alias.

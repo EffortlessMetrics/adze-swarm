@@ -3,7 +3,10 @@
 
 use adze_ir::{Grammar, Symbol, TokenPattern};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod aliases;
 
 #[cfg(not(debug_assertions))]
 macro_rules! debug_trace {
@@ -25,10 +28,12 @@ macro_rules! debug_trace {
 
 /// Tree-sitter NODE_TYPES.json generator
 pub struct NodeTypesGenerator<'a> {
-    grammar: &'a Grammar,
+    /// The grammar with every aliased child under its visible name.
+    grammar: Cow<'a, Grammar>,
+    aliases: aliases::Aliases,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct NodeType {
     #[serde(rename = "type")]
     type_name: String,
@@ -36,7 +41,7 @@ struct NodeType {
     #[serde(skip_serializing_if = "Option::is_none")]
     fields: Option<BTreeMap<String, FieldInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    children: Option<ChildrenInfo>,
+    children: Option<FieldInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     subtypes: Option<Vec<SubtypeRef>>,
 }
@@ -52,24 +57,56 @@ impl NodeType {
         }
     }
 
+    /// Combine the facts of two symbols that trees show under one name.
+    /// Only what both guarantee stays required.
+    fn merge(&mut self, other: Self) {
+        let mut others = other.fields.unwrap_or_default();
+        let mut fields = self.fields.take().unwrap_or_default();
+        for (name, field) in &mut fields {
+            match others.remove(name) {
+                Some(same) => field.merge(same),
+                None => field.required = false,
+            }
+        }
+        fields.extend(others.into_iter().map(|(name, mut field)| {
+            field.required = false;
+            (name, field)
+        }));
+        self.fields = (!fields.is_empty()).then_some(fields);
+        self.children = match (self.children.take(), other.children) {
+            (Some(mut one), Some(two)) => {
+                one.merge(two);
+                Some(one)
+            }
+            (one, two) => one.or(two).map(|mut children| {
+                children.required = false;
+                children
+            }),
+        };
+        self.subtypes = self.subtypes.take().or(other.subtypes);
+    }
+
     /// True when the row says nothing beyond its name.
     fn is_bare(&self) -> bool {
         self.fields.is_none() && self.children.is_none() && self.subtypes.is_none()
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FieldInfo {
     multiple: bool,
     required: bool,
     types: Vec<TypeRef>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct ChildrenInfo {
-    multiple: bool,
-    required: bool,
-    types: Vec<TypeRef>,
+impl FieldInfo {
+    fn merge(&mut self, other: Self) {
+        self.multiple |= other.multiple;
+        self.required &= other.required;
+        self.types.extend(other.types);
+        self.types.sort();
+        self.types.dedup();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -79,7 +116,7 @@ struct TypeRef {
     named: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SubtypeRef {
     #[serde(rename = "type")]
     type_name: String,
@@ -88,7 +125,8 @@ struct SubtypeRef {
 
 impl<'a> NodeTypesGenerator<'a> {
     pub fn new(grammar: &'a Grammar) -> Self {
-        Self { grammar }
+        let (grammar, aliases) = aliases::visible(grammar);
+        Self { grammar, aliases }
     }
 
     /// Generate NODE_TYPES.json content: every rule, visible named token,
@@ -98,9 +136,11 @@ impl<'a> NodeTypesGenerator<'a> {
     /// have one row, because a tree cannot tell their kinds apart.
     #[must_use = "generation result must be checked"]
     pub fn generate(&self) -> Result<String, String> {
-        let mut node_types = self.rule_nodes();
-        node_types.extend(self.named_token_nodes());
-        for token in self.grammar.tokens.values() {
+        let mut node_types = self.named_nodes();
+        for (id, token) in &self.grammar.tokens {
+            if !self.aliases.keeps_name(*id) {
+                continue;
+            }
             if let TokenPattern::String(text) = &token.pattern {
                 node_types.push(NodeType::token(text, false));
             }
@@ -118,26 +158,58 @@ impl<'a> NodeTypesGenerator<'a> {
     /// order, without the literals. [`generate`](Self::generate) is the
     /// canonical inventory.
     pub(crate) fn generate_static(&self) -> Result<String, serde_json::Error> {
-        let mut node_types = self.rule_nodes();
-        node_types.extend(self.named_token_nodes());
-        serde_json::to_string_pretty(&node_types)
+        serde_json::to_string_pretty(&self.named_nodes())
+    }
+
+    /// Rules and named tokens in declaration order. Several symbols can be
+    /// shown under one alias, and then share a row.
+    fn named_nodes(&self) -> Vec<NodeType> {
+        let mut nodes = self.rule_nodes();
+        nodes.extend(self.named_token_nodes());
+        if self.aliases.is_empty() {
+            return nodes;
+        }
+        let mut merged: Vec<NodeType> = Vec::with_capacity(nodes.len());
+        let mut rows: HashMap<(String, bool), usize> = HashMap::new();
+        for node in nodes {
+            let row = *rows
+                .entry((node.type_name.clone(), node.named))
+                .or_insert(merged.len());
+            match merged.get_mut(row) {
+                Some(known) => known.merge(node),
+                None => merged.push(node),
+            }
+        }
+        merged
     }
 
     fn named_token_nodes(&self) -> impl Iterator<Item = NodeType> + '_ {
         let patterns = self
             .grammar
             .tokens
-            .values()
-            .filter(|token| matches!(token.pattern, TokenPattern::Regex(_)))
-            .map(|token| token.name.as_str());
+            .iter()
+            // An alias can give a literal a named kind.
+            .map(|(id, token)| {
+                let own = matches!(token.pattern, TokenPattern::Regex(_));
+                (*id, own.then_some(token.name.as_str()))
+            });
         let externals = self
             .grammar
             .externals
             .iter()
-            .map(|external| external.kind_name(self.grammar));
+            .map(|external| (external.symbol_id, Some(external.kind_name(&self.grammar))));
         patterns
             .chain(externals)
-            .filter(|name| !name.starts_with('_'))
+            .flat_map(|(id, name)| {
+                let own = name.filter(|n| !n.starts_with('_') && self.aliases.keeps_name(id));
+                own.into_iter().chain(
+                    self.aliases
+                        .shown(id)
+                        .iter()
+                        .filter(|(_, named)| *named)
+                        .map(|(name, _)| name.as_str()),
+                )
+            })
             .map(|name| NodeType::token(name, true))
     }
 
@@ -162,6 +234,13 @@ impl<'a> NodeTypesGenerator<'a> {
             }
         }
 
+        // An alias has a name without a rule.
+        for (symbol_id, name) in &self.grammar.rule_names {
+            symbol_names
+                .entry(*symbol_id)
+                .or_insert_with(|| name.clone());
+        }
+
         // Add token names
         for (symbol_id, token) in &self.grammar.tokens {
             symbol_names.insert(*symbol_id, token.name.clone());
@@ -172,9 +251,9 @@ impl<'a> NodeTypesGenerator<'a> {
 
         // Canonical field facts, resolved once per grammar (including
         // through normalization helpers) so every consumer agrees.
-        let schema = crate::field_schema::field_semantics_for_grammar(self.grammar);
-        let child_schema = crate::field_schema::child_semantics_for_grammar(self.grammar);
-        let subtype_schema = crate::field_schema::subtype_semantics_for_grammar(self.grammar);
+        let schema = crate::field_schema::field_semantics_for_grammar(&self.grammar);
+        let child_schema = crate::field_schema::child_semantics_for_grammar(&self.grammar);
+        let subtype_schema = crate::field_schema::subtype_semantics_for_grammar(&self.grammar);
 
         debug_trace!(
             "Debug: Processing {} rules for node types",
@@ -205,7 +284,7 @@ impl<'a> NodeTypesGenerator<'a> {
                 let is_resolved_helper = !is_declared_supertype
                     && !self.grammar.rule_names.contains_key(symbol_id)
                     && !matches!(
-                        crate::field_schema::aux_shape(self.grammar, *symbol_id),
+                        crate::field_schema::aux_shape(&self.grammar, *symbol_id),
                         crate::field_schema::AuxShape::Opaque
                     );
                 if is_resolved_helper {
@@ -248,7 +327,11 @@ impl<'a> NodeTypesGenerator<'a> {
 
                 // Declared supertypes are emitted even when hidden (`_`-prefixed);
                 // ordinary internal rules are omitted.
-                if !is_internal || is_declared_supertype {
+                let own = (!is_internal && self.aliases.keeps_name(*symbol_id)
+                    || is_declared_supertype)
+                    .then_some((name.as_str(), true));
+                let shown = self.aliases.shown(*symbol_id);
+                if own.is_some() || !shown.is_empty() {
                     let subtypes = subtype_schema.get(symbol_id).map(|targets| {
                         let mut refs: Vec<SubtypeRef> = targets
                             .iter()
@@ -281,15 +364,15 @@ impl<'a> NodeTypesGenerator<'a> {
                                     .collect();
                                 types.sort();
                                 types.dedup();
-                                ChildrenInfo {
+                                FieldInfo {
                                     multiple: semantics.multiple,
                                     required: semantics.required,
                                     types,
                                 }
                             })
                         };
-                    node_types.push(NodeType {
-                        type_name: name.clone(),
+                    let row = NodeType {
+                        type_name: String::new(),
                         named: true,
                         // Supertypes carry only `subtypes`: no fields either.
                         fields: if is_declared_supertype || fields.is_empty() {
@@ -299,7 +382,15 @@ impl<'a> NodeTypesGenerator<'a> {
                         },
                         children,
                         subtypes,
-                    });
+                    };
+                    let shown = shown.iter().map(|(kind, named)| (kind.as_str(), *named));
+                    for (type_name, named) in own.into_iter().chain(shown) {
+                        node_types.push(NodeType {
+                            type_name: type_name.to_owned(),
+                            named,
+                            ..row.clone()
+                        });
+                    }
                 }
             }
 
@@ -346,7 +437,7 @@ impl<'a> NodeTypesGenerator<'a> {
                         },
                         TokenPattern::Regex(_) => TypeRef {
                             type_name: token.name.clone(),
-                            named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
+                            named: !crate::field_schema::is_anonymous_target(&self.grammar, symbol),
                         },
                     }
                 } else {
@@ -369,9 +460,9 @@ impl<'a> NodeTypesGenerator<'a> {
                     .externals
                     .iter()
                     .find(|external| external.symbol_id == *id)
-                    .map(|external| external.kind_name(self.grammar).to_owned())
+                    .map(|external| external.kind_name(&self.grammar).to_owned())
                     .unwrap_or_else(|| "external".to_string()),
-                named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
+                named: !crate::field_schema::is_anonymous_target(&self.grammar, symbol),
             },
             Symbol::Optional(_)
             | Symbol::Repeat(_)
@@ -1063,7 +1154,7 @@ mod tests {
         assert!(!field.required);
     }
 
-    fn generated_children(grammar: &Grammar, node_name: &str) -> ChildrenInfo {
+    fn generated_children(grammar: &Grammar, node_name: &str) -> FieldInfo {
         let json = NodeTypesGenerator::new(grammar).generate().unwrap();
         let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
         let node = parsed
@@ -1072,7 +1163,7 @@ mod tests {
             .unwrap_or_else(|| panic!("node {node_name} must be present in {json}"));
         node.children
             .as_ref()
-            .map(|c| ChildrenInfo {
+            .map(|c| FieldInfo {
                 multiple: c.multiple,
                 required: c.required,
                 types: c.types.clone(),
@@ -1168,14 +1259,14 @@ mod tests {
         );
     }
 
-    fn optional_children(grammar: &Grammar, node_name: &str) -> Option<ChildrenInfo> {
+    fn optional_children(grammar: &Grammar, node_name: &str) -> Option<FieldInfo> {
         let json = NodeTypesGenerator::new(grammar).generate().unwrap();
         let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
         let node = parsed
             .iter()
             .find(|nt| nt.type_name == node_name)
             .unwrap_or_else(|| panic!("node {node_name} must be present in {json}"));
-        node.children.as_ref().map(|c| ChildrenInfo {
+        node.children.as_ref().map(|c| FieldInfo {
             multiple: c.multiple,
             required: c.required,
             types: c.types.clone(),
@@ -1600,5 +1691,92 @@ mod tests {
             parsed.iter().any(|nt| nt.type_name == "node"),
             "node must survive normalization: {json}"
         );
+    }
+
+    /// `list` holds one `number` as itself and one as `count`.
+    fn aliased(alias: &str) -> (Grammar, Vec<serde_json::Value>) {
+        let mut grammar = Grammar::new("aliased".into());
+        let number = SymbolId(1);
+        let list = SymbolId(2);
+        grammar.tokens.insert(
+            number,
+            Token {
+                name: "number".into(),
+                pattern: TokenPattern::Regex(r"\d+".into()),
+                fragile: false,
+            },
+        );
+        for (id, name) in [
+            (list, "list"),
+            (SymbolId(3), "count"),
+            (SymbolId(4), "_low"),
+        ] {
+            grammar.rule_names.insert(id, name.into());
+        }
+        grammar.add_rule(Rule {
+            lhs: list,
+            rhs: vec![Symbol::Terminal(number), Symbol::Terminal(number)],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(0),
+        });
+        grammar.alias_sequences.insert(
+            ProductionId(0),
+            adze_ir::AliasSequence {
+                aliases: vec![None, Some(alias.into())],
+            },
+        );
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        (grammar, serde_json::from_str(&json).unwrap())
+    }
+
+    fn names(rows: &[serde_json::Value]) -> Vec<&str> {
+        rows.iter().filter_map(|row| row["type"].as_str()).collect()
+    }
+
+    #[test]
+    fn an_alias_is_a_kind_beside_the_name_it_replaces() {
+        let (grammar, rows) = aliased("count");
+        assert_eq!(names(&rows), ["count", "list", "number"]);
+        assert_eq!(
+            rows[1]["children"],
+            serde_json::json!({
+                "multiple": true,
+                "required": true,
+                "types": [{"type": "count", "named": true}, {"type": "number", "named": true}]
+            })
+        );
+        // The static inventory gives the same facts in declaration order.
+        let json = NodeTypesGenerator::new(&grammar).generate_static().unwrap();
+        let inventory: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(names(&inventory), ["list", "number", "count"]);
+        assert_eq!(inventory[0], rows[1]);
+    }
+
+    #[test]
+    fn an_alias_to_a_hidden_name_is_a_kind() {
+        let (_, rows) = aliased("_low");
+        assert_eq!(names(&rows), ["_low", "list", "number"]);
+    }
+
+    #[test]
+    fn a_symbol_inside_an_optional_part_keeps_its_row() {
+        let (mut grammar, _) = aliased("count");
+        let rule = &mut grammar.rules.get_mut(&SymbolId(2)).unwrap()[0];
+        rule.rhs[0] = Symbol::Optional(Box::new(rule.rhs[0].clone()));
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(names(&rows), ["count", "list", "number"]);
+    }
+
+    #[test]
+    fn an_alias_that_nothing_declares_has_no_effect() {
+        // The generated alias table leaves such a name out too.
+        let (mut grammar, rows) = aliased("missing");
+        grammar.alias_sequences.clear();
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let without: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(rows, without);
     }
 }
