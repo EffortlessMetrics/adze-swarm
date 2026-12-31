@@ -19,7 +19,7 @@ use adze_glr_core::driver::{
     BranchExternalScanner, ExternalScannerSnapshot, FinishedNode, GlrError, GlrUnexpectedToken,
 };
 use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable};
+use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable, SymbolMetadata};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
@@ -107,22 +107,36 @@ impl Live<'_> {
         best
     }
 
-    /// Whether the lexer finds a fixed text at `at` in some state. Patterns
-    /// of other states clash more often, so Tree-sitter keeps them apart.
-    fn lexes_text_elsewhere(&self, table: &ParseTable, at: u32) -> bool {
+    /// Whether Tree-sitter's lexer finds a token at `at` that `state` has no use
+    /// for. It reads a fixed text of any other state. Patterns of other states
+    /// clash more often, so Tree-sitter keeps them apart, except for the word:
+    /// where a keyword can come, its lexer reads every name.
+    fn lexes_useless_token(&self, states: &States<'_>, state: StateId, at: u32) -> bool {
+        let table = states.table;
+        let word = u32::from(self.language.keyword_capture_token);
+        let is_text = |symbol: &&SymbolMetadata| symbol.is_visible && !symbol.is_named;
+        let expects_keyword = || {
+            let mut texts = table.symbol_metadata.iter().filter(is_text);
+            texts.any(|symbol| {
+                symbol.name.starts_with(char::is_alphabetic)
+                    && !states.actions(state, symbol.symbol_id).is_empty()
+            })
+        };
         let modes: HashSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
         let mode = |lex_state| LexMode {
             lex_state,
             external_lex_state: 0,
         };
-        let mut modes = modes.into_iter().map(mode);
-        modes.any(|mode| {
-            let token = self.lex_in(mode, at);
+        let mut found = modes
+            .into_iter()
+            .filter_map(|state| self.lex_in(mode(state), at));
+        found.any(|token| {
+            if word != 0 && token.kind == word {
+                return expects_keyword();
+            }
             let mut symbols = table.symbol_metadata.iter();
-            let known = token.and_then(|token| {
-                symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind)
-            });
-            known.is_some_and(|symbol| symbol.is_visible && !symbol.is_named)
+            let known = symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind);
+            known.as_ref().is_some_and(is_text)
         })
     }
 
@@ -171,8 +185,7 @@ impl Live<'_> {
                 // `ts_parser__lex` in error mode: any token of the scanner.
                 let any = vec![true; states.table.external_token_count];
                 scanned = self.scan(states, state, at, (first, &any));
-                // Tree-sitter's lexer also reads texts that other states can use.
-                scanned = scanned.filter(|_| !self.lexes_text_elsewhere(states.table, at));
+                scanned = scanned.filter(|_| !self.lexes_useless_token(states, state, at));
             }
         }
         let (token, after) = match scanned {

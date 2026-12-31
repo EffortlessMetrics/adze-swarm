@@ -1547,6 +1547,7 @@ fn a_stray_token_does_not_hide_the_rest() {
     let language = unsafe { LanguageFn::from_raw(tree_sitter_strays) };
     same!(strays, language, "a\nb (c)\n", "(a)", "a (b (c))\nd");
     same!(strays, language, "! a (b)\nc", "! a (b) : c\nd (e)");
+    same!(strays, language, "! a (b) as\nc", "! a (b) c\nd (e)");
     for source in ["a )\nb", "a (b) ) c", "(a ( b\nc"] {
         let document = strays::parse_document(source).unwrap();
         assert!(!document.diagnostics().is_empty(), "{source:?}");

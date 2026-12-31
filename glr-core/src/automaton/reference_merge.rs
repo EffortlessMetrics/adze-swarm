@@ -35,25 +35,6 @@ pub(super) fn keywords(steps: &StepPrecedences, merger: &Merger<'_>) -> LexicalI
     keywords
 }
 
-/// The tokens that keep the end of the input out of a state. Tree-sitter asks
-/// for those of the token that the lexer has as number 0, because its symbol
-/// for the end has that number too.
-pub(super) fn ends(
-    grammar: &Grammar,
-    steps: &StepPrecedences,
-    interference: &LexicalInterference,
-    eof: SymbolId,
-) -> Vec<(SymbolId, SymbolId)> {
-    // Tokens that only the scanner gives have no pattern.
-    let mut tokens = steps.tokens.iter();
-    let first = tokens.find(|token| grammar.tokens.contains_key(*token));
-    interference
-        .iter()
-        .filter(|pair| Some(&pair.0) == first && !steps.harmless.contains(pair))
-        .map(|(_, present)| (eof, *present))
-        .collect()
-}
-
 /// Tree-sitter's state behind each canonical state.
 pub(super) fn reference_states(
     grammar: &Grammar,
