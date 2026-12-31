@@ -269,7 +269,21 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
         valid: &[bool],
         mode: LexMode,
     ) -> Option<NextToken> {
-        self.scan_next(input, pos, valid, mode).ok().flatten()
+        let before = self.extras.and_then(ExtraReader::state);
+        let token = self.scan_next(input, pos, valid, mode).ok().flatten();
+        if let (Some(extras), Some(before)) = (self.extras, before) {
+            let after = token.and_then(|token| Some((token, self.scanner.save().ok()?)));
+            // The XML scanner frees its state when it saves it, and the driver
+            // saves it once more.
+            if let Some((_, state)) = &after {
+                self.scanner.restore(state).ok()?;
+            }
+            let found = after
+                .as_ref()
+                .map(|(token, state)| (*token, state.as_slice()));
+            extras.noted(pos, &before, valid, found);
+        }
+        token
     }
     fn is_unread(&self, input: &str, span: std::ops::Range<usize>) -> bool {
         self.scanner.is_unread(input.as_bytes(), span)

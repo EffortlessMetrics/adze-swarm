@@ -5,13 +5,14 @@
 //! the same nodes: an extra belongs to the innermost node that has children
 //! on both sides of it, and an extra at either end of the input to the root.
 
-use super::Readings;
+use super::{Readings, Scans};
 use crate::external_scanner::generated::LanguageScanner;
 use crate::glr_streaming_internal_lexer::is_extra_symbol;
 use crate::lex::native_callback::is_separator;
 use crate::pure_parser::extra::{ExtraParser, Opening};
 use crate::pure_parser::{self, TSLanguage};
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
+use adze_glr_core::ts_lexer::NextToken;
 use adze_ir::SymbolId;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -33,6 +34,8 @@ pub(crate) struct SkippedExtras {
     first_hidden: Option<usize>,
     /// What the lexer read where its modes disagree about a text.
     pub(super) readings: Readings,
+    /// What the external scanner gave, in an imported grammar.
+    pub(super) scans: Scans,
     /// Length of the text, if known.
     pub(super) text_end: usize,
 }
@@ -267,6 +270,26 @@ impl ExtraReader {
         self.skipped.take()
     }
 
+    /// The state last [`Self::restored`], if scans from it matter later.
+    pub(crate) fn state(&self) -> Option<Vec<u8>> {
+        if !self.language.is_imported() {
+            return None;
+        }
+        self.scanner.borrow().clone()
+    }
+
+    /// Note what a scan from the state `before` found.
+    pub(crate) fn noted(
+        &self,
+        at: usize,
+        before: &[u8],
+        asked: &[bool],
+        found: Option<(NextToken, &[u8])>,
+    ) {
+        let scans = &mut self.skipped.borrow_mut().scans;
+        scans.note(at, before, asked, found);
+    }
+
     /// Note the state that the next scan starts from.
     pub(crate) fn restored(&self, scanner: &[u8]) {
         *self.scanner.borrow_mut() = Some(scanner.to_vec());
@@ -431,6 +454,7 @@ mod tests {
             spans: spans.map(extra).into(),
             any_visible: true,
             readings: Readings::default(),
+            scans: Scans::default(),
         }
     }
 

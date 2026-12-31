@@ -11,7 +11,7 @@ use super::*;
 use adze_ir::RuleId;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Totals over one complete subtree.
 #[derive(Clone, Copy, Default)]
@@ -168,6 +168,11 @@ pub(super) struct RootTrees<'a> {
     /// Tree-sitter's own choice between tied readings, once a tie needs it.
     /// `None` inside for a grammar that keeps Adze's order.
     tree_sitter: Option<Option<TreeSitterOrder<'a>>>,
+    /// The best derivation of each node that has several. It stays when the
+    /// node's trees are forgotten.
+    chosen: HashMap<u32, Derivation<'a>>,
+    /// Pairs of nodes that Tree-sitter's order does not tell apart.
+    alike: HashSet<(u32, u32)>,
 }
 
 impl<'a> RootTrees<'a> {
@@ -196,6 +201,8 @@ impl<'a> RootTrees<'a> {
             nodes: HashMap::new(),
             ambiguities,
             tree_sitter: None,
+            chosen: HashMap::new(),
+            alike: HashSet::new(),
         };
         trees.table_symbols = !recorded
             && root_uses_table_symbols(
@@ -303,6 +310,9 @@ impl<'a> RootTrees<'a> {
             let count = derivations.iter().try_fold(0usize, |total, (ids, _)| {
                 Ok::<_, GlrError>(total.saturating_add(self.count_of(ids)?))
             })?;
+            if let (2.., Some(best)) = (all.len(), last.derivations.first()) {
+                self.chosen.insert(id, *best);
+            }
             self.nodes.insert(
                 id,
                 NodeTrees {
@@ -368,8 +378,14 @@ impl<'a> RootTrees<'a> {
                     if against == Some(SelectionReason::StableStructuralTieBreak) {
                         let new = self.tree_sitter_builds(id, child_ids, rule);
                         let old = self.tree_sitter_builds(id, known_ids, *known_rule);
-                        if new != old {
-                            order = old.cmp(&new);
+                        let mut fits = old.cmp(&new);
+                        // Two nodes can have one symbol and place, so the
+                        // difference can be further down.
+                        if fits.is_eq() && new != Fit::None {
+                            fits = self.children_fit(known_ids, child_ids);
+                        }
+                        if fits.is_ne() {
+                            order = fits;
                             against = Some(SelectionReason::TreeSitterOrder);
                         }
                     }
@@ -417,6 +433,49 @@ impl<'a> RootTrees<'a> {
             let children = children.iter().map(|&child| node_key(forest, child));
             order.fit(node_key(forest, id), children, rule)
         })
+    }
+
+    /// Compare what Tree-sitter builds with the best trees of two rows of
+    /// children that have the same symbols and places.
+    fn children_fit(&mut self, left: &[u32], right: &[u32]) -> Ordering {
+        let pairs = |left: &[u32], right: &[u32], pending: &mut Vec<(u32, u32)>| {
+            let pairs = left.iter().copied().zip(right.iter().copied()).rev();
+            pending.extend(pairs.filter(|(left, right)| left != right));
+        };
+        let (mut pending, mut visited) = (Vec::new(), Vec::new());
+        pairs(left, right, &mut pending);
+        while let Some((left, right)) = pending.pop() {
+            if !self.alike.insert((left, right)) {
+                continue;
+            }
+            visited.push((left, right));
+            let (left_children, left_rule) = self.chosen(left);
+            let (right_children, right_rule) = self.chosen(right);
+            let known = self.tree_sitter_builds(left, left_children, left_rule);
+            let other = self.tree_sitter_builds(right, right_children, right_rule);
+            if known != other {
+                // The nodes above these two differ as well.
+                for pair in &visited {
+                    self.alike.remove(pair);
+                }
+                return known.cmp(&other);
+            }
+            if known != Fit::None {
+                pairs(left_children, right_children, &mut pending);
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// The best derivation of a node that is built.
+    fn chosen(&self, id: u32) -> Derivation<'a> {
+        let only = || {
+            (
+                self.forest.view().best_children(id),
+                self.forest.reduction_rule(id),
+            )
+        };
+        self.chosen.get(&id).copied().unwrap_or_else(only)
     }
 
     /// Build the best tree of one derivation.

@@ -3,7 +3,8 @@
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{
     Action, Driver, FirstFollowSets, Level, LexMode, LexicalInterference, ParseTable,
-    ProductionPrecedence, RankedEntry, StepPrecedences, build_lr1_automaton_with_steps,
+    ProductionPrecedence, RankedEntry, StepPrecedences, build_imported_automaton,
+    build_lr1_automaton_with_steps,
 };
 use adze_ir::{
     AliasSequence, FieldId, Grammar, ProductionId, RuleId, Symbol, SymbolId,
@@ -326,4 +327,59 @@ fn a_repetition_does_not_start_again_beside_itself() {
     assert_ne!(choices_between_repetitions(&["v"], false), 0);
     assert_ne!(choices_between_repetitions(&["b"], true), 0);
     assert_ne!(choices_between_repetitions(&["marks", "v"], true), 0);
+}
+
+/// Whether Tree-sitter has one state behind the `t` of `x a open` and of
+/// `y a double`, where the longer of the last two tokens could win.
+fn joined_beside(steps: impl Fn(SymbolId, SymbolId) -> StepPrecedences) -> bool {
+    let mut builder = GrammarBuilder::new("beside");
+    for name in ["x", "y", "t"] {
+        builder = builder.token(name, name);
+    }
+    let grammar = numbered(
+        builder
+            .token("open", "[")
+            .token("double", "[[")
+            .rule("s", vec!["x", "a", "open"])
+            .rule("s", vec!["y", "a", "double"])
+            .rule("a", vec!["t"])
+            .start("s")
+            .build(),
+    );
+    let id = |name: &str| {
+        let mut tokens = grammar.tokens.iter();
+        *tokens.find(|(_, token)| token.name == name).unwrap().0
+    };
+    let (open, double, t) = (id("open"), id("double"), id("t"));
+    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
+    let interference = [(double, open)].into();
+    let steps = steps(double, open);
+    let (table, primary) =
+        build_imported_automaton(&grammar, &first_follow, &steps, &interference).unwrap();
+    let behind = |token| {
+        let state = table.actions(table.initial_state, id(token));
+        let Action::Shift(state) = state[0] else {
+            panic!("{state:?}")
+        };
+        let Action::Shift(state) = table.actions(state, t)[0] else {
+            panic!("a token")
+        };
+        primary[usize::from(state.0)]
+    };
+    behind("x") == behind("y")
+}
+
+/// Tree-sitter joins states although tokens interfere, if one of them is a
+/// keyword and the other the word, or if that can't happen in valid text.
+#[test]
+fn harmless_tokens_do_not_keep_reference_states_apart() {
+    assert!(!joined_beside(|_, _| StepPrecedences::default()));
+    assert!(joined_beside(|added, present| StepPrecedences {
+        harmless: [(added, present)].into(),
+        ..Default::default()
+    }));
+    assert!(joined_beside(|word, keyword| StepPrecedences {
+        keywords: [(keyword, word)].into(),
+        ..Default::default()
+    }));
 }
