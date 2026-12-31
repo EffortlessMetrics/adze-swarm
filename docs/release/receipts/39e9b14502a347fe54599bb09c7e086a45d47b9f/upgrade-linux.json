@@ -1,0 +1,13 @@
+{
+  "name": "Preserved 0.9.0 consumer upgrade, Linux",
+  "command": "preserved_consumer_upgrade (product-proof.yml, lane stable-with-upgrade)",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0
+  },
+  "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+  "timestamp_utc": "2026-12-30T22:47:01Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854129665/job/163619283292"
+}

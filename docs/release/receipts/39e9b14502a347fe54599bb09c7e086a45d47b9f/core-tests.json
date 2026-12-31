@@ -1,0 +1,13 @@
+{
+  "name": "Core tests, Linux",
+  "command": "core-tests.yml",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 10908,
+    "failed": 0,
+    "ignored": 0
+  },
+  "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+  "timestamp_utc": "2026-12-30T22:53:59Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854097497/job/163618812326"
+}
