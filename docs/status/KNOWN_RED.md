@@ -139,7 +139,10 @@ These limits are known and open. For what each feature supports, see
   ([#872](https://github.com/EffortlessMetrics/adze-swarm/issues/872)).
 - Imported Tree-sitter grammars can refuse files or give another tree. See
   [importing `grammar.js`](../reference/tree-sitter-compatibility.md#importing-grammarjs).
-- No CI job runs on macOS. The Linux and Windows results say nothing about it.
+- No scheduled, pull request or merge queue job runs on macOS. A
+  [manual release check](../../.github/workflows/local-release-receipt.yml)
+  installs the command line there, takes a new project from `adze init` to a
+  parsed file and runs C and C++ scanners. Everything else is untested on macOS.
 - The modules `parser_v4`, `parser`, `node`, `pure_parser`, `pure_incremental`
   and `glr_incremental` are still in the public documentation. They are
   implementation details and can change. [#897](https://github.com/EffortlessMetrics/adze-swarm/issues/897) owns their removal.

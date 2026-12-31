@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Native host for this receipt
+        description: Native host for this receipt (macOS runs a short check of its own and writes no receipt)
         type: choice
-        options: [linux, windows]
+        options: [linux, windows, macos]
         default: linux
         required: true
       candidate_sha:
-        description: Full reviewed commit SHA (required for Windows; Linux defaults to the dispatch commit)
+        description: Full reviewed commit SHA (required for Windows and macOS; Linux defaults to the dispatch commit)
         type: string
         required: false
       version:
@@ -43,6 +43,7 @@ concurrency:
 jobs:
   local-release-receipt:
     name: Isolated local-registry package-first receipt
+    if: inputs.platform != 'macos'
     runs-on: ${{ inputs.platform == 'windows' && 'windows-2022' || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -268,3 +269,105 @@ jobs:
             ${{ steps.starter.outputs.parent }}/check/timing/calc/build.rs
             ${{ steps.starter.outputs.parent }}/check/timing/calc/src/*.rs
             ${{ steps.starter.outputs.parent }}/check/timing/calc/examples/*.rs
+
+  # Release checks only: a macOS minute counts as ten Linux minutes. This covers
+  # what can differ on a Mac: installing the command line, a new project from
+  # init to parse, and linking C scanners. The other inputs do not apply.
+  macos:
+    name: macOS release check
+    if: inputs.platform == 'macos'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Require a full commit SHA
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          if ! printf '%s' "$CANDIDATE_SHA" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "Supply the reviewed candidate's full lowercase commit SHA" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+
+      - name: Show the host and the checkout
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          sw_vers
+          rustc -vV
+          cc --version
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+
+      - name: Install the CLI
+        run: cargo install --locked --debug --path cli
+
+      - name: Create, test and parse a starter
+        run: |
+          root="$RUNNER_TEMP/My projects é"
+          mkdir -p "$root/.cargo"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c '
+          import json, pathlib, sys
+          print("[patch.crates-io]")
+          for package in json.load(sys.stdin)["packages"]:
+              if package["name"].startswith("adze") and package["publish"] is None:
+                  folder = pathlib.Path(package["manifest_path"]).parent.as_posix()
+                  print(package["name"], "= { path =", json.dumps(folder), "}")
+          ' > "$root/.cargo/config.toml"
+          cat "$root/.cargo/config.toml"
+          failed=""
+          # step NAME STATUS TEXT COMMAND...: check the exit status and the output.
+          step() {
+            name="$1" expected="$2" text="$3"
+            shift 3
+            echo "::group::$name"
+            start=$SECONDS
+            status=0
+            "$@" > "$RUNNER_TEMP/output.txt" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/output.txt"
+            echo "::endgroup::"
+            result=ok
+            if [ "$status" -ne "$expected" ] || ! grep -Fq -- "$text" "$RUNNER_TEMP/output.txt"; then
+              result=FAILED
+              failed="$failed [$name]"
+            fi
+            echo "$name: $result, exit $status, $((SECONDS - start)) s"
+          }
+          tree='Add(Number(1), (), Mul(Number(2), (), Number(3)))'
+          cd "$root"
+          step init 0 "" adze init calc
+          cd calc
+          step 'cargo test' 0 'test result: ok.' cargo test
+          step 'cargo run' 0 "$tree" cargo run --example parse -- "1 + 2 * 3"
+          step 'cargo run, invalid input' 1 "" cargo run --example parse -- "1 + @"
+          # Doctor has no toolchain probe for macOS, says so and exits with 2.
+          step doctor 2 'lacks bounded toolchain probes' adze doctor --path .
+          step check 0 "" adze check src/lib.rs
+          step doc 0 "" adze doc src/lib.rs --output docs/grammar.md
+          step build 0 "" adze build .
+          printf '1 + 2 * 3' > input.txt
+          printf '1 + @' > invalid.txt
+          step parse 0 "" adze parse src/grammar.rs input.txt
+          step 'parse to JSON' 0 '"schema"' adze parse src/grammar.rs input.txt --output document-json
+          step 'parse invalid input' 0 '"has_error": true' adze parse src/grammar.rs invalid.txt --output document-json
+          if [ -n "$failed" ]; then
+            echo "Failed:$failed" >&2
+            exit 1
+          fi
+
+      # The three backends link the same scanners differently.
+      - name: Build and run C and C++ scanners
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p adze-tool --test external_scanners

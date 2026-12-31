@@ -287,7 +287,7 @@ impl GrammarJs {
         if let Some(word) = &self.word
             && !self.rules.contains_key(word)
         {
-            bail!("Word token '{}' not found in rules", word);
+            return Err(converter::WordError::Missing(word.clone()).into());
         }
 
         // Check inline rules exist
@@ -408,8 +408,9 @@ fn read_declarations(source: &str, unevaluated: anyhow::Error) -> Result<Grammar
 /// Translate the parts of an evaluated document that [`Rule`] cannot hold.
 fn from_evaluated(mut document: Value) -> Result<(GrammarJs, NamedPrecedences)> {
     check_roles(&document)?;
-    let ranks = NamedPrecedences::read(&document)?;
+    // First, so that a reserved word still names the same token as its rule.
     rank_wide_levels(&mut document);
+    let ranks = NamedPrecedences::read(&document)?;
     if let Some(rules) = document.get_mut("rules").and_then(Value::as_object_mut) {
         for (name, rule) in rules {
             simplify(rule, &ranks).with_context(|| format!("in rule '{name}'"))?;
@@ -538,11 +539,12 @@ impl NamedPrecedences {
 /// table cannot hold, so number their levels anew from zero outwards. Levels
 /// inside tokens rank the lexer's choices, and stay apart from the others.
 fn rank_wide_levels(document: &mut Value) {
+    const ROLES: [&str; 3] = ["rules", "extras", "reserved"];
     const TOKEN_LIMIT: i64 =
         (i16::MAX / adze_tablegen::lexer_gen::LEXICAL_PRECEDENCE_STEP - 1) as i64;
     for (in_token, limit) in [(false, i64::from(i16::MAX)), (true, TOKEN_LIMIT)] {
         let mut levels = BTreeSet::from([0]);
-        for role in ["rules", "extras"] {
+        for role in ROLES {
             if let Some(rules) = document.get_mut(role) {
                 visit_levels(rules, in_token, false, &mut |level| {
                     levels.insert(*level);
@@ -554,7 +556,7 @@ fn rank_wide_levels(document: &mut Value) {
         }
         let zero = levels.range(..0).count() as i64;
         let ranked: BTreeMap<i64, i64> = levels.into_iter().zip(-zero..).collect();
-        for role in ["rules", "extras"] {
+        for role in ROLES {
             if let Some(rules) = document.get_mut(role) {
                 visit_levels(rules, in_token, false, &mut |level| {
                     *level = ranked.get(level).copied().unwrap_or(*level);

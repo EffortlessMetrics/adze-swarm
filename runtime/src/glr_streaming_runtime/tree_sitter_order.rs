@@ -552,32 +552,46 @@ struct Empties {
 struct States<'a> {
     table: &'a ParseTable,
     primary: PrimaryStates,
-    /// The states behind each primary state, if there are several.
-    twins: HashMap<u16, SmallVec<[StateId; 4]>>,
+    /// The states behind each primary state, itself included, where there are
+    /// several. `twin_ends` says where each one's part of the list ends.
+    twins: Vec<StateId>,
+    twin_ends: Vec<usize>,
     /// For each rule that only gives its one part another hidden name in
     /// Tree-sitter, the rule that does so.
     units: Vec<Option<RuleId>>,
-    /// The rule of each state that Tree-sitter's tables leave out.
-    skipped: RefCell<HashMap<u16, Option<RuleId>>>,
+    /// The rule of each state that Tree-sitter's tables leave out, once a stack
+    /// has asked for it.
+    skipped: Vec<Cell<Option<Option<RuleId>>>>,
 }
 
 impl<'a> States<'a> {
     fn new(table: &'a ParseTable, primary: PrimaryStates, units: Vec<Option<RuleId>>) -> Self {
-        let mut twins: HashMap<u16, SmallVec<[StateId; 4]>> = HashMap::new();
-        for (state, &first) in (0u16..).zip(primary.first) {
-            if state != first {
-                let twins = twins
-                    .entry(first)
-                    .or_insert_with(|| smallvec![StateId(first)]);
-                twins.push(StateId(state));
+        let mut later: Vec<(u16, u16)> = (0u16..)
+            .zip(primary.first)
+            .filter(|&(state, &first)| state != first)
+            .map(|(state, &first)| (first, state))
+            .collect();
+        later.sort_unstable();
+        let mut later = later.into_iter().peekable();
+        let mut twins = Vec::with_capacity(2 * later.len());
+        let mut twin_ends = Vec::with_capacity(primary.first.len());
+        for state in 0..primary.first.len() {
+            let is_first = |pair: &(u16, u16)| usize::from(pair.0) == state;
+            if let Some(&(first, _)) = later.peek().filter(|pair| is_first(pair)) {
+                twins.push(StateId(first));
             }
+            while let Some((_, twin)) = later.next_if(is_first) {
+                twins.push(StateId(twin));
+            }
+            twin_ends.push(twins.len());
         }
         Self {
             table,
+            skipped: vec![Cell::new(None); primary.first.len()],
             primary,
             twins,
+            twin_ends,
             units,
-            skipped: RefCell::default(),
         }
     }
 
@@ -585,13 +599,19 @@ impl<'a> States<'a> {
     /// what is before it, Tree-sitter goes straight to the state behind that.
     fn skipped(&self, state: StateId) -> Option<RuleId> {
         let first = self.primary(state);
-        if let Some(known) = self.skipped.borrow().get(&first) {
-            return *known;
+        let known = self.skipped.get(usize::from(first));
+        if let Some(rule) = known.and_then(Cell::get) {
+            return rule;
         }
         let own = [StateId(first)];
-        let states = self.twins.get(&first).map_or(own.as_slice(), |twins| twins);
+        let states = match self.twins(state) {
+            [] => &own,
+            twins => twins,
+        };
         let rule = self.only_unit(states);
-        self.skipped.borrow_mut().insert(first, rule);
+        if let Some(known) = known {
+            known.set(Some(rule));
+        }
         rule
     }
 
@@ -636,8 +656,13 @@ impl<'a> States<'a> {
 
     /// All the states that Tree-sitter has as one with `state`, if any.
     fn twins(&self, state: StateId) -> &[StateId] {
-        let twins = self.twins.get(&self.primary(state));
-        twins.map_or(&[], SmallVec::as_slice)
+        let first = usize::from(self.primary(state));
+        let start = first.checked_sub(1);
+        let start = start.map_or(Some(0), |before| self.twin_ends.get(before).copied());
+        let end = self.twin_ends.get(first).copied();
+        let part = start.zip(end).map(|(start, end)| start..end);
+        part.and_then(|part| self.twins.get(part))
+            .unwrap_or_default()
     }
 
     /// The tokens that the scanner is asked for in `state`.
@@ -753,8 +778,10 @@ fn rivals(table: &ParseTable) -> Vec<bool> {
 struct Replay<'a, S> {
     table: &'a ParseTable,
     states: States<'a>,
-    /// Place of each rule's left side in the grammar.
-    places: HashMap<SymbolId, usize>,
+    /// Place of each rule's left side in the grammar, by symbol.
+    places: Vec<Option<usize>>,
+    /// The left sides in that order.
+    names: Vec<SymbolId>,
     /// Whether each rule adds an element to a repetition. Adze reads `r: r x`
     /// there, after `r: x` for the first element. Tree-sitter reduces every
     /// element by `r: x`, and then joins two parts by `r: r r`. The replay does
@@ -783,10 +810,17 @@ struct Replay<'a, S> {
 
 impl<'a, S: Source> Replay<'a, S> {
     fn new(table: &'a ParseTable, states: States<'a>, continues: Vec<bool>, tokens: S) -> Self {
-        let mut places = HashMap::new();
+        let mut places = Vec::new();
+        let mut names = Vec::new();
         for rule in &table.rules {
-            let next = places.len();
-            places.entry(rule.lhs).or_insert(next);
+            let symbol = usize::from(rule.lhs.0);
+            if places.len() <= symbol {
+                places.resize(symbol + 1, None);
+            }
+            if let Some(place @ None) = places.get_mut(symbol) {
+                *place = Some(names.len());
+                names.push(rule.lhs);
+            }
         }
         let rules = (0u16..).zip(&table.rules).zip(&continues);
         let repetitions = rules
@@ -798,6 +832,7 @@ impl<'a, S: Source> Replay<'a, S> {
             table,
             states,
             places,
+            names,
             continues,
             rivals: rivals(table),
             own_rules: RefCell::default(),
@@ -822,6 +857,11 @@ impl<'a, S: Source> Replay<'a, S> {
             refused: None,
             steps: Cell::new(steps),
         }
+    }
+
+    /// The place of a rule's left side. `None` for a token.
+    fn place_of(&self, symbol: SymbolId) -> Option<usize> {
+        self.places.get(usize::from(symbol.0)).copied().flatten()
     }
 
     /// Count work whose amount the input does not limit.
@@ -1006,7 +1046,7 @@ impl<'a, S: Source> Replay<'a, S> {
         }
         reductions.sort_unstable_by_key(|rule| {
             let syntax = self.table.rules.get(usize::from(rule.0));
-            let place = syntax.map(|rule| (rule.rhs_len, self.places.get(&rule.lhs).copied()));
+            let place = syntax.map(|rule| (rule.rhs_len, self.place_of(rule.lhs)));
             (place, rule.0)
         });
         reductions.dedup();
@@ -1160,7 +1200,7 @@ impl<'a, S: Source> Replay<'a, S> {
 
     /// The state of the table behind one more part.
     fn step(&self, state: StateId, symbol: SymbolId) -> Option<StateId> {
-        if self.places.contains_key(&symbol) {
+        if self.place_of(symbol).is_some() {
             return self.table.goto(state, symbol).filter(|next| next.0 != 0);
         }
         let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
@@ -1210,13 +1250,13 @@ impl<'a, S: Source> Replay<'a, S> {
     /// The state after two parts of a repetition, which the table does not
     /// have. These follow its own states.
     fn joined(&self, repetition: SymbolId) -> Option<StateId> {
-        let place = self.places.get(&repetition)?;
-        let state = self.table.state_count.checked_add(*place)?;
+        let place = self.place_of(repetition)?;
+        let state = self.table.state_count.checked_add(place)?;
         u16::try_from(state).ok().map(StateId)
     }
 
     fn nested(&self, state: StateId) -> Option<Nested> {
-        let own = self.table.state_count + self.places.len();
+        let own = self.table.state_count + self.names.len();
         let index = usize::from(state.0).checked_sub(own)?;
         self.nested.get(index).copied()
     }
@@ -1266,17 +1306,14 @@ impl<'a, S: Source> Replay<'a, S> {
         };
         let known = self.nested.get_mut(index)?;
         known.element = known.element.or(element);
-        let state = self.table.state_count + self.places.len() + index;
+        let state = self.table.state_count + self.names.len() + index;
         Some(Some(StateId(u16::try_from(state).ok()?)))
     }
 
     /// The repetition whose parts a state from [`Self::joined`] is behind.
     fn joining(&self, state: StateId) -> Option<SymbolId> {
-        if usize::from(state.0) < self.table.state_count {
-            return None;
-        }
-        let mut symbols = self.places.keys().copied();
-        symbols.find(|&symbol| self.joined(symbol) == Some(state))
+        let place = usize::from(state.0).checked_sub(self.table.state_count)?;
+        self.names.get(place).copied()
     }
 
     /// `ts_parser__reduce`. Returns the first stack it added, if any is left.
@@ -1440,7 +1477,7 @@ impl<'a, S: Source> Replay<'a, S> {
     /// Symbol numbers in Tree-sitter's order: tokens, then rules.
     fn place(&self, tree: &Tree) -> (Option<usize>, u32) {
         let symbol = u16::try_from(tree.key.0).ok().map(SymbolId);
-        let place = symbol.and_then(|symbol| self.places.get(&symbol).copied());
+        let place = symbol.and_then(|symbol| self.place_of(symbol));
         (place, tree.key.0)
     }
 

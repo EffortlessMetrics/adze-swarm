@@ -11,8 +11,9 @@ Changes for the release after 0.10.0.
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
   ambiguity that a parse with the `glr` feature may keep, for text that you do
   not trust. Input over the limit returns `GlrStackLimit`. The default is
-  unchanged. `Driver::lower_shared_link_limit` in `adze-glr-core` does the same
-  for direct users of the driver (#879).
+  unchanged, and a limit set inside another one can only lower it.
+  `Driver::lower_shared_link_limit` in `adze-glr-core` does the same for direct
+  users of the driver (#879).
 - `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
   a leaf with the same pattern makes the parser refuse valid input. The warning
   names both leaves and the optional part, and shows how to write the two forms
@@ -31,6 +32,9 @@ Changes for the release after 0.10.0.
   `with_ambiguity_limit` nothing changes. A few texts get another tree, the one
   that Tree-sitter has, because it drops the reading with the higher score: a Go
   parameter list with ten or more entries, and some nested C++ templates (#876).
+- Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
+  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
+  The trees, messages and ambiguities are the same (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
@@ -117,6 +121,14 @@ Changes for the release after 0.10.0.
   declarations that need one rule name, and an external token with a rule of
   the same name. A build script that generates the C parser shows the source
   line too (#1130).
+- A `#[adze::word]` or `#[adze::extra]` that does not stand for one token has a
+  position and a source line too. A very long source line is shown in part
+  instead of not at all (#1130).
+- A build script reports the end of an unfinished grammar file at its last text
+  instead of at `1:1`, and names an unmatched bracket or quote, as `adze check`
+  does. A build script that generates the C parser shows the source line for a
+  file that is not valid Rust, and in the warning about a failed optional Rust
+  parser (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).
@@ -135,6 +147,10 @@ Changes for the release after 0.10.0.
   gave no error. The same patterns also work in text with a syntax error, and a
   quoted token such as `"$"` is found under the name that an alias gives it
   everywhere (#876).
+- With `glr`, `validate_fields` and `validate_children` accept a valid document
+  whose tree keeps the helper node of an optional part. They reported
+  `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
+  are unchanged (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides

@@ -4,7 +4,7 @@
 //! both Rust engines run the same scanner source on the same input.
 use std::path::{Path, PathBuf};
 
-fn run(backend: &str, features: &str, passed: usize) -> anyhow::Result<()> {
+fn run(backend: &str, features: &str, scanner: &str, passed: usize) -> anyhow::Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the tool belongs to a repository"))?;
@@ -53,7 +53,7 @@ adze-tool = {{ path = {:?} }}
             include_str!("fixtures/external_scanners/native.rs"),
         ),
         (
-            "scanner.c",
+            scanner,
             include_str!("fixtures/external_scanners/scanner.c"),
         ),
     ] {
@@ -74,25 +74,33 @@ adze-tool = {{ path = {:?} }}
         .output()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    anyhow::ensure!(output.status.success(), "{backend}: {stdout}\n{stderr}");
+    anyhow::ensure!(
+        output.status.success(),
+        "{backend} with {scanner}: {stdout}\n{stderr}"
+    );
     anyhow::ensure!(
         stdout.contains(&format!("test result: ok. {passed} passed; 0 failed")),
-        "{backend}: {stdout}"
+        "{backend} with {scanner}: {stdout}"
     );
     Ok(())
 }
 
 #[test]
 fn tree_sitter_backend_runs_the_scanner() -> anyhow::Result<()> {
-    run("tree-sitter", "standard", 5)
+    run("tree-sitter", "standard", "scanner.c", 5)
 }
 
 #[test]
 fn rust_backend_runs_the_scanner() -> anyhow::Result<()> {
-    run("rust", "pure-rust", 11)
+    run("rust", "pure-rust", "scanner.c", 11)
 }
 
 #[test]
 fn glr_engine_runs_the_scanner() -> anyhow::Result<()> {
-    run("glr", "glr", 13)
+    run("glr", "glr", "scanner.c", 13)
+}
+
+#[test]
+fn rust_backend_runs_a_cpp_scanner() -> anyhow::Result<()> {
+    run("rust", "pure-rust", "scanner.cc", 11)
 }

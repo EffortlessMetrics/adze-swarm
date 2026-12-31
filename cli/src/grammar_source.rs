@@ -14,40 +14,12 @@ use unicode_normalization::UnicodeNormalization;
 mod attributes;
 
 pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyhow::Error {
-    let start = error.span().start();
-    // An unexpected EOF can have a call-site span (1:1) instead of a token.
-    let (line, column) = if error.span().source_text().is_none()
-        && error.to_string().contains("unexpected end of input")
-    {
-        let end = text.strip_prefix('\u{feff}').unwrap_or(text).trim_end();
-        (
-            end.bytes().filter(|b| *b == b'\n').count() + 1,
-            end.rsplit('\n').next().unwrap_or_default().chars().count() + 1,
-        )
-    } else {
-        (start.line, start.column + 1)
-    };
-    // The tokenizer reports an unmatched bracket or quote only by position.
-    let found = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .lines()
-        .nth(line.saturating_sub(1))
-        .and_then(|line| line.chars().nth(column.saturating_sub(1)));
-    let reason = match (error.to_string(), found) {
-        (reason, Some(found)) if reason == "cannot parse string into token stream" => match found {
-            '(' | '[' | '{' => format!("this `{found}` has no matching closing bracket"),
-            ')' | ']' | '}' => format!("this `{found}` does not match an open bracket"),
-            '"' | '\'' => format!("this quote starts a literal that is never closed ({reason})"),
-            _ => format!("cannot read Rust code from `{found}` on"),
-        },
-        (reason, _) => reason,
-    };
-    let excerpt = adze_tool::source_excerpt::line_excerpt(text, line, column.saturating_sub(1), 1)
+    let (message, excerpt) = adze_tool::source_excerpt::explain_syntax_error(text, error);
+    let excerpt = excerpt
         .map(|excerpt| format!("\n{excerpt}"))
         .unwrap_or_default();
     anyhow!(
-        "Grammar syntax is invalid: {}:{line}:{column}: {reason}{excerpt}",
+        "Grammar syntax is invalid: {}:{message}{excerpt}",
         path.display()
     )
 }

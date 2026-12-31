@@ -77,6 +77,14 @@ src/lib.rs:31:29: grammar `retry_config`, `Policy`, field `timeout`: type `Missi
    |                             ^^^^^^^
 ```
 
+Of a line with more than 200 characters, only the part around the mistake is
+shown, with `...` for the rest. A build script that generates the C parser
+prints the line as well. If only the optional Rust parser fails there, the line
+is part of Cargo's warning.
+
+An error has no line when no single place is certain, for example an invalid
+pattern that several leaves repeat, or a limit of the whole grammar.
+
 `adze check` does not run the Rust compiler. A transform that returns the wrong
 type, an unknown name in a transform and two types with the same name still
 pass it, and `cargo build` reports them.
@@ -227,7 +235,7 @@ matches one character and `\s+` matches a run. A token such as `\s*` can
 match the empty string. Express optionality in the grammar instead.
 
 If the message says `cannot be represented as a single-token extra`,
-find the reported symbol in the grammar. The native lexer skips one
+look at the type that it points at. The native lexer skips one
 token at a time. For a literal opener such as `/*`, give the extra one
 leaf with `text = "/*"`. Two separate leaves could incorrectly allow a
 lone slash or star. For alternatives, each branch must reach one token.

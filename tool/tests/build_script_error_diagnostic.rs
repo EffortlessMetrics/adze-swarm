@@ -119,6 +119,47 @@ adze-tool = {{ path = {:?} }}
             && stderr.contains("2 | mod grammar {\n    |             ^"),
         "missing root syntax position; stderr:\n{stderr}"
     );
+    assert!(
+        stderr.contains("this `{` has no matching closing bracket"),
+        "missing reason; stderr:\n{stderr}"
+    );
+
+    // The end of an unfinished file has no token, but it has a place.
+    std::fs::write(&grammar, format!("{valid}\npub struct Rest\n"))?;
+    for pure in [true, false] {
+        let output = run(pure)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains(&format!(
+                    "{}:7:16: unexpected end of input",
+                    grammar.display()
+                ))
+                && stderr.contains("7 | pub struct Rest\n    |                ^"),
+            "missing end position on pure={pure}; stderr:\n{stderr}"
+        );
+    }
+
+    // Tree-sitter's own error has no place. The warning about the Rust parser
+    // does, and its source line is a warning too.
+    std::fs::write(
+        &grammar,
+        valid.replace(
+            "Root {}",
+            "Root { #[adze::leaf(pattern = \"[a\")] name: String }",
+        ),
+    )?;
+    let output = run(false)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let marker = format!("0.0.0:   | {}^^^^", " ".repeat(45));
+    assert!(
+        !output.status.success()
+            && stderr.contains(
+                "0.0.0: 4 |     pub struct Root { #[adze::leaf(pattern = \"[a\")] name: String }\n"
+            )
+            && stderr.contains(&marker),
+        "missing source line in the warning; stderr:\n{stderr}"
+    );
     std::fs::write(&grammar, valid)?;
 
     // The documented entry uses Cargo's Result termination. An Err from

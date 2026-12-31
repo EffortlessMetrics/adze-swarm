@@ -113,8 +113,10 @@ actual parent and tree verification below.
 
 ## Choose a method under #325
 
-**No method is adopted yet.** A maintainer chooses one under #325 before
-anyone uses it. Until then, a conflict stops the handoff.
+For 0.10.0 the maintainer chose the
+[join commit](#alternative-a-join-commit-that-keeps-both-histories) on
+December 31, 2026, against the recommendation below. A later release needs its
+own choice.
 
 ### Why the ordinary merge conflicts
 
@@ -222,9 +224,9 @@ If `P` or `H` changes, discard `S` and repeat from item 1.
 
 This method keeps the tested files and both histories. A merge commit is not
 allowed on a branch that requires linear history. The settings files in both
-trees declare `required_linear_history: true`. Whether public `main` enforces
-it is unverified. If it does, this method also needs that protection lifted for
-the promotion, which step 3 does not cover.
+trees declare `required_linear_history: true`, and public `main` enforced it on
+December 31, 2026. This method also needs that protection lifted for the
+promotion, which step 3 does not cover. Restore it afterwards.
 
 1. Create one commit `J` with the candidate's files and both parents. Do this
    **once**. It runs locally and moves no branch. Git stores the time in the

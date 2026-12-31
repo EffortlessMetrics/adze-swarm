@@ -5,7 +5,7 @@
 > [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325). The
 > recorded decision is Option B, a read-only audit.
 
-Status: fifth candidate frozen on December 30, 2026, and its runs have ended. The maintainer decisions are open
+Status: fifth candidate frozen on December 30, 2026, and its runs have ended. The public pull request is open. Merging and publishing need further decisions
 Owner: release ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881))
 
 The fourth candidate, `9ee0c2d8`, is superseded. Tests with real files found
@@ -25,8 +25,8 @@ The copy inside the candidate keeps its blanks, so read the one on `main`.
 
 | Decision | Recommendation | Answer |
 | --- | --- | --- |
-| How the files reach public `adze` | [One commit with the tested files](history-preserving-promotion-procedure.md#choose-a-method-under-325) | TO FILL |
-| Open the public promotion pull request (Option C) | After every gate in section 3 has a receipt or an accepted gap | TO FILL |
+| How the files reach public `adze` | [One commit with the tested files](history-preserving-promotion-procedure.md#choose-a-method-under-325) | December 31, 2026: the maintainer chose the full history, so the [join commit](history-preserving-promotion-procedure.md#alternative-a-join-commit-that-keeps-both-histories) |
+| Open the public promotion pull request (Option C) | After every gate in section 3 has a receipt or an accepted gap | December 31, 2026: opened with the maintainer's approval as [public PR 799](https://github.com/EffortlessMetrics/adze/pull/799), a draft. The approval covers opening it, not merging it |
 | Publish to crates.io (Option D) | Only after the landed public commit passes section 5 | TO FILL |
 | Ship without a speed baseline (#869) | Accept, and make no speed claim, unless a fixed machine is available | Confirmed by the maintainer on December 30, 2026: 0.10.0 ships without speed claims |
 | Accept an agent's run of the eight user tasks (#1140), or have a person do them | Accept, labelled agent-only | Confirmed by the maintainer on December 30, 2026: the agent's run counts, labelled agent-only |
@@ -50,7 +50,7 @@ The copy inside the candidate keeps its blanks, so read the one on `main`.
 | Release graph blob | `44eece2d4ce2b083d72cce4d108b688dc365ae7a` |
 | Public target `P` | `6263c6a80046d13fb98e3ad319dfe726f32f1010`, read again at the freeze on December 30, 2026. Read it once more before promoting |
 | Public target tree | `565e5ea130a18cb3afcd2bbc03156de228cb8cba` |
-| Promotion commit `S`, or `J` for a join | TO FILL. Create it when the method is chosen |
+| Promotion commit `J` | `d55be7bb33441f1953f8fff84074994a2dacf2da`, on public branch `claude/promote-0.10.0` |
 | Landed public commit `M` | TO FILL after the promotion |
 
 Publish `C`, not the tip of swarm `main`. `C` is not on `main`: it is the fourth
@@ -136,7 +136,8 @@ release.
 | Reparsing | Always parses the whole source | |
 | Dynamic loading | `adze parse --dynamic` is refused | #872 |
 | Implementation modules | Still in the public documentation and can change | #897 |
-| macOS | No test runs there | |
+| macOS | Only checked once, by hand: a [run on `C`](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/53045399465) on arm64 installed the command, built, tested and parsed a new project, and ran the C and C++ scanners. The job is marked as failed, because its own check expected another exit code from `adze doctor` | |
+| `validate_fields()` and `validate_children()` | With `glr` and a grammar with conflicts, they can report an error for a valid document that uses an optional part. Trees, field lookup and typed values are right. Found after the freeze and fixed for the next release | #863 |
 | Imported Go grammar | A Go file without a line break at its end is refused with a clear error. The fix comes in the next release | #876 |
 | Oldest allowed dependency versions | Not tested. The advisory job fails | |
 
@@ -213,7 +214,10 @@ cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version 
 
 8. **Announce.** Publish the 0.10.0 section of the changelog **at `C`** as the
    release notes: `git show "$C:CHANGELOG.md"`. The one on swarm `main` moves
-   on. The newest `adze` on crates.io is 0.8.0, so the notes must link
+   on. Add this limit, which was found after the freeze: "With `glr`,
+   `validate_fields()` and `validate_children()` can report errors for valid
+   documents that use an optional part. Fixed in the next release." The newest
+   `adze` on crates.io is 0.8.0, so the notes must link
    [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080).
    The upgrade proof starts from 0.9.0, which was never published there.
 

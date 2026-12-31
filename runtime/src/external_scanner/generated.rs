@@ -403,6 +403,8 @@ pub mod hooks {
     struct Bridge<'a> {
         lexer: CLexer,
         cursor: &'a mut ScanCursor<'a>,
+        /// Bytes of the character that `lexer` shows.
+        width: usize,
     }
 
     /// Next character and its width in bytes. Like Tree-sitter, an invalid
@@ -427,7 +429,7 @@ pub mod hooks {
 
     impl Bridge<'_> {
         fn read(&mut self) {
-            self.lexer.lookahead = decode(self.cursor.rest()).0;
+            (self.lexer.lookahead, self.width) = decode(self.cursor.rest());
         }
     }
 
@@ -435,8 +437,7 @@ pub mod hooks {
         // SAFETY: the scanner passes back the lexer from `scan_c`, which is
         // the first field of a live `Bridge`.
         let bridge = unsafe { &mut *lexer.cast::<Bridge<'_>>() };
-        let width = decode(bridge.cursor.rest()).1;
-        bridge.cursor.step(width, skip);
+        bridge.cursor.step(bridge.width, skip);
         bridge.read();
     }
 
@@ -493,6 +494,7 @@ pub mod hooks {
                 log,
             },
             cursor,
+            width: 0,
         };
         bridge.read();
         let bridge = &raw mut bridge;

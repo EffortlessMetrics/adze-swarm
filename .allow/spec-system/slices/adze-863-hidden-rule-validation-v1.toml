@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.863.hidden-rule-validation.v1"
+generation = 1
+source_issue = "issue:863"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "validate_fields and validate_children accept valid documents of generated Rust grammars whose tree keeps a hidden rule as a node, and still reject a child that the schema does not grant below such a node. Checked with and without glr."
+non_goals = ["No change to trees, typed values, field projection, queries, the schema or its descriptor, and no support-tier change."]
+return_conditions = ["Rerun the schema checks when hidden rules, their visibility flags or the child and field facts change."]
+owned_seams = [
+    "runtime/tests/hidden_rule_schema_checks.rs",
+]
+shared_seams = [
+    "docs/reference/generated-field-schema-transport.md",
+    "runtime/src/document.rs",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "glr-core",
+    "runtime/src/query",
+    "tablegen/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
