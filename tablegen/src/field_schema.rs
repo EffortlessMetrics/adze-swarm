@@ -171,12 +171,18 @@ impl TargetSet {
 /// named child. They can still be the value of an explicit field.
 pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     match symbol {
-        Symbol::Terminal(id) => grammar.tokens.get(id).is_none_or(|token| {
-            token.name.starts_with('_') || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
-        }),
-        Symbol::External(id) => grammar.externals.iter().any(|external| {
-            external.symbol_id == *id && external.kind_name(grammar).starts_with('_')
-        }),
+        Symbol::Terminal(id) | Symbol::External(id) => match grammar.tokens.get(id) {
+            // The lexer also reads some tokens that a scanner declares. The
+            // pattern then decides, as for any other token.
+            Some(token) => {
+                token.name.starts_with('_')
+                    || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
+            }
+            None if matches!(symbol, Symbol::Terminal(_)) => true,
+            None => grammar.externals.iter().any(|external| {
+                external.symbol_id == *id && external.kind_name(grammar).starts_with('_')
+            }),
+        },
         _ => false,
     }
 }
@@ -414,16 +420,9 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
     per_owner
 }
 
-/// Deterministic subtype targets for each declared supertype.
-///
-/// Each alternative of a supertype rule contributes its resolved leaf
-/// targets; a supertype never lists itself. The result is the transitive
-/// closure: when an alternative is itself a declared supertype, that
-/// supertype's targets are included as well (keeping the intermediate
-/// supertype), so a leaf reached through nested supertypes is a subtype
-/// of every ancestor. Expansion is cycle-safe. Supertypes with no
-/// resolved target are omitted.
-pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
+/// The alternatives of each declared supertype, with hidden rules expanded.
+/// A nested supertype stands for its own alternatives, as in `node-types.json`.
+pub(crate) fn direct_subtypes_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
     let mut resolver = walk::Resolver::default();
     let mut direct: BTreeMap<SymbolId, Vec<Symbol>> = BTreeMap::new();
     for supertype in &grammar.supertypes {
@@ -447,6 +446,20 @@ pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Ve
             direct.insert(*supertype, targets);
         }
     }
+    direct
+}
+
+/// Deterministic subtype targets for each declared supertype.
+///
+/// Each alternative of a supertype rule contributes its resolved leaf
+/// targets; a supertype never lists itself. The result is the transitive
+/// closure: when an alternative is itself a declared supertype, that
+/// supertype's targets are included as well (keeping the intermediate
+/// supertype), so a leaf reached through nested supertypes is a subtype
+/// of every ancestor. Expansion is cycle-safe. Supertypes with no
+/// resolved target are omitted.
+pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
+    let direct = direct_subtypes_for_grammar(grammar);
     let mut per_supertype = BTreeMap::new();
     for supertype in direct.keys() {
         let mut targets: Vec<Symbol> = Vec::new();
