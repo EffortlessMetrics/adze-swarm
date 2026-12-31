@@ -49,6 +49,7 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("readings"))?;
     std::fs::create_dir(path.join("marks"))?;
     std::fs::create_dir(path.join("again"))?;
+    std::fs::create_dir(path.join("strays"))?;
     std::fs::create_dir(path.join("shell"))?;
     std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
@@ -106,6 +107,22 @@ opt-level = 2
         (
             "behind.js",
             include_str!("fixtures/upstream_grammar_import/behind.js"),
+        ),
+        (
+            "twins.js",
+            include_str!("fixtures/upstream_grammar_import/twins.js"),
+        ),
+        (
+            "lists.js",
+            include_str!("fixtures/upstream_grammar_import/lists.js"),
+        ),
+        (
+            "strays/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/strays.js"),
+        ),
+        (
+            "strays/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/strays_scanner.c"),
         ),
         (
             "bounds.js",
@@ -322,7 +339,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 62 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 67 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

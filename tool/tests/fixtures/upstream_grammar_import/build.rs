@@ -102,6 +102,9 @@ fn main() {
     import(Path::new("notes/grammar.js"), &out);
     import(Path::new("stacks.js"), &out);
     import(Path::new("behind.js"), &out);
+    import(Path::new("twins.js"), &out);
+    import(Path::new("lists.js"), &out);
+    import(Path::new("strays/grammar.js"), &out);
     import(Path::new("ties.js"), &out);
     import(Path::new("orders.js"), &out);
     import(Path::new("shell/grammar.js"), &out);
@@ -129,6 +132,9 @@ fn main() {
         ("notes", "notes/grammar.js"),
         ("stacks", "stacks.js"),
         ("behind", "behind.js"),
+        ("twins", "twins.js"),
+        ("lists", "lists.js"),
+        ("strays", "strays/grammar.js"),
         ("ties", "ties.js"),
         ("orders", "orders.js"),
         ("shell", "shell/grammar.js"),

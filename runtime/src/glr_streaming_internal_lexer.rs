@@ -9,6 +9,7 @@
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use crate::pure_parser::{TSLanguage, TSLexState};
 use adze_glr_core::LexMode;
+use adze_glr_core::driver::PROBE;
 use adze_glr_core::ts_lexer::NextToken;
 
 /// Structured failure from a single generated-lexer invocation.
@@ -245,9 +246,12 @@ pub fn make_generated_internal_streaming_lexer(
         |_, range| Some(range.end),
     ) {
         Ok(token) => {
-            recorded.set(None);
+            if mode.external_lex_state != PROBE {
+                recorded.set(None);
+            }
             Some(token)
         }
+        Err(_) if mode.external_lex_state == PROBE => None,
         Err(error) => {
             match error.public_error() {
                 StreamingInternalLexError::NoProgress { pos }

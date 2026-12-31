@@ -8,7 +8,7 @@ use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
@@ -156,8 +156,36 @@ enum Scan {
     Valid,
     /// All of them. Tree-sitter asks like this once more when neither the
     /// scanner nor the lexer has found a token. Some scanners only then give
-    /// one that the state has an action for.
+    /// one that the state has an action for. A token that the lexer reads in
+    /// some other state rules this out, see [`some_mode_reads_text`].
     Any,
+}
+
+/// The [`crate::LexMode::external_lex_state`] of a call that only asks what the
+/// lexer would read. The answer never becomes a token, so the lexer must not
+/// remember the call, the white space it stepped over or a failure.
+#[doc(hidden)]
+pub const PROBE: u16 = u16::MAX;
+
+/// Whether the lexer reads a fixed text in some mode. The lexer states that
+/// Tree-sitter has also read tokens of other states, as long as they do not
+/// clash. So where a state has no use for a stray `}`, Tree-sitter finds it and
+/// never asks the scanner for something else. Patterns clash more often.
+fn some_mode_reads_text(
+    tables: &ParseTable,
+    mut read: impl FnMut(crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
+) -> bool {
+    let is_text = |token: crate::ts_lexer::NextToken| {
+        let mut symbols = tables.symbol_metadata.iter();
+        let known = symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind);
+        known.is_some_and(|symbol| symbol.is_visible && !symbol.is_named)
+    };
+    let modes: BTreeSet<_> = tables.lex_modes.iter().map(|mode| mode.lex_state).collect();
+    let mut modes = modes.into_iter().map(|lex_state| crate::LexMode {
+        lex_state,
+        external_lex_state: PROBE,
+    });
+    modes.any(|mode| read(mode).is_some_and(is_text))
 }
 
 struct LegacyScanner<E>(E);
@@ -1060,10 +1088,16 @@ impl<'t> Driver<'t> {
                     // A token that another stack reads here is one that Tree-sitter
                     // would find for this stack too, and end it.
                     if candidates.is_empty() && self.tokens_per_stack && unread {
+                        let mut elsewhere = None;
                         for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
                             if let Some(ext) = external_scanner.as_deref_mut()
                                 && let Some((token, post)) =
                                     self.scan_branch(ext, head, top, input, pos, Scan::Any)
+                                && !*elsewhere.get_or_insert_with(|| {
+                                    some_mode_reads_text(self.tables, |mode| {
+                                        internal_lexer(input, pos, mode)
+                                    })
+                                })
                             {
                                 branch_posts.insert(idx, (token, post));
                                 scanned = scanned.or(Some(token));

@@ -807,7 +807,7 @@ fn parse_document_with_decoded_table(
     input: &str,
     lang: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
-    decoded: &decoded_language::DecodedLanguage,
+    decoded: &'static decoded_language::DecodedLanguage,
     field_schema: crate::document::DocumentFieldSchema,
 ) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
     // Same table-derived dispatch as `parse()` (#896): both entry points
@@ -903,7 +903,7 @@ fn parse_document_with_true_glr_runtime(
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
-    decoded: &decoded_language::DecodedLanguage,
+    decoded: &'static decoded_language::DecodedLanguage,
     dispatch: EngineDispatch,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
     let tables = GlrTables {
@@ -917,7 +917,7 @@ fn parse_document_with_true_glr_runtime(
         language,
         &decoded.execution,
         dispatch,
-        crate::glr_streaming_runtime::Ambiguities::Summarize,
+        crate::glr_streaming_runtime::Ambiguities::Later,
     ) {
         Ok(parsed) => parsed,
         Err(mut failures) => {
@@ -960,14 +960,63 @@ fn parse_document_with_true_glr_runtime(
         }
     };
 
-    Ok(adze_document_from_streaming_parse_with_schema(
+    let later = parsed.unsummarized.map(|selected| LaterAmbiguities {
+        language,
+        decoded,
+        selected,
+    });
+    let document = adze_document_from_streaming_parse_with_schema(
         input,
         parsed,
         language,
         grammar_name,
         field_schema,
         tables,
-    ))
+    );
+    Ok(match later {
+        Some(later) => document.with_later_ambiguities(later),
+        None => document,
+    })
+}
+
+/// How to find the other readings of a document whose parse followed only
+/// Tree-sitter's steps.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[derive(Clone, Copy)]
+pub(crate) struct LaterAmbiguities {
+    language: &'static crate::pure_parser::TSLanguage,
+    decoded: &'static decoded_language::DecodedLanguage,
+    selected: crate::glr_streaming_runtime::TreeMark,
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+impl std::fmt::Debug for LaterAmbiguities {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LaterAmbiguities")
+    }
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+impl LaterAmbiguities {
+    /// Parse `source` again with every reading. Text that has more of them than
+    /// the driver can keep has no summary.
+    pub(crate) fn find(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
+        // A lower limit around this call is not for a parse that has ended.
+        let parsed = crate::ambiguity_budget::with_ambiguity_limit(usize::MAX, || {
+            crate::glr_streaming_runtime::parse_dispatched_glr(
+                source,
+                self.language,
+                &self.decoded.execution,
+                EngineDispatch::StreamingGlr,
+                crate::glr_streaming_runtime::Ambiguities::Around(self.selected),
+            )
+        });
+        let found = parsed.ok().filter(|parsed| parsed.repaired.is_empty());
+        found
+            .and_then(|parsed| parsed.result.ambiguities)
+            .into_iter()
+            .collect()
+    }
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1115,6 +1164,7 @@ pub fn adze_document_from_streaming_parse(
         crate::glr_streaming_runtime::DispatchedParse {
             result: parsed,
             repaired: Vec::new(),
+            unsummarized: None,
         },
         language,
         grammar_name,
@@ -1152,6 +1202,7 @@ fn adze_document_from_streaming_parse_with_schema(
     let crate::glr_streaming_runtime::DispatchedParse {
         result: parsed,
         repaired,
+        unsummarized: _,
     } = parsed;
     let GlrTables {
         grammar,

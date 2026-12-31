@@ -13,6 +13,10 @@ pub struct AmbiguitySummary {
     /// Retained complete alternatives in canonical deterministic order.
     pub alternatives: Vec<AlternativeSummary>,
     /// Index of the selected alternative within [`Self::alternatives`].
+    ///
+    /// `None` if the document's tree is not among them. That needs text with
+    /// more alternatives than are listed, in a grammar imported from
+    /// Tree-sitter, where Tree-sitter's tree is not the one with the best rank.
     pub selected: Option<usize>,
     /// Reason the selected alternative won.
     pub selection_reason: SelectionReason,
@@ -68,7 +72,7 @@ pub(super) struct SelectedCompleteStack {
 
 /// Keep the canonical preorder for summary keys and for selecting a winner.
 /// A comparison only needs the prefix through the first difference.
-fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
+pub(crate) fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
     enum Step<'a> {
         Edge(&'a crate::subtree::ChildEdge),
         Node(&'a Subtree),

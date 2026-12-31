@@ -6,7 +6,7 @@
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
     AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    compare_subtrees, subtree_selection_key,
+    compare_subtrees, selection_entries, subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::{
     CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate, driver_extra,
@@ -22,7 +22,7 @@ use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
     Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
-    driver::{GlrError, GlrUnexpectedToken, LexRefusal},
+    driver::{GlrError, GlrUnexpectedToken, LexRefusal, PROBE},
 };
 use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
@@ -92,7 +92,25 @@ pub struct StreamingGlrParseResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ambiguities {
     Summarize,
+    /// Summarize, and name the tree with this [`TreeMark`] as the selected one.
+    Around(TreeMark),
+    /// The caller can ask for the summary afterwards.
+    Later,
     Skip,
+}
+
+/// A hash of a tree's selection key, to find the tree again in another parse
+/// of the same text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TreeMark(u64);
+
+impl TreeMark {
+    fn of(entries: impl Iterator<Item = impl std::hash::Hash>) -> Self {
+        use std::hash::Hasher;
+        let mut hasher = std::hash::DefaultHasher::new();
+        entries.for_each(|entry| entry.hash(&mut hasher));
+        Self(hasher.finish())
+    }
 }
 
 /// Return whether generated dispatch can use the streaming driver.
@@ -257,6 +275,9 @@ pub(crate) struct DispatchedParse {
     /// Empty for valid input, and for the routes that describe repairs only
     /// in their tree: fixed tokens and external scanners.
     pub(crate) repaired: Vec<StreamingFailure>,
+    /// Set after [`Ambiguities::Later`] if the parse did not look for other
+    /// readings. [`Ambiguities::Around`] finds them.
+    pub(crate) unsummarized: Option<TreeMark>,
 }
 
 /// Project the selected driver result once for both generated entry points.
@@ -283,6 +304,11 @@ pub(crate) fn parse_dispatched_glr(
         };
         mistakes.into_iter().map(describe).collect::<Vec<_>>()
     };
+    if dispatch == EngineDispatch::StreamingGlr
+        && let Some(followed) = parse_as_tree_sitter(input, language, parse_table, ambiguities)
+    {
+        return Ok(followed);
+    }
     match dispatch {
         EngineDispatch::StreamingGlr => parse_streaming_inner(
             input,
@@ -311,6 +337,7 @@ pub(crate) fn parse_dispatched_glr(
     .map(|(result, mistakes)| DispatchedParse {
         result,
         repaired: describe(mistakes),
+        unsummarized: None,
     })
     .map_err(|error| {
         let mut failures = describe(std::mem::take(&mut failure.mistakes));
@@ -323,6 +350,50 @@ pub(crate) fn parse_dispatched_glr(
         ));
         failures
     })
+}
+
+/// Parse with Tree-sitter's own steps if the caller has no use for the other
+/// readings. It takes a fraction of the time that following all of them does.
+///
+/// `None` if the text has a mistake, if the caller wants a summary now or has
+/// lowered the ambiguity limit, or if Tree-sitter's steps cannot be repeated.
+/// The driver parses the text then, as it does for any other grammar.
+fn parse_as_tree_sitter(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    ambiguities: Ambiguities,
+) -> Option<DispatchedParse> {
+    let summary = match ambiguities {
+        Ambiguities::Later => true,
+        Ambiguities::Skip => false,
+        Ambiguities::Summarize | Ambiguities::Around(_) => return None,
+    };
+    if !language.is_imported()
+        || language.is_followed()
+        || language.lex_fn.is_none()
+        || crate::ambiguity_budget::ambiguity_limit() != usize::MAX
+    {
+        return None;
+    }
+    let driver = Driver::new(parse_table);
+    let mut failure = FailureContext::default();
+    let (result, mark) =
+        parse_followed(&driver, input, language, parse_table, &mut failure).ok()?;
+    note_streaming_parse();
+    Some(DispatchedParse {
+        result,
+        repaired: Vec::new(),
+        unsummarized: summary.then_some(mark),
+    })
+}
+
+fn note_streaming_parse() {
+    record_route(TrueGlrParseRoute::StreamingDriver);
+    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+    crate::__private::engine_observation::record(
+        crate::__private::engine_observation::Event::StreamingInput,
+    );
 }
 
 fn parse_streaming_inner(
@@ -339,7 +410,7 @@ fn parse_streaming_inner(
         ));
     }
 
-    record_route(TrueGlrParseRoute::StreamingDriver);
+    note_streaming_parse();
     let mut driver = Driver::new(parse_table);
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
@@ -348,10 +419,6 @@ fn parse_streaming_inner(
         driver.join_across(extras.filter(|extra| !is_separator(language, extra.0)));
         driver.start_at(language.text_start(input.as_bytes()));
     }
-    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
-    crate::__private::engine_observation::record(
-        crate::__private::engine_observation::Event::StreamingInput,
-    );
     let scans = language.external_scanner.scan.is_some();
     // This parse decides whether the input is valid. Only then does the other
     // one describe the mistakes, so repairs never change valid input.
@@ -466,7 +533,7 @@ fn parse_repairing(
         let trivia = Trivia::new(before, policy);
         driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             // Recovery also reads short samples that are not in the input.
-            if std::ptr::eq(source, input) {
+            if std::ptr::eq(source, input) && mode.external_lex_state != PROBE {
                 extras.lexed(source, symbol, span)
             } else {
                 Some(span.end)
@@ -519,7 +586,8 @@ fn parse_unrepaired(
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     if language.is_followed() {
-        return parse_followed(driver, input, language, parse_table, ambiguities, failure);
+        return parse_followed(driver, input, language, parse_table, failure)
+            .map(|(parsed, _)| parsed);
     }
     let extras = ExtraReader::new(language);
     let mut lex_failure_pos = None;
@@ -545,7 +613,7 @@ fn parse_unrepaired(
     let mut position = 0;
     let mut token_ends = Vec::new();
     let mut readings = Readings::default();
-    let internal_lexer = |source: &str, pos, mode| {
+    let internal_lexer = |source: &str, pos, mode: LexMode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
         // syntax, even if a different mode or scanner could proceed.
@@ -566,6 +634,10 @@ fn parse_unrepaired(
             before.restart(pos, false);
         }
         let trivia = Trivia::new(before, policy);
+        if mode.external_lex_state == PROBE {
+            let skipped = |_, span: std::ops::Range<usize>| Some(span.end);
+            return driver_candidate(language, source, pos, mode, trivia, skipped).ok();
+        }
         match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             let start = span.start;
             let end = extras.lexed(source, symbol, span)?;
@@ -645,15 +717,14 @@ fn parse_unrepaired(
     Ok(parsed)
 }
 
-/// Parse with Tree-sitter's own steps.
+/// Parse with Tree-sitter's own steps, which find one tree.
 fn parse_followed(
     driver: &Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
-    ambiguities: Ambiguities,
     failure: &mut FailureContext,
-) -> Result<StreamingGlrParseResult, GlrError> {
+) -> Result<(StreamingGlrParseResult, TreeMark), GlrError> {
     let extras = ExtraReader::new(language);
     let scanner = (language.external_scanner.scan)
         .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
@@ -672,10 +743,11 @@ fn parse_followed(
         parse_table,
         &parse_table.grammar,
         &extras,
-        ambiguities,
+        Ambiguities::Skip,
     )?;
+    let mark = TreeMark::of(selection_entries(&parsed.root));
     parsed.root = extras.around(language, parsed.root, input.len());
-    Ok(parsed)
+    Ok((parsed, mark))
 }
 
 /// The driver gets an extra with parts as one token, which every state skips.
@@ -799,7 +871,7 @@ fn materialize_roots_with_extras(
         .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
     let root = best.tree.clone();
 
-    let ambiguities = if trees > 1 && ambiguities == Ambiguities::Summarize {
+    let ambiguities = if trees > 1 && ambiguities != Ambiguities::Skip {
         // Count only different parses toward the limit, and bound the total
         // size of the trees visited to find them. Losing trees can be much
         // larger than the selected one. Always visit two.
@@ -844,12 +916,23 @@ fn materialize_roots_with_extras(
         }
         let mut keys: Vec<_> = known.into_iter().collect();
         keys.sort_unstable_by_key(|&(_, index)| index);
-        let structural_keys = keys.into_iter().map(|((key, ..), _)| key).collect();
+        let structural_keys: Vec<_> = keys.into_iter().map(|((key, ..), _)| key).collect();
+        let selected = match ambiguities {
+            Ambiguities::Around(mark) => {
+                let own = |key: &Vec<_>| TreeMark::of(key.iter()) == mark;
+                structural_keys.iter().position(own)
+            }
+            _ => Some(0),
+        };
+        if selected != Some(0) {
+            // Tree-sitter dropped the tree that is best here on the way.
+            reason = Some(SelectionReason::TreeSitterOrder);
+        }
         let spans = || roots.iter().map(|&root| view.span(root));
         let start = spans().map(|span| span.start).min().unwrap_or(0) as usize;
         let end = spans().map(|span| span.end).max().unwrap_or(0) as usize;
         let (alternatives, selected) =
-            canonicalize_alternatives(alternatives, structural_keys, Some(0));
+            canonicalize_alternatives(alternatives, structural_keys, selected);
         // Distinct derivations can still describe the same parse; that is
         // not an ambiguity worth reporting.
         (alternatives.len() > 1).then_some(AmbiguitySummary {

@@ -19,11 +19,11 @@ use adze_glr_core::driver::{
     BranchExternalScanner, ExternalScannerSnapshot, FinishedNode, GlrError, GlrUnexpectedToken,
 };
 use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable};
+use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable, SymbolMetadata};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Position, scanner state and parser state of a read.
 type Place = (u32, u32, u16);
@@ -43,11 +43,21 @@ struct Live<'a> {
     numbers: RefCell<HashMap<ExternalScannerSnapshot, u32>>,
     known: RefCell<HashMap<Place, Option<Read>>>,
     given: RefCell<HashMap<super::NodeKey, u32>>,
+    /// The modes of the lexer, each one once.
+    modes: Vec<LexMode>,
+    /// Fixed texts that begin like a word.
+    keywords: Vec<SymbolId>,
+    /// What [`Live::lexes_elsewhere`] found.
+    elsewhere: RefCell<HashMap<u32, (bool, bool)>>,
     /// The last place where the lexer found nothing, behind white space.
     stalled: Cell<usize>,
     /// Where the lexer or the scanner did what they must not do. No tree can be
     /// trusted then.
     broken: RefCell<Option<(usize, String)>>,
+}
+
+fn is_text(symbol: &&SymbolMetadata) -> bool {
+    symbol.is_visible && !symbol.is_named
 }
 
 impl Live<'_> {
@@ -107,6 +117,53 @@ impl Live<'_> {
         best
     }
 
+    /// Whether Tree-sitter's lexer finds a token at `at` that `state` has no use
+    /// for. It reads a fixed text of any other state. Patterns of other states
+    /// clash more often, so Tree-sitter keeps them apart, except for the word:
+    /// where a keyword can come, its lexer reads every name.
+    fn lexes_useless_token(&self, states: &States<'_>, state: StateId, at: u32) -> bool {
+        let known = self.elsewhere.borrow().get(&at).copied();
+        let (text, word) = known.unwrap_or_else(|| {
+            let found = self.lexes_elsewhere(states.table, at);
+            self.elsewhere.borrow_mut().insert(at, found);
+            found
+        });
+        text || word
+            && (self.keywords.iter()).any(|keyword| !states.actions(state, *keyword).is_empty())
+    }
+
+    /// Whether some mode of the lexer reads a fixed text at `at`, and whether
+    /// one reads a word.
+    fn lexes_elsewhere(&self, table: &ParseTable, at: u32) -> (bool, bool) {
+        let word = u32::from(self.language.keyword_capture_token);
+        let mut found = (false, false);
+        for mode in &self.modes {
+            // Unlike `lex_in`, this must leave no trace. Another state's extra
+            // is not part of the text, and its failure is not one of this parse.
+            let token = driver_candidate(
+                self.language,
+                self.input,
+                at as usize,
+                *mode,
+                Trivia::new(self.adjacency, Extras::Return),
+                |_, span| Some(span.end),
+            );
+            let Ok(token) = token else {
+                continue;
+            };
+            if word != 0 && token.kind == word {
+                found.1 = true;
+                continue;
+            }
+            let mut texts = table.symbol_metadata.iter().filter(is_text);
+            if texts.any(|symbol| u32::from(symbol.symbol_id.0) == token.kind) {
+                found.0 = true;
+                break;
+            }
+        }
+        found
+    }
+
     fn lex_in(&self, mode: LexMode, at: u32) -> Option<NextToken> {
         let trivia = Trivia::new(self.adjacency, Extras::Return);
         let skipped = |symbol, span| self.extras.lexed(self.input, symbol, span);
@@ -152,6 +209,17 @@ impl Live<'_> {
                 // `ts_parser__lex` in error mode: any token of the scanner.
                 let any = vec![true; states.table.external_token_count];
                 scanned = self.scan(states, state, at, (first, &any));
+                // A token without a use ends the stack in any case.
+                let used = |kind| {
+                    let symbol = u16::try_from(kind).map(SymbolId);
+                    symbol.is_ok_and(|symbol| {
+                        states.table.extras.contains(&symbol)
+                            || !states.actions(state, symbol).is_empty()
+                    })
+                };
+                scanned = scanned.filter(|(token, _)| {
+                    !used(token.kind) || !self.lexes_useless_token(states, state, at)
+                });
             }
         }
         let (token, after) = match scanned {
@@ -218,11 +286,12 @@ impl Source for Live<'_> {
         start: u32,
         token: Token,
     ) -> Option<SymbolId> {
-        if self.given(start, token).is_some() {
+        let name = u32::from(self.language.keyword_capture_token);
+        if name == 0 || token.symbol == name || self.given(start, token).is_some() {
             return None;
         }
         let word = self.lex(states, state, start)?;
-        let same = (word.start, word.end) == (start, token.end) && word.kind != token.symbol;
+        let same = (word.start, word.end, word.kind) == (start, token.end, name);
         same.then(|| u16::try_from(word.kind).ok().map(SymbolId))?
     }
 
@@ -267,6 +336,15 @@ pub(in super::super) fn follow(
         .ok_or_else(|| stop("the external scanner cannot save its state"))?;
     let primary_states = primary_states(language, table)
         .ok_or_else(|| stop("the generated table has no primary states"))?;
+    let modes: BTreeSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
+    let mode = |lex_state| LexMode {
+        lex_state,
+        external_lex_state: 0,
+    };
+    let texts = table.symbol_metadata.iter().filter(is_text);
+    let keywords = texts
+        .filter(|symbol| symbol.name.starts_with(char::is_alphabetic))
+        .map(|symbol| symbol.symbol_id);
     let live = Live {
         language,
         input,
@@ -277,6 +355,9 @@ pub(in super::super) fn follow(
         numbers: RefCell::new(HashMap::from([(first, 0)])),
         known: RefCell::default(),
         given: RefCell::default(),
+        modes: modes.into_iter().map(mode).collect(),
+        keywords: keywords.collect(),
+        elsewhere: RefCell::default(),
         stalled: Cell::new(0),
         broken: RefCell::default(),
     };

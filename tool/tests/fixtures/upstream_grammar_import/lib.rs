@@ -1,7 +1,9 @@
 //! Parse the same source with the imported parser and with Tree-sitter.
 #![cfg(test)]
 
+use adze::ambiguity_budget::with_ambiguity_limit;
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze::glr_parser::SelectionReason;
 use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
 use std::sync::Arc;
@@ -25,6 +27,9 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(again, "/grammar_again/parser_again.rs");
 imported!(behind, "/grammar_behind/parser_behind.rs");
+imported!(twins, "/grammar_twins/parser_twins.rs");
+imported!(lists, "/grammar_lists/parser_lists.rs");
+imported!(strays, "/grammar_strays/parser_strays.rs");
 imported!(bounds, "/grammar_bounds/parser_bounds.rs");
 imported!(breaks, "/grammar_breaks/parser_breaks.rs");
 imported!(
@@ -63,6 +68,9 @@ imported!(go, "/grammar_go/parser_go.rs");
 unsafe extern "C" {
     fn tree_sitter_again() -> *const ();
     fn tree_sitter_behind() -> *const ();
+    fn tree_sitter_twins() -> *const ();
+    fn tree_sitter_lists() -> *const ();
+    fn tree_sitter_strays() -> *const ();
     fn tree_sitter_calls() -> *const ();
     fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
@@ -222,6 +230,11 @@ macro_rules! same {
             let expected = reference($language, source);
             let document = $module::parse_document(source).unwrap();
             assert_eq!(imported(&document), expected, "{source:?}");
+            // A limit makes the parser follow every reading at once.
+            let every = with_ambiguity_limit(usize::MAX - 1, || $module::parse_document(source));
+            let every = every.unwrap();
+            assert_eq!(imported(&every), expected, "{source:?}");
+            assert_eq!(document.ambiguities(), every.ambiguities(), "{source:?}");
             let compatible = Language::from_generated(
                 $module::GRAMMAR_NAME,
                 &$module::LANGUAGE_DESCRIPTOR_V2,
@@ -1482,6 +1495,65 @@ fn tokens_behind_white_space_can_win() {
     }
 }
 
+/// A state of Tree-sitter can stand for several of Adze's that end different
+/// rules. The parts decide which rule it is.
+#[test]
+fn a_shared_state_reduces_by_the_rule_of_the_parts() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_twins) };
+    same!(
+        twins,
+        language,
+        "b(b()...)\n",
+        "b(b(b)...)\n",
+        "new(t);b(new()...)\n",
+        "p.w(a(p()...)...)\n",
+        "if a !d;[b!c]\n",
+    );
+    // The space rules out a mark, and only a test has another `!`.
+    let document = twins::parse_document("[b !c]\n").unwrap();
+    assert!(!document.diagnostics().is_empty());
+}
+
+/// A token stays the same through the reductions in front of it, although some
+/// states on the way would read less.
+#[test]
+fn a_token_is_not_read_again_after_a_reduction() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    same!(
+        lists,
+        language,
+        "w(a b \\\n  c)",
+        "w(a \\\n b\\#  c)\n",
+        "a \\\n b",
+    );
+}
+
+/// The rest of the first comment can also match the blanks.
+#[test]
+fn a_comment_can_begin_behind_the_blanks_of_another() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    same!(
+        lists,
+        language,
+        "a\n--  --\nb",
+        "----\n-- -- \n--\n--",
+        "--   --  --\na -- b",
+    );
+}
+
+/// The scanner would end the statement with the rest of the text.
+#[test]
+fn a_stray_token_does_not_hide_the_rest() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_strays) };
+    same!(strays, language, "a\nb (c)\n", "(a)", "a (b (c))\nd");
+    same!(strays, language, "! a (b)\nc", "! a (b) : c\nd (e)");
+    same!(strays, language, "! a (b) as\nc", "! a (b) c\nd (e)");
+    for source in ["a )\nb", "a (b) ) c", "(a ( b\nc"] {
+        let document = strays::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
 /// No precedence decides here, only the order in which Tree-sitter works.
 #[test]
 fn equal_readings_are_chosen_as_in_tree_sitter() {
@@ -1649,6 +1721,27 @@ fn comments_with_parts_do_not_change_the_choice_of_a_reading() {
         "a.b(); b.c(); c.d(); xxxxx",
         "a.b(); %a% b.c(); /*b*/ c.d(); xxxxx d.e(); e.a();",
     );
+}
+
+/// The parser takes Tree-sitter's steps, which find one reading. The others
+/// still show up for a caller that asks, and count for one that sets a limit.
+#[test]
+fn a_document_finds_its_ambiguities_when_asked() {
+    let source = "a * b;";
+    let document = ties::parse_document(source).unwrap();
+    // The limit is for parses that start inside, not for this document.
+    let [found] = with_ambiguity_limit(0, || document.ambiguities()) else {
+        panic!("{:?}", document.ambiguities())
+    };
+    assert_eq!(found.selection_reason, SelectionReason::TreeSitterOrder);
+    let nodes = found.alternatives[found.selected.unwrap()].node_count;
+    assert!(nodes > 1 && found.alternatives.len() > 1);
+    assert_eq!(document.clone().ambiguities(), std::slice::from_ref(found));
+
+    let refused = with_ambiguity_limit(0, || ties::parse_document(source)).unwrap();
+    assert_eq!(refused.outcome(), ParseOutcome::Failed);
+    let refused = &refused.diagnostics()[0].message;
+    assert!(refused.contains("limit"), "{refused}");
 }
 
 /// White space and hidden extras at the start are not part of the root.

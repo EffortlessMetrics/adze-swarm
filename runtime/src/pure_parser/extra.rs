@@ -12,6 +12,7 @@ use super::types::{StackEntry, Subtree};
 use super::{Action, Parser, Point, TSLanguage, TSStateId, TSSymbol, Token};
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 use crate::lex::native_callback::LexContext;
+use crate::lex::native_callback::is_separator;
 
 /// A complete extra and where it ends.
 pub(super) struct ParsedExtra {
@@ -95,6 +96,9 @@ impl Parser {
         let mut next = ready(opening);
         // Extras can hold extras. Each begins at one of these stack entries.
         let mut begins = vec![0];
+        // The rest of an extra can also match blanks. A token that opens another
+        // extra there includes them, as in a Lua line of `-- --`.
+        let mut blanks = None;
         let mut settled = 0;
         let mut progress = ProgressBudget::new(1);
         loop {
@@ -187,12 +191,18 @@ impl Parser {
             }
             self.commit_external_state(&token);
             let end_point = advance_point(point, text);
+            let start = (
+                position + token.padding,
+                advance_point(point, text.get(..token.padding)?),
+            );
+            let opened = if is_extra { None } else { blanks.take() };
+            let (start_byte, start_point) = opened.unwrap_or(start);
             let leaf = Subtree {
                 symbol: token.symbol,
                 children: Vec::new(),
-                start_byte: position + token.padding,
+                start_byte,
                 end_byte: end,
-                start_point: advance_point(point, text.get(..token.padding)?),
+                start_point,
                 end_point,
                 is_extra,
                 is_error: false,
@@ -205,8 +215,13 @@ impl Parser {
             if is_extra {
                 self.skip_extra(language, token.symbol, position..end);
                 let top = self.stack.last_mut()?;
-                top.subtree.as_ref()?;
-                top.pending.push(leaf);
+                if top.subtree.is_some() {
+                    top.pending.push(leaf);
+                } else if is_separator(language, leaf.symbol) {
+                    blanks.get_or_insert((position, point));
+                } else {
+                    return None;
+                }
                 (top.position, top.point) = (end, end_point);
             } else {
                 self.stack.push(StackEntry {

@@ -45,7 +45,7 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, None)?.table)
+    Ok(build_table(grammar, first_follow, None, false)?.table)
 }
 
 /// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
@@ -62,7 +62,7 @@ pub fn build_lr1_automaton_with_steps(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, Some((steps, interference)))?.table)
+    Ok(build_table(grammar, first_follow, Some((steps, interference)), false)?.table)
 }
 
 /// The automaton of an imported grammar.
@@ -91,7 +91,21 @@ pub fn build_imported_automaton(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ImportedAutomaton, GLRError> {
-    build_table(grammar, first_follow, Some((steps, interference)))
+    build_table(grammar, first_follow, Some((steps, interference)), false)
+}
+
+/// As [`build_imported_automaton`], for a grammar that leaves most decisions
+/// open. States also stay apart where Tree-sitter takes the end of the input
+/// for another token. Only the choice between equal readings can show that, and
+/// with more states, repairs at the end of the input take longer.
+#[doc(hidden)]
+pub fn build_contested_automaton(
+    grammar: &Grammar,
+    first_follow: &FirstFollowSets,
+    steps: &StepPrecedences,
+    interference: &LexicalInterference,
+) -> Result<ImportedAutomaton, GLRError> {
+    build_table(grammar, first_follow, Some((steps, interference)), true)
 }
 
 /// Bounds the memory of a construction whose states are merged afterwards.
@@ -125,6 +139,7 @@ fn build_table(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
     imported: Option<(&StepPrecedences, &LexicalInterference)>,
+    contested: bool,
 ) -> Result<ImportedAutomaton, GLRError> {
     // Result zero is reserved, and `u16::MAX` marks a missing result.
     let most = usize::from(u16::MAX) - 1;
@@ -283,8 +298,13 @@ fn build_table(
                 || keywords.contains(&(present, added))
                 || steps.harmless.contains(&(added, present))
         };
+        let ends = if contested {
+            reference_merge::ends(grammar, steps, interference, eof_symbol)
+        } else {
+            Vec::new()
+        };
         let interference = interference.iter().filter(|pair| !known(pair));
-        let interference = interference.copied().collect();
+        let interference = interference.copied().chain(ends).collect();
         reference_merge::reference_states(grammar, steps, &interference, &merger)
     });
     let reference_states = reference_states.unwrap_or_default();

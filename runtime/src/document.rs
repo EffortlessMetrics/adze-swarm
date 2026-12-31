@@ -132,7 +132,18 @@ struct DocumentSnapshot {
     node_diagnostics: NodeDiagnostics,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
-    ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
+    ambiguities: Vec<AmbiguitySummary>,
+    /// Set if the parse did not look for ambiguities.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    later_ambiguities: Option<LaterAmbiguities>,
+}
+
+/// Ambiguities to find once somebody asks for them, and those found.
+#[cfg(all(feature = "pure-rust", feature = "glr"))]
+#[derive(Clone, Debug)]
+struct LaterAmbiguities {
+    search: crate::__private::LaterAmbiguities,
+    found: std::sync::OnceLock<Vec<AmbiguitySummary>>,
 }
 
 impl AdzeDocument {
@@ -267,6 +278,8 @@ impl AdzeDocument {
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                later_ambiguities: None,
             }),
             metadata: ParseMetadata::new(error_count),
             pure_language: runtime.pure_language,
@@ -281,6 +294,18 @@ impl AdzeDocument {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     pub(crate) fn with_streaming_rejection(mut self, kind: StreamingRejection) -> Self {
         Arc::make_mut(&mut self.snapshot).streaming_rejection = Some(kind);
+        self
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_later_ambiguities(
+        mut self,
+        search: crate::__private::LaterAmbiguities,
+    ) -> Self {
+        Arc::make_mut(&mut self.snapshot).later_ambiguities = Some(LaterAmbiguities {
+            search,
+            found: std::sync::OnceLock::new(),
+        });
         self
     }
 
@@ -358,7 +383,20 @@ impl AdzeDocument {
     /// The alpha document path records summaries only when generated
     /// `parse_document()` routes through the true-GLR runtime. Conflict-free
     /// documents return an empty slice.
+    ///
+    /// A document from a grammar that `build.rs` imported from Tree-sitter
+    /// looks for ambiguities when this is first called, unless
+    /// `ambiguity_budget::with_ambiguity_limit`
+    /// was in force. That parses the text again and can take longer than the
+    /// first parse. The slice is empty if the text has more readings than the
+    /// built-in limit allows.
     pub fn ambiguities(&self) -> &[AmbiguitySummary] {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if let Some(later) = &self.snapshot.later_ambiguities {
+            return later
+                .found
+                .get_or_init(|| later.search.find(&self.snapshot.source));
+        }
         &self.snapshot.ambiguities
     }
 
