@@ -9,7 +9,7 @@ use super::merge::{Groups, Merger};
 use super::rows::Step;
 use super::steps::StepPrecedences;
 use crate::ActionCell;
-use adze_ir::{Grammar, RuleId, Symbol, SymbolId};
+use adze_ir::{Grammar, Rule, RuleId, Symbol, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
@@ -139,8 +139,6 @@ fn sets_by_state(
         return sets;
     }
 
-    // A state that ends a rule before the word has the sets of the states
-    // that this leads to.
     let mut by_lhs: FxHashMap<SymbolId, Vec<usize>> = FxHashMap::default();
     for (index, rule) in rules.iter().enumerate() {
         by_lhs.entry(rule.lhs).or_default().push(index);
@@ -148,60 +146,118 @@ fn sets_by_state(
     let symbols: Vec<FxHashMap<SymbolId, usize>> = (0..collection.shape_count())
         .map(|shape| collection.symbols(shape).zip(0..).collect())
         .collect();
-    let go = |state: usize, symbol: &SymbolId| {
-        let at = symbols.get(collection.shape_of(state)?)?.get(symbol)?;
-        Some(*collection.targets(state).get(*at)? as usize)
+    // The state that a stack in `state` is in after some symbols.
+    let go = |state: usize, passed: &[Symbol]| {
+        passed.iter().try_fold(state, |state, symbol| match symbol {
+            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+                let at = symbols.get(collection.shape_of(state)?)?.get(id)?;
+                Some(*collection.targets(state).get(*at)? as usize)
+            }
+            Symbol::Epsilon => Some(state),
+            _ => None,
+        })
     };
-    let mut before: FxHashMap<usize, FxHashSet<usize>> = FxHashMap::default();
-    for state in 0..collection.len() {
-        for symbol in collection
-            .shape_of(state)
-            .into_iter()
-            .flat_map(|shape| collection.symbols(shape))
-        {
-            let Some(rules_of) = by_lhs.get(&symbol) else {
-                continue;
-            };
-            let Some(behind) =
-                go(state, &symbol).filter(|behind| sets.get(*behind).is_some_and(Option::is_some))
-            else {
-                continue;
-            };
-            for index in rules_of {
-                let Some(rule) = rules.get(*index) else {
-                    continue;
-                };
-                let end = rule
-                    .rhs
-                    .iter()
-                    .try_fold(state, |state, symbol| match symbol {
-                        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
-                            go(state, id)
-                        }
-                        Symbol::Epsilon => Some(state),
-                        _ => None,
-                    });
-                if let Some(end) = end
-                    && reduces(end)
-                        .iter()
-                        .any(|rule| usize::from(rule.0) == *index)
-                {
-                    before.entry(behind).or_default().insert(end);
-                }
+
+    // Behind a rule, the set comes from the rule that follows, if one does. A
+    // token that follows has none, not even the word itself.
+    let first = first_sets(steps, &rules, word);
+    let mut starts: FxHashMap<SymbolId, Vec<(&[Symbol], SymbolId, usize)>> = FxHashMap::default();
+    for rule in &rules {
+        for (at, pair) in rule.rhs.windows(2).enumerate() {
+            if let [Symbol::NonTerminal(ended), Symbol::NonTerminal(next)] = pair
+                && let Some(&set) = first.get(next).filter(|set| **set > 0)
+                && let Some(before) = rule.rhs.get(..at)
+            {
+                starts
+                    .entry(rule.lhs)
+                    .or_default()
+                    .push((before, *ended, set));
             }
         }
     }
-    let mut pending: Vec<usize> = before.keys().copied().collect();
-    while let Some(behind) = pending.pop() {
-        let set = sets.get(behind).copied().flatten();
-        for state in before.get(&behind).into_iter().flatten() {
-            if let Some(known) = sets.get_mut(*state)
-                && *known < set
+    let mut behind: FxHashMap<(usize, SymbolId), usize> = FxHashMap::default();
+    let mut pending = Vec::new();
+    for state in 0..collection.len() {
+        let shape = collection.shape_of(state).into_iter();
+        for symbol in shape.flat_map(|shape| collection.symbols(shape)) {
+            for (before, ended, set) in starts.get(&symbol).into_iter().flatten() {
+                pending.extend(go(state, before).map(|state| (state, *ended, *set)));
+            }
+        }
+    }
+    // The start symbol has no transition, so its rules begin in the first state.
+    if let Some(start) = grammar.start_symbol() {
+        for (before, ended, set) in starts.get(&start).into_iter().flatten() {
+            pending.extend(go(0, before).map(|state| (state, *ended, *set)));
+        }
+    }
+    while let Some((state, ended, set)) = pending.pop() {
+        let known = behind.entry((state, ended)).or_default();
+        if *known >= set {
+            continue;
+        }
+        *known = set;
+        for rule in by_lhs.get(&ended).into_iter().flatten() {
+            let Some(rule) = rules.get(*rule) else {
+                continue;
+            };
+            let Some((last, before)) = rule.rhs.split_last() else {
+                continue;
+            };
+            let Some(state) = go(state, before) else {
+                continue;
+            };
+            // What is behind the rule is behind its last part.
+            if let Symbol::NonTerminal(part) = last {
+                pending.push((state, *part, set));
+            }
+            // Rules that make the same node have one reduction.
+            let ends = |other: &RuleId| {
+                let other = rules.get(usize::from(other.0));
+                other
+                    .is_some_and(|other| other.lhs == rule.lhs && other.rhs.len() == rule.rhs.len())
+            };
+            if let Some(end) = go(state, std::slice::from_ref(last))
+                && reduces(end).iter().any(ends)
+                && let Some(known) = sets.get_mut(end)
             {
-                *known = set;
-                pending.push(*state);
+                *known = (*known).max(Some(set));
             }
         }
     }
     sets
+}
+
+/// The highest set among the first steps of each symbol's rules, for symbols
+/// that can begin with the word.
+fn first_sets(
+    steps: &StepPrecedences,
+    rules: &[&Rule],
+    word: SymbolId,
+) -> FxHashMap<SymbolId, usize> {
+    let mut sets: FxHashMap<SymbolId, (usize, bool)> = FxHashMap::default();
+    loop {
+        let mut changed = false;
+        for rule in rules {
+            let own = steps.reserved_steps.get(&(rule.production_id, 0));
+            let own = own.copied().unwrap_or(0);
+            let (set, begins) = match rule.rhs.first() {
+                Some(Symbol::NonTerminal(first)) => {
+                    let (set, begins) = sets.get(first).copied().unwrap_or_default();
+                    (set.max(own), begins)
+                }
+                Some(Symbol::Terminal(first)) => (own, *first == word),
+                _ => (own, false),
+            };
+            let known = sets.entry(rule.lhs).or_default();
+            let joined = (known.0.max(set), known.1 || begins);
+            changed |= *known != joined;
+            *known = joined;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let sets = sets.into_iter().filter(|(_, (_, begins))| *begins);
+    sets.map(|(symbol, (set, _))| (symbol, set)).collect()
 }

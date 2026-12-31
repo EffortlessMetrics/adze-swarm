@@ -36,10 +36,13 @@ module.exports = grammar({
     mix: $ => seq('~', reserved('any', $._inner), $.name, ';'),
     _inner: $ => seq('(', $.name, ')'),
     // Any statement can follow the first body, and any name the second one.
+    // `[a = b;]` and `[],` have one reduction. `let all` goes on where the word
+    // before it could end, so Tree-sitter keeps the two bodies apart.
     fn: $ => seq('fn', $.name, $.body),
     group: $ => seq('(', repeat($.method), ')'),
-    method: $ => seq(reserved('any', $.name), $.body),
-    body: _ => seq('[', ']'),
+    method: $ => seq(choice(reserved('any', $.name), $.both), $.body),
+    both: _ => token(seq('let', / +/, 'all')),
+    body: $ => seq('[', repeat($._statement), ']', optional(',')),
     nil: _ => /nil+/,
     name: _ => /[a-z]+/,
   },

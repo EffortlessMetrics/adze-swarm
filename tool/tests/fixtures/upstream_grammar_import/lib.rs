@@ -1248,6 +1248,9 @@ fn a_reserved_word_is_a_name_only_where_its_set_allows_it() {
             format!("~ (a) {word};"),
             format!("(a [] {word} [])"),
             format!("fn a [] {word} a;"),
+            format!("(a [], {word} [])"),
+            format!("(a [a = a;] {word} [])"),
+            format!("fn a [], {word} a;"),
         ] {
             let valid = !tree_sitter
                 .parse(&source, None)
@@ -1275,6 +1278,8 @@ fn a_reserved_word_is_a_name_only_where_its_set_allows_it() {
         "<+ a: end>",
         "let ending;",
         "(a [] if [])",
+        "(a [] new [])",
+        "(a [], new [])",
     ] {
         assert!(accepted.contains(&source), "{source:?}");
     }
