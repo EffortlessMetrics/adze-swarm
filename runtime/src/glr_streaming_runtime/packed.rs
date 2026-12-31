@@ -6,7 +6,7 @@
 //! the best tree of a node uses the best tree of each child. Selection visits
 //! each derivation once instead of listing every tree.
 
-use super::tree_sitter_order::{Fit, TreeSitterOrder, node_key};
+use super::tree_sitter_order::{Fit, PrimaryStates, TreeSitterOrder, node_key};
 use super::*;
 use adze_ir::RuleId;
 use smallvec::SmallVec;
@@ -88,17 +88,22 @@ pub(super) fn closer_reason(
     }
 }
 
-/// For each state, the first one that Tree-sitter would not tell apart.
-/// `None` unless the grammar was imported from Tree-sitter.
-fn primary_states(language: &TSLanguage, table: &ParseTable) -> Option<&'static [u16]> {
+/// For each state, the first one that Tree-sitter would not tell apart, and how
+/// many trees on top of the stack still count there. `None` unless the grammar was imported from Tree-sitter.
+fn primary_states(language: &TSLanguage, table: &ParseTable) -> Option<PrimaryStates> {
     if !language.is_imported()
         || language.primary_state_ids.is_null()
         || usize::try_from(language.state_count) != Ok(table.state_count)
     {
         return None;
     }
-    // SAFETY: a generated language has one primary state per state.
-    Some(unsafe { std::slice::from_raw_parts(language.primary_state_ids, table.state_count) })
+    let sets = 1 + usize::from(language.has_counted_trees());
+    // SAFETY: a generated language has one primary state per state, and a
+    // second number for each if it says so.
+    let states =
+        unsafe { std::slice::from_raw_parts(language.primary_state_ids, sets * table.state_count) };
+    let (first, counted) = states.split_at(table.state_count);
+    Some(PrimaryStates { first, counted })
 }
 
 fn skipped(forest: &Forest, id: u32) -> bool {

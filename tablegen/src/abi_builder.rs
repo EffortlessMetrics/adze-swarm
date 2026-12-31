@@ -54,6 +54,8 @@ pub struct AbiLanguageBuilder<'a> {
     pair_stream: bool,
     scanner: ScannerSource,
     primary_states: Option<&'a [u16]>,
+    /// The hidden rules behind `repeat`, for an imported grammar.
+    repetitions: Option<&'a std::collections::BTreeSet<adze_ir::SymbolId>>,
 }
 
 /// The scanner behind a grammar's external tokens.
@@ -86,6 +88,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             pair_stream: false,
             scanner: ScannerSource::default(),
             primary_states: None,
+            repetitions: None,
         }
     }
 
@@ -98,10 +101,22 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     /// For a grammar imported from Tree-sitter, name for each state the first
     /// one that Tree-sitter would not tell apart. The parser then chooses
-    /// between unranked readings as Tree-sitter does.
+    /// between unranked readings as Tree-sitter does. For each state again, the
+    /// number of trees whose symbols count follows.
     #[doc(hidden)]
     pub fn with_primary_states(mut self, states: &'a [u16]) -> Self {
-        self.primary_states = Some(states);
+        let whole = states.len() == 2 * self.parse_table.state_count;
+        self.primary_states = Some(states).filter(|_| whole);
+        self
+    }
+
+    /// Name the hidden rules behind `repeat` in such a grammar.
+    #[doc(hidden)]
+    pub fn with_repetitions(
+        mut self,
+        rules: &'a std::collections::BTreeSet<adze_ir::SymbolId>,
+    ) -> Self {
+        self.repetitions = Some(rules);
         self
     }
 

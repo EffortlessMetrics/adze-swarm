@@ -10,7 +10,7 @@ use super::graph::{Arrival, Head, HeadShapes, Mark, Shapes};
 use super::nodes::NodeId;
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, leaf_actions,
+    Parked, Scan, leaf_actions,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -389,11 +389,11 @@ impl<L> Search<'_, '_, L> {
 
 /// Record where the last token of `next` ended, as the plain parse does. An
 /// empty token leaves the white space before it in place.
-fn mark_token_end(next: &mut [Head], before: Option<usize>, span: (usize, usize), extra: bool) {
+fn mark_token_end(next: &mut [Head], before: Option<usize>, span: (usize, usize), separates: bool) {
     let ended = if span.0 == span.1 {
         before
     } else {
-        (!extra).then_some(span.1)
+        (!separates).then_some(span.1)
     };
     for head in next {
         head.token_end = ended;
@@ -750,7 +750,7 @@ impl Driver<'_> {
                     let before = last_token_end(&state.heads);
                     search.keep_scanned_states(state);
                     let (mut next, used) = self.process_token(state, symbol, span)?;
-                    mark_token_end(&mut next, before, span, self.declared_extra(symbol));
+                    mark_token_end(&mut next, before, span, self.separates(symbol));
                     state.check_accepts()?;
                     if used {
                         state.heads = next;
@@ -850,10 +850,10 @@ impl Driver<'_> {
             let undo = Undo::new(state);
             state.heads = pick(&heads, &members);
             let before = last_token_end(&state.heads);
-            let extra = self.declared_extra(symbol);
+            let separates = self.separates(symbol);
             let (mut next, used) = self.process_token(state, symbol, span)?;
             if used {
-                mark_token_end(&mut next, before, span, extra);
+                mark_token_end(&mut next, before, span, separates);
                 // Waiting stacks keep the input skipped so far. An extra
                 // leaves it pending.
                 state.lay_skipped(&mut next)?;
@@ -938,7 +938,7 @@ impl Driver<'_> {
                 let mode = self.tables.lex_mode(top);
                 if let Some(scanner) = search.scanner.as_deref_mut()
                     && let Some((token, after)) =
-                        self.scan_branch(scanner, head, top, mode, search.input, pos)
+                        self.scan_branch(scanner, head, top, search.input, pos, Scan::Valid)
                 {
                     scans.push((token, index, after));
                     continue;
@@ -969,6 +969,27 @@ impl Driver<'_> {
                 unscanned.push((index, own));
             }
             search.stopped = stopped;
+            // As in a plain parse, ask the scanner for any token if nothing
+            // else fits.
+            if self.tokens_per_stack
+                && scans.is_empty()
+                && !unscanned.is_empty()
+                && unscanned.iter().all(|(_, own)| own.is_none())
+                && let Some(scanner) = search.scanner.as_deref_mut()
+            {
+                unscanned.retain(|(index, _)| {
+                    let (Some(head), Some(&top)) = (state.heads.get(*index), tops.get(*index))
+                    else {
+                        return true;
+                    };
+                    let any = self.scan_branch(scanner, head, top, search.input, pos, Scan::Any);
+                    let Some((token, after)) = any else {
+                        return true;
+                    };
+                    scans.push((token, *index, after));
+                    false
+                });
+            }
             // A scanner token is only for the stacks whose scan gave it.
             let mut groups: Vec<Group> = Vec::new();
             for (token, index, _) in &scans {

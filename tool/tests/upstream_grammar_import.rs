@@ -49,6 +49,9 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("readings"))?;
     std::fs::create_dir(path.join("marks"))?;
     std::fs::create_dir(path.join("lines"))?;
+    std::fs::create_dir(path.join("notes"))?;
+    std::fs::create_dir(path.join("parts"))?;
+    std::fs::create_dir(path.join("breaks"))?;
     let go_dependency = if go {
         "tree-sitter-go = { version = \"=0.25.0\", optional = true }"
     } else {
@@ -96,8 +99,48 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/build.rs"),
         ),
         (
+            "behind.js",
+            include_str!("fixtures/upstream_grammar_import/behind.js"),
+        ),
+        (
+            "bounds.js",
+            include_str!("fixtures/upstream_grammar_import/bounds.js"),
+        ),
+        (
             "brackets.js",
             include_str!("fixtures/upstream_grammar_import/brackets.js"),
+        ),
+        (
+            "orders.js",
+            include_str!("fixtures/upstream_grammar_import/orders.js"),
+        ),
+        (
+            "breaks/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/breaks.js"),
+        ),
+        (
+            "breaks/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/breaks_scanner.c"),
+        ),
+        (
+            "notes/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/notes.js"),
+        ),
+        (
+            "notes/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/notes_scanner.c"),
+        ),
+        (
+            "parts/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/parts.js"),
+        ),
+        (
+            "parts/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/parts_scanner.c"),
+        ),
+        (
+            "ties.js",
+            include_str!("fixtures/upstream_grammar_import/ties.js"),
         ),
         (
             "comments.js",
@@ -222,7 +265,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 46 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 53 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

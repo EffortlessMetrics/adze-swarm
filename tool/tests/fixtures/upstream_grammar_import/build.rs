@@ -25,29 +25,32 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// Import the grammar in `comments.js`, once as it is and once with a pair
-/// that only the token after its second word tells from a mark and a call.
-fn comments(name: &str, out: &Path) {
-    let directory = out.join(format!("{name}_source"));
-    std::fs::create_dir_all(&directory).unwrap();
-    let mut grammar = read("comments.js");
-    if name != "comments" {
-        for (old, new) in [
-            ("name: 'comments'", format!("name: '{name}'")),
-            ("$.item, '=', $.item", "$.item, ':', $.item".to_owned()),
-        ] {
-            assert!(grammar.contains(old));
-            grammar = grammar.replace(old, &new);
-        }
+/// Import a grammar twice, once as it is and once with `edit` as the grammar
+/// `forked_NAME`. There, the token behind a word no longer tells two rules
+/// apart, so the GLR driver reads it.
+fn forked(name: &str, grammar: &str, scanner: &str, edit: (&str, &str), out: &Path) {
+    let (grammar, scanner) = (read(grammar), read(scanner));
+    let fork = format!("forked_{name}");
+    let mut edited = grammar.clone();
+    let named = |name: &str| format!("name: '{name}'");
+    for (old, new) in [(&*named(name), &*named(&fork)), edit] {
+        assert!(edited.contains(old));
+        edited = edited.replace(old, new);
     }
-    let scanner =
-        read("comments.c").replace("tree_sitter_comments", &format!("tree_sitter_{name}"));
-    std::fs::write(directory.join("scanner.c"), scanner).unwrap();
-    let path = directory.join("grammar.js");
-    std::fs::write(&path, &grammar).unwrap();
-    build_parser_from_grammar_js(&path, options(out)).unwrap();
-    let document = adze_tool::grammar_js::evaluate_grammar_js(&grammar).unwrap();
-    reference(name, &document.to_string(), out);
+    for (name, grammar) in [(name.to_owned(), grammar), (fork, edited)] {
+        let directory = out.join(format!("{name}_source"));
+        std::fs::create_dir_all(&directory).unwrap();
+        let scanner = scanner.replace(
+            &format!("tree_sitter_{}", name.trim_start_matches("forked_")),
+            &format!("tree_sitter_{name}"),
+        );
+        std::fs::write(directory.join("scanner.c"), scanner).unwrap();
+        let path = directory.join("grammar.js");
+        std::fs::write(&path, &grammar).unwrap();
+        build_parser_from_grammar_js(&path, options(out)).unwrap();
+        let document = adze_tool::grammar_js::evaluate_grammar_js(&grammar).unwrap();
+        reference(&name, &document.to_string(), out);
+    }
 }
 
 /// Build Tree-sitter's own parser from a `grammar.json` document.
@@ -84,6 +87,7 @@ fn main() {
     import(Path::new("overlap.js"), &out);
     import(Path::new("helpers.js"), &out);
     import(Path::new("renamed.js"), &out);
+    import(Path::new("bounds.js"), &out);
     import(Path::new("brackets.js"), &out);
     import(Path::new("joined.js"), &out);
     // These also compile and link the scanner beside the grammar.
@@ -91,8 +95,14 @@ fn main() {
     import(Path::new("readings/grammar.js"), &out);
     import(Path::new("marks/grammar.js"), &out);
     import(Path::new("lines/grammar.js"), &out);
+    import(Path::new("parts/grammar.js"), &out);
+    import(Path::new("notes/grammar.js"), &out);
     import(Path::new("stacks.js"), &out);
+    import(Path::new("behind.js"), &out);
+    import(Path::new("ties.js"), &out);
+    import(Path::new("orders.js"), &out);
     for (name, path) in [
+        ("bounds", "bounds.js"),
         ("keywords", "keywords.js"),
         ("overlap", "overlap.js"),
         ("spaces", "spaces.js"),
@@ -104,15 +114,28 @@ fn main() {
         ("readings", "readings/grammar.js"),
         ("marks", "marks/grammar.js"),
         ("lines", "lines/grammar.js"),
+        ("parts", "parts/grammar.js"),
+        ("notes", "notes/grammar.js"),
         ("stacks", "stacks.js"),
+        ("behind", "behind.js"),
+        ("ties", "ties.js"),
+        ("orders", "orders.js"),
     ] {
         let source = read(path);
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
         reference(name, &document.to_string(), &out);
     }
 
-    comments("comments", &out);
-    comments("forked_comments", &out);
+    let pair = ("$.item, '=', $.item", "$.item, ':', $.item");
+    forked("comments", "comments.js", "comments.c", pair, &out);
+    let angle = ("$.right, ':', '>'", "$.right, '>', ':'");
+    forked(
+        "breaks",
+        "breaks/grammar.js",
+        "breaks/scanner.c",
+        angle,
+        &out,
+    );
 
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");

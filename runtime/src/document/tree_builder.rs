@@ -15,10 +15,14 @@ impl NodeFlags {
     ) -> Self {
         let kind = language.display_kind(node.symbol_id, node.alias_symbol_id);
         let error = node.is_error;
+        // An alias shows a node even under the name of a hidden rule. Such a
+        // name begins with `_`.
+        let hidden_alias =
+            node.alias_symbol_id.is_some() && kind.is_some_and(|kind| !kind.is_visible());
         Self {
-            named: kind.is_some_and(NodeKind::is_named),
-            visible: kind.is_some_and(NodeKind::is_visible),
-            extra: node.is_extra || kind.is_some_and(NodeKind::is_extra),
+            named: hidden_alias || kind.is_some_and(NodeKind::is_named),
+            visible: hidden_alias || kind.is_some_and(NodeKind::is_visible),
+            extra: (node.is_extra).unwrap_or_else(|| kind.is_some_and(NodeKind::is_extra)),
             // A discarded part keeps its own structure inside the error.
             terminal: kind.is_some_and(NodeKind::is_terminal) && (!error || node.is_leaf()),
             supertype: kind.is_some_and(NodeKind::is_supertype),

@@ -4,12 +4,15 @@ use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{
-    FirstFollowSets, ParseTable, StepPrecedences, build_imported_automaton, build_lr1_automaton,
+    Action, ActionCell, FirstFollowSets, ParseTable, StepPrecedences, build_imported_automaton,
+    build_lr1_automaton,
 };
 use adze_ir::{Grammar, Symbol, SymbolId};
+use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, begins_apart, share_a_match};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use proc_macro2::TokenStream;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +26,10 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
     /// Precedence of each step, when the grammar declares it.
     steps: Option<StepPrecedences>,
+    /// Tokens that Tree-sitter and Adze would tell apart in different ways.
+    interrupted: Vec<(SymbolId, SymbolId)>,
+    openings: Vec<(SymbolId, SymbolId)>,
+    nullable: Vec<SymbolId>,
     c_scanner: Option<CScanner>,
     /// Type alias marked `#[adze::external_scanner]`.
     rust_scanner: Option<String>,
@@ -98,6 +105,9 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             steps: None,
+            interrupted: Vec::new(),
+            openings: Vec::new(),
+            nullable: Vec::new(),
             c_scanner: None,
             rust_scanner: None,
             trace_file: true,
@@ -118,6 +128,9 @@ impl BuildPipeline {
     ) -> Result<Self> {
         let mut pipeline = Self::new(flat.grammar, options)?;
         pipeline.steps = Some(flat.steps);
+        pipeline.interrupted = flat.interrupted;
+        pipeline.openings = flat.openings;
+        pipeline.nullable = flat.nullable;
         Ok(pipeline)
     }
 
@@ -272,19 +285,112 @@ impl BuildPipeline {
             .with_context(|| "Failed to compute FIRST/FOLLOW sets")
     }
 
+    /// Refuse an imported grammar if a state offers two tokens of which Adze's
+    /// lexer would choose another than Tree-sitter's.
+    fn check_choices(&self, table: &ParseTable, grammar: &Grammar) -> Result<()> {
+        let name = |id| grammar.tokens.get(id).map_or("", |token| &token.name);
+        let column = |id: &SymbolId| table.symbol_to_index.get(id).copied();
+        // Every state allows an extra, unless it can read `instead`.
+        let together = |left: &SymbolId, right: Option<&SymbolId>, instead: Option<&SymbolId>| {
+            let offers = |row: &[ActionCell], id: &SymbolId| {
+                column(id)
+                    .and_then(|column| row.get(column))
+                    .is_some_and(|cell| !cell.is_empty())
+            };
+            table.action_table.iter().any(|row| {
+                offers(row, left)
+                    && right.is_none_or(|right| offers(row, right))
+                    && !instead.is_some_and(|instead| offers(row, instead))
+            })
+        };
+        for (other, whole) in &self.interrupted {
+            ensure!(
+                !together(other, Some(whole), None),
+                "a part of token '{}' ranks above '{}', which can end inside it. Adze's lexer has one rank for each token",
+                name(whole),
+                name(other)
+            );
+        }
+        let shifts = |cell: &ActionCell| {
+            let mut pending: Vec<&Action> = cell.iter().collect();
+            let mut targets = Vec::new();
+            while let Some(action) = pending.pop() {
+                match action {
+                    Action::Shift(target) => targets.push(*target),
+                    Action::Fork(branches) => pending.extend(branches),
+                    _ => {}
+                }
+            }
+            targets
+        };
+        let priority = |id: &SymbolId| grammar.lexical_metadata_for(*id).lexical_priority;
+        for (copy, opening) in &self.openings {
+            // The copy comes last, but Tree-sitter ranks it like the opening.
+            let between = grammar
+                .tokens
+                .keys()
+                .filter(|id| *id > opening && *id < copy);
+            for other in between.filter(|id| priority(id) == priority(copy)) {
+                ensure!(
+                    !share_a_match(grammar, *copy, *other) || !together(other, None, Some(opening)),
+                    "an extra begins with token {:?}, and a rule expects {:?} where both match the same text",
+                    name(opening),
+                    name(other)
+                );
+            }
+        }
+        // Where such a token can match nothing, Tree-sitter's lexer does not go
+        // on into another token that begins with something else. That one then
+        // has to be possible behind the empty token too.
+        for empty in &self.nullable {
+            let Some(empty_column) = column(empty) else {
+                continue;
+            };
+            let mut others = BTreeSet::new();
+            for row in &table.action_table {
+                for target in row.get(empty_column).into_iter().flat_map(shifts) {
+                    let behind = table.action_table.get(usize::from(target.0));
+                    let cells = row.iter().zip(&table.index_to_symbol).enumerate();
+                    let cells = cells.filter(|(column, (cell, _))| {
+                        let next = behind.and_then(|row| row.get(*column));
+                        !shifts(cell).is_empty() && next.is_none_or(|next| shifts(next).is_empty())
+                    });
+                    others.extend(cells.map(|(_, (_, id))| *id));
+                }
+            }
+            for other in others {
+                ensure!(
+                    other == *empty
+                        || !grammar.tokens.contains_key(&other)
+                        || grammar.extras.contains(&other)
+                        || priority(&other) / LEXICAL_PRECEDENCE_STEP
+                            > priority(empty) / LEXICAL_PRECEDENCE_STEP
+                        || !begins_apart(grammar, other, *empty),
+                    "token {:?} can match nothing, so Tree-sitter would never read {:?} in its place",
+                    name(empty),
+                    name(&other)
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn build_parse_table(
         &self,
         grammar: &Grammar,
         first_follow: &FirstFollowSets,
     ) -> Result<BuildTable> {
         let table = match &self.steps {
-            Some(steps) => build_imported_automaton(
-                grammar,
-                first_follow,
-                steps,
-                &adze_tablegen::lexer_gen::lexical_interference(grammar),
-            )
-            .map(|(table, primary_states)| (table, Some(primary_states))),
+            Some(steps) => {
+                let interference = adze_tablegen::lexer_gen::lexical_interference(grammar);
+                let mut steps = steps.clone();
+                if let Some(word) = grammar.word_token {
+                    let keywords = adze_tablegen::lexer_gen::keywords(grammar, word);
+                    steps.keywords = keywords.into_iter().map(|id| (id, word)).collect();
+                }
+                build_imported_automaton(grammar, first_follow, &steps, &interference)
+                    .map(|(table, primary_states)| (table, Some(primary_states)))
+            }
             None => build_lr1_automaton(grammar, first_follow).map(|table| (table, None)),
         };
         match table {
@@ -313,6 +419,7 @@ impl BuildPipeline {
                     Some(&0)
                 );
 
+                self.check_choices(&normalized, grammar)?;
                 Ok(BuildTable(normalized, primary_states))
             }
             Err(e) => {
@@ -573,6 +680,10 @@ impl BuildPipeline {
         let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
         let builder = match &table.1 {
             Some(states) => builder.with_primary_states(states),
+            None => builder,
+        };
+        let builder = match &self.steps {
+            Some(steps) => builder.with_repetitions(&steps.repetitions),
             None => builder,
         };
         // The intermediate form indexes its entries with u16. The generated

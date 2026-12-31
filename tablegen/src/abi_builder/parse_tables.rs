@@ -203,8 +203,19 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
             Action::Shift(state) if !terminal => Ok(state.0),
             _ if !terminal => Err(format!("cannot encode {action:?} in a GOTO column")),
+            // The words behind the last rule number are free, so the states
+            // that would overlap the reduction tag continue there.
             Action::Shift(state) if state.0 >= 0x8000 => {
-                Err(format!("shift {} overlaps the reduction tag", state.0))
+                let word = 0x8001 + rule_count + usize::from(state.0 - 0x8000);
+                u16::try_from(word)
+                    .ok()
+                    .filter(|word| *word < 0xfffd)
+                    .ok_or_else(|| {
+                        format!(
+                            "shift {} overlaps the reduction tag, and {rule_count} rules leave no room behind it",
+                            state.0
+                        )
+                    })
             }
             // Rule indices are one-based on the wire. The last three
             // words are reserved for recovery, error and acceptance.

@@ -67,9 +67,22 @@ pub struct StepPrecedences {
     /// Empty rules that stand for a token at the end of the input, where
     /// Tree-sitter's lexer reads a NUL character.
     pub ends: BTreeSet<SymbolId>,
+    /// Each keyword, paired with the word token. States where such a pair
+    /// interferes still merge if the automaton is too large otherwise.
+    pub keywords: BTreeSet<(SymbolId, SymbolId)>,
+    /// The tokens in the order of Tree-sitter's numbers: those that only the
+    /// scanner gives, then the others by their first place in the grammar.
+    /// Which states merge depends on it.
+    pub tokens: Vec<SymbolId>,
 }
 
 impl StepPrecedences {
+    /// Whether `rule` adds an element to a repetition that has some already.
+    pub(super) fn continues(&self, rule: &Rule) -> bool {
+        rule.rhs.first() == Some(&Symbol::NonTerminal(rule.lhs))
+            && self.repetitions.contains(&rule.lhs)
+    }
+
     /// Whether two productions rank alike once the dot is at `position`. The
     /// step before the dot still counts.
     pub(super) fn agree_from(

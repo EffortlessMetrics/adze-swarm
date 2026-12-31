@@ -186,7 +186,7 @@ fn checked_internal_at(
             end = skipped(symbol, start..end)
                 .ok_or(StreamingInternalLexError::NoProgress { pos: start })?;
             if extras == Extras::Skip || is_separator(language, symbol) {
-                adjacency.skip(source, start..end);
+                adjacency.skip(source, start..end, is_separator(language, symbol));
                 cursor = end;
                 continue;
             }

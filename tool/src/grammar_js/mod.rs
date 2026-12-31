@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub mod converter;
@@ -346,9 +347,9 @@ impl GrammarJs {
 /// A grammar that has been read from `grammar.js`.
 pub(crate) enum Imported {
     /// Productions flattened as Tree-sitter does, with step precedence.
-    Flat(FlatGrammar),
+    Flat(Box<FlatGrammar>),
     /// Productions from the declaration converter, which adds helper rules.
-    Declarations(adze_ir::Grammar),
+    Declarations(Box<adze_ir::Grammar>),
 }
 
 /// Read `grammar.js` source and lower it for the parser generator. The path is
@@ -362,14 +363,14 @@ pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
     let unevaluated = match evaluator::evaluate(source, Some(path)) {
         Ok(grammar) => {
             return import_grammar_json(grammar.document)
-                .map(Imported::Flat)
+                .map(|flat| Imported::Flat(Box::new(flat)))
                 .context("Failed to convert grammar.js to IR");
         }
         Err(error) => error,
     };
     GrammarJsConverter::new(read_declarations(source, unevaluated)?)
         .convert()
-        .map(Imported::Declarations)
+        .map(|grammar| Imported::Declarations(Box::new(grammar)))
         .context("Failed to convert grammar.js to IR")
 }
 
@@ -408,6 +409,7 @@ fn read_declarations(source: &str, unevaluated: anyhow::Error) -> Result<Grammar
 fn from_evaluated(mut document: Value) -> Result<(GrammarJs, NamedPrecedences)> {
     check_roles(&document)?;
     let ranks = NamedPrecedences::read(&document)?;
+    rank_wide_levels(&mut document);
     if let Some(rules) = document.get_mut("rules").and_then(Value::as_object_mut) {
         for (name, rule) in rules {
             simplify(rule, &ranks).with_context(|| format!("in rule '{name}'"))?;
@@ -505,6 +507,63 @@ impl NamedPrecedences {
             .get_index_of(name)
             .with_context(|| format!("Unknown precedence name: {name}"))?;
         Ok(NAMED_LEVELS + i32::try_from(index)?)
+    }
+}
+
+/// Precedence levels only have an order. Some grammars use numbers that a parse
+/// table cannot hold, so number their levels anew from zero outwards. Levels
+/// inside tokens rank the lexer's choices, and stay apart from the others.
+fn rank_wide_levels(document: &mut Value) {
+    const TOKEN_LIMIT: i64 =
+        (i16::MAX / adze_tablegen::lexer_gen::LEXICAL_PRECEDENCE_STEP - 1) as i64;
+    for (in_token, limit) in [(false, i64::from(i16::MAX)), (true, TOKEN_LIMIT)] {
+        let mut levels = BTreeSet::from([0]);
+        for role in ["rules", "extras"] {
+            if let Some(rules) = document.get_mut(role) {
+                visit_levels(rules, in_token, false, &mut |level| {
+                    levels.insert(*level);
+                });
+            }
+        }
+        if levels.iter().all(|level| (-limit..=limit).contains(level)) {
+            continue;
+        }
+        let zero = levels.range(..0).count() as i64;
+        let ranked: BTreeMap<i64, i64> = levels.into_iter().zip(-zero..).collect();
+        for role in ["rules", "extras"] {
+            if let Some(rules) = document.get_mut(role) {
+                visit_levels(rules, in_token, false, &mut |level| {
+                    *level = ranked.get(level).copied().unwrap_or(*level);
+                });
+            }
+        }
+    }
+}
+
+/// Visit the numeric static levels either inside or outside of tokens.
+fn visit_levels(value: &mut Value, in_token: bool, inside: bool, visit: &mut impl FnMut(&mut i64)) {
+    match value {
+        Value::Array(members) => {
+            for member in members {
+                visit_levels(member, in_token, inside, visit);
+            }
+        }
+        Value::Object(members) => {
+            let kind = members.get("type").and_then(Value::as_str).unwrap_or("");
+            let inside = inside || matches!(kind, "TOKEN" | "IMMEDIATE_TOKEN");
+            if inside == in_token
+                && matches!(kind, "PREC" | "PREC_LEFT" | "PREC_RIGHT")
+                && let Some(level) = members.get_mut("value")
+                && let Some(mut number) = level.as_i64()
+            {
+                visit(&mut number);
+                *level = number.into();
+            }
+            for (_, member) in members {
+                visit_levels(member, in_token, inside, visit);
+            }
+        }
+        _ => {}
     }
 }
 

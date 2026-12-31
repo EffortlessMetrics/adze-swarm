@@ -72,6 +72,32 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
     pairs
 }
 
+fn automaton_of(grammar: &Grammar, id: SymbolId) -> Option<DfaPattern> {
+    let token = grammar.tokens.get(&id)?;
+    token_automaton(&matched_pattern(grammar, id, token))
+}
+
+/// Whether `token` can begin with a byte that `other` cannot begin with.
+/// Assumed if a pattern has no automaton.
+pub fn begins_apart(grammar: &Grammar, token: SymbolId, other: SymbolId) -> bool {
+    let (Some(token), Some(other)) = (automaton_of(grammar, token), automaton_of(grammar, other))
+    else {
+        return true;
+    };
+    let begins = |dfa: &DfaPattern, byte| !DfaPattern::is_dead(dfa.next(dfa.start(), byte));
+    (0..=u8::MAX).any(|byte| begins(&token, byte) && !begins(&other, byte))
+}
+
+/// Whether some text is a whole match of both tokens. Assumed if a pattern has
+/// no automaton.
+pub fn share_a_match(grammar: &Grammar, left: SymbolId, right: SymbolId) -> bool {
+    let (Some(left), Some(right)) = (automaton_of(grammar, left), automaton_of(grammar, right))
+    else {
+        return true;
+    };
+    pair_states(&left, &right).is_none_or(|mut states| states.any(|(left, right)| left && right))
+}
+
 /// Every token with its automaton, its lexical priority and whether it is one
 /// fixed text.
 fn automata(grammar: &Grammar) -> Vec<Automaton> {

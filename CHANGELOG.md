@@ -22,6 +22,14 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
+  OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
+  assembly, which it refused. On more than 1,500 real files that Tree-sitter
+  accepts, two are refused. All other trees have equal nodes, except that the
+  root starts elsewhere in a few Haskell files. Perl, Verilog and Markdown
+  remain refused, with the reason. The [compatibility
+  reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
+  has the numbers (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
   for nested optional parts, such as `if` with an optional `else` and no
   precedence, grew with the cube of the nesting depth and now grows with its
@@ -54,6 +62,8 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- Imported grammars choose between equal readings as Tree-sitter does where
+  repetitions meet, as in `static const a;` of a D-like grammar (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
@@ -76,6 +86,17 @@ Changes for the release after 0.10.0.
 - In an imported grammar with a `word` token, a literal that Tree-sitter does not
   treat as a keyword can be followed directly by a name. Vim grammars refused
   `&t_Co`, and Common Lisp grammars some symbols behind `loop` (#876).
+- An imported parser reads a file that begins with a comment of several tokens
+  when the grammar has an external scanner that is not needed before it, and
+  such a comment inside another one that can be empty. Imported Vim grammars
+  read text behind white space as Tree-sitter does (#876).
+- More ambiguous input gives the same tree as Tree-sitter in imported grammars,
+  because hidden rules with one part and repetitions count as they do there (#876).
+- A node that gets the name of a hidden rule from `alias` in an imported grammar
+  is visible (#876).
+- In an imported grammar, a string goes on behind a named line continuation, as
+  in container files, and a precedence behind an alias inside `token(...)`
+  counts, as for the `class` of PowerShell (#876).
 
 ## [0.10.0] - In development
 

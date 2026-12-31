@@ -21,17 +21,28 @@ imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(behind, "/grammar_behind/parser_behind.rs");
+imported!(bounds, "/grammar_bounds/parser_bounds.rs");
+imported!(breaks, "/grammar_breaks/parser_breaks.rs");
+imported!(
+    forked_breaks,
+    "/grammar_forked_breaks/parser_forked_breaks.rs"
+);
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
 imported!(lines, "/grammar_lines/parser_lines.rs");
 imported!(marks, "/grammar_marks/parser_marks.rs");
+imported!(notes, "/grammar_notes/parser_notes.rs");
+imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
+imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
+imported!(ties, "/grammar_ties/parser_ties.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
 imported!(
@@ -42,19 +53,27 @@ imported!(
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
+    fn tree_sitter_behind() -> *const ();
+    fn tree_sitter_bounds() -> *const ();
+    fn tree_sitter_breaks() -> *const ();
+    fn tree_sitter_forked_breaks() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
     fn tree_sitter_lines() -> *const ();
     fn tree_sitter_marks() -> *const ();
+    fn tree_sitter_notes() -> *const ();
+    fn tree_sitter_orders() -> *const ();
     fn tree_sitter_overlap() -> *const ();
+    fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
+    fn tree_sitter_ties() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
     fn tree_sitter_wrapped() -> *const ();
@@ -592,6 +611,8 @@ fn a_space_belongs_to_the_token_behind_it() {
  $b""#,
         r#""" " " "$a " "$a  b""#,
         "\"$a\n $b\" \"\n\" \"\\\n$a\" \"$a \\\n \"",
+        "'x ~\n  y' '~\n ' ' ~\nz~\n' a ~\n b",
+        "class a Class b classes class classy",
     );
 }
 
@@ -1286,6 +1307,171 @@ fn low_precedence_text_yields_to_other_tokens_and_separators() {
         "#define a #include\n",
         "#define a a\n#include b",
     );
+}
+
+/// The first comment comes before any scan, and one can begin inside another.
+#[test]
+fn comments_have_parts_from_the_lexer_and_the_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_parts) };
+    same!(
+        parts,
+        language,
+        "# a",
+        "##\n\nx:",
+        "##",
+        "#= a #= b =# =# x(y) # c\n#\n",
+        "a(b) c: # ## #\nd",
+        "\n # a\n#=\n=#a:",
+        "a #=x=#: b(c)",
+    );
+}
+
+/// The scanner's comment is an extra in one place and a required part in another.
+#[test]
+fn a_rule_can_require_an_extra_from_the_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_notes) };
+    same!(
+        notes,
+        language,
+        "a\n",
+        "~x~a 1 ~b~ 2\n",
+        "a~x~1\nb ~x~~y~ \n",
+        " ~n~ a 1.f2\n",
+        "a\n~x~b 3\n",
+    );
+}
+
+/// White space that a pattern also matches does not always end the search.
+#[test]
+fn tokens_behind_white_space_can_win() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_behind) };
+    same!(
+        behind,
+        language,
+        "t:a end\n",
+        "t: a  b end\n",
+        "t:end\n",
+        "t:a b  \n",
+        "l:a bc  d;\n",
+        "b:{ab c {d }\n",
+        "b: x{y  {z}\n",
+        "t:a # b\nt:end\n# d",
+        "l:a # b;\n",
+    );
+    // The input can end inside what separates tokens.
+    for source in ["t:# a", "l: #", "b:# a"] {
+        let document = behind::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
+/// No precedence decides here, only the order in which Tree-sitter works.
+#[test]
+fn equal_readings_are_chosen_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_ties) };
+    same!(
+        ties,
+        language,
+        "a * b;",
+        "a(b);",
+        "a(b)(c);",
+        "a (b), c;",
+        "a b;",
+        "a b c;",
+        "a * b(c);",
+        "a(b * c);",
+        "a b(c * d);",
+        "a b(c * d, e);",
+        "a<b> c;",
+        "a<b> * c;",
+        "a < b, c > (d);",
+        "a<b<c> > d;",
+        "a((b));",
+        "a(*b);",
+        "a * (b);",
+        "const a * b;",
+        "a . . b;",
+        "a (b)(c), *d;",
+        "{a * b; c}",
+        "{a}",
+        "{}",
+        "{a b; {c, d}; {e}}",
+        "{{a}; {}}",
+        "a(b * c(d));",
+        "a(b, c) * d;",
+        "a<b>(c);",
+        "a<b, c>(d)(e);",
+        "a<b * c> * d;",
+    );
+}
+
+/// Parts of repetitions that meet in different ways.
+#[test]
+fn repetitions_are_joined_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_orders) };
+    same!(
+        orders,
+        language,
+        "(1, 2, 3);",
+        "# one\n((1, 2), 3, # two\n 4);",
+        "const a[] b;",
+        "const a[b] c;",
+        "static const a[] b;",
+        "static auto a = 1;",
+        "static const a;",
+        "auto static auto b;",
+        "auto auto # one\n const (1);",
+        "static static a c[][];",
+        "auto auto a c[][][b];",
+        "const static { a; b c; }",
+        "const static { auto auto a = b; static static c; } static const const 1;",
+        "a[b][c] d; a[] b; const const a b;",
+    );
+}
+
+/// An extra that a rule needs, and a token that the scanner did not offer.
+#[test]
+fn a_state_that_expects_a_comment_does_not_skip_it() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_breaks) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_breaks) };
+            same!(breaks, plain, $($source),+);
+            same!(forked_breaks, forked, $($source),+);
+        };
+    }
+    both!(
+        "let a #x#",
+        "let a #x# let b = c;",
+        "let a = b #x# #y# c",
+        "#x# let #y# a;",
+        "a @ b <c> @",
+        "(@ 12 @ #x# 3) @",
+        "\"x ~\n  y\" a ~\n b",
+        "\" ~\n ~\n\" \"~\n~\n#x\"",
+    );
+    // Beside a mistake, the scanner is asked for the same tokens.
+    for (source, expected) in [("let a #x#;", ";"), ("a @ b ? c @ d", "?")] {
+        for document in [
+            breaks::parse_document(source).unwrap(),
+            forked_breaks::parse_document(source).unwrap(),
+        ] {
+            let mistakes: Vec<_> = (document.diagnostics().iter())
+                .map(|mistake| &source[mistake.byte_span()])
+                .collect();
+            assert_eq!(mistakes, [expected]);
+        }
+    }
+}
+
+#[test]
+fn a_separator_of_letters_does_not_split_a_word() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_bounds) };
+    same!(bounds, language, "@abc", "@ a");
+    for bad in ["abc", "abcbc", "ab bc"] {
+        let document = bounds::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
 }
 
 #[cfg(feature = "go")]

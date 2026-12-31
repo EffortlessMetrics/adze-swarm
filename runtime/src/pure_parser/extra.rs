@@ -28,11 +28,24 @@ impl Parser {
         if !self.is_extra_symbol(language, symbol) {
             return None;
         }
-        // Other extras stay in the initial state.
-        match self.get_action(language, 0, symbol) {
-            Action::Shift(inside) if inside != 0 => Some(inside),
-            _ => None,
-        }
+        // Other extras stay in the initial state, unless a rule can begin with
+        // one. The text can end only after a complete extra.
+        let Action::Shift(inside) = self.get_action(language, 0, symbol) else {
+            return None;
+        };
+        let rules = language.token_count..language.symbol_count;
+        let accepts = |rule| {
+            TSSymbol::try_from(rule)
+                .ok()
+                .and_then(|rule| self.get_goto(language, inside, rule))
+                .is_some_and(|state| {
+                    matches!(
+                        self.get_action(language, state, language.eof_symbol),
+                        Action::Accept
+                    )
+                })
+        };
+        (inside != 0 && rules.into_iter().any(accepts)).then_some(inside)
     }
 
     /// Parse one extra from `state`. `opening` is the token that was found at
@@ -107,10 +120,20 @@ impl Parser {
             // What follows an extra never decides where it ends. So a state
             // that can end one does, unless a part of the extra comes next.
             let action = self.get_action(language, state, language.eof_symbol);
-            let ends = !given && target.is_none_or(|target| target == state);
+            // The rest can be a token that matches no text. Another extra right
+            // here still belongs to this one, as in a Julia line of `##`.
+            let nested = token.padding == 0
+                && target == Some(state)
+                && self.extra_start(language, token.symbol).is_some()
+                && self.shifts_token(language, state);
+            let ends = !given && !nested && target.is_none_or(|target| target == state);
             if ends && matches!(action, Action::Accept) {
                 self.invalid_lexer_result = None;
-                let tree = self.stack.pop()?.subtree?;
+                let top = self.stack.pop()?;
+                let mut tree = top.subtree?;
+                // What came last is part of it, see `nested`.
+                tree.children.extend(top.pending);
+                Self::include_child_bounds(&mut tree);
                 self.stack.pop()?;
                 begins.pop()?;
                 let tree = Subtree {
@@ -187,6 +210,16 @@ impl Parser {
                 });
             }
         }
+    }
+
+    /// Whether `state` has another token to read before its rule ends.
+    fn shifts_token(&self, language: &TSLanguage, state: TSStateId) -> bool {
+        (0..language.token_count).any(|symbol| {
+            TSSymbol::try_from(symbol).is_ok_and(|symbol| {
+                matches!(self.get_action(language, state, symbol),
+                    Action::Shift(target) if target != state)
+            })
+        })
     }
 
     fn reduce_extra(

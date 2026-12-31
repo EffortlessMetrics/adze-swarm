@@ -1,21 +1,22 @@
 //! Find the states that Tree-sitter would not tell apart.
 //!
 //! Its parse states forget the symbols of the children already read, unless
-//! they carry a field or an alias. So `x: a b` and `x: c b` lead to the same
+//! they carry a field or an alias, or a hidden child gives its fields to the
+//! node. So `x: a b` and `x: c b` lead to the same
 //! state after `b`, and its stacks join there. Adze keeps such states apart,
 //! because each reduction has to name its rule. The runtime still needs to
 //! know them to choose between unranked readings as Tree-sitter does.
 
-use super::merge::{Facts, Groups, Joined, LexicalInterference, Merger, assign};
-use super::rows::{Row, Step};
+use super::merge::{Groups, Merger};
 use super::steps::{Level, StepPrecedences};
-use crate::{Action, ActionCell};
-use adze_ir::{Associativity, FieldId, Grammar, RuleId, StateId, Symbol, SymbolId};
-use indexmap::IndexMap;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use adze_ir::{Associativity, FieldId, Grammar, Rule, RuleId, Symbol, SymbolId};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::ops::Range;
 
 /// Numbers for items that Tree-sitter treats as one.
-struct ItemShapes {
+pub(super) struct ItemShapes {
+    /// For each item, how many children are read whose symbols count.
+    counted: Vec<u16>,
     /// First number of each rule. The dot position is added to it.
     starts: Vec<usize>,
     shapes: Vec<u32>,
@@ -29,20 +30,67 @@ struct Shape<'a> {
     dynamic: i16,
     steps: Vec<(Level, i8)>,
     read: Vec<(Option<FieldId>, Option<&'a str>)>,
+    /// Whether a child already read is hidden and has fields. The symbols of
+    /// those children then count too, which [`primary_states`] leaves to the
+    /// runtime, because the automaton has joined such items.
+    inherits: bool,
     rest: &'a [Symbol],
 }
 
+/// Hidden rules whose fields end up on the node around them.
+pub(super) fn hidden_with_fields(
+    grammar: &Grammar,
+    precedences: &StepPrecedences,
+) -> FxHashSet<SymbolId> {
+    let hidden = |id| {
+        precedences.repetitions.contains(&id)
+            || grammar.supertypes.contains(&id)
+            || (grammar.rule_names.get(&id)).is_some_and(|name| name.starts_with('_'))
+    };
+    let mut found = FxHashSet::default();
+    loop {
+        let before = found.len();
+        for rule in grammar.all_rules().filter(|rule| hidden(rule.lhs)) {
+            // A child with a name of its own keeps its fields.
+            let aliases = grammar.alias_sequences.get(&rule.production_id);
+            let inherits = rule.rhs.iter().enumerate().any(|(child, symbol)| {
+                let alias = aliases.and_then(|row| row.aliases.get(child)?.as_deref());
+                matches!(symbol, Symbol::NonTerminal(id)
+                    if alias.is_none() && !grammar.supertypes.contains(id) && found.contains(id))
+            });
+            if !rule.fields.is_empty() || inherits {
+                found.insert(rule.lhs);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Whether one of these children of `rule` is in `named`.
+pub(super) fn inherits(named: &FxHashSet<SymbolId>, rule: &Rule, children: Range<usize>) -> bool {
+    let children = rule.rhs.get(children).unwrap_or_default();
+    (children.iter()).any(|child| matches!(child, Symbol::NonTerminal(id) if named.contains(id)))
+}
+
 impl ItemShapes {
-    fn new(grammar: &Grammar, precedences: &StepPrecedences) -> Self {
+    pub(super) fn new(grammar: &Grammar, precedences: &StepPrecedences) -> Self {
         let mut numbers: FxHashMap<Shape<'_>, u32> = FxHashMap::default();
+        let named = hidden_with_fields(grammar, precedences);
         let mut starts = Vec::new();
         let mut shapes = Vec::new();
+        let mut counted = Vec::new();
         for rule in grammar.all_rules() {
             starts.push(shapes.len());
             let aliases = grammar.alias_sequences.get(&rule.production_id);
             let precedence = precedences.productions.get(&rule.production_id);
+            // Tree-sitter reads each element of a repetition on its own, and
+            // so does the replay of its choices. An element after others is
+            // thus the same item as the first one.
+            let skip = usize::from(precedences.continues(rule));
             for position in 0..=rule.rhs.len() {
-                let read = (0..position)
+                let read = (skip..position)
                     .map(|child| {
                         let mut fields = rule.fields.iter();
                         let field = fields.find(|(_, at)| *at == child).map(|(field, _)| *field);
@@ -54,14 +102,14 @@ impl ItemShapes {
                     .collect();
                 let shape = Shape {
                     lhs: rule.lhs,
-                    length: rule.rhs.len(),
+                    length: rule.rhs.len() - skip,
                     dynamic: precedence.map_or(0, |production| production.dynamic),
                     // Of the steps already read, only the last one still
                     // ranks the item.
                     steps: precedence
                         .into_iter()
                         .flat_map(|production| &production.steps)
-                        .skip(position.saturating_sub(1))
+                        .skip(position.saturating_sub(1).max(skip))
                         .map(|(level, side)| match side {
                             Some(Associativity::Left) => (*level, 1),
                             Some(Associativity::Right) => (*level, -1),
@@ -69,14 +117,39 @@ impl ItemShapes {
                         })
                         .collect(),
                     read,
+                    inherits: inherits(&named, rule, skip..position),
                     rest: rule.rhs.get(position..).unwrap_or_default(),
                 };
+                counted.push(if shape.inherits {
+                    (position - skip) as u16
+                } else {
+                    0
+                });
                 let next = numbers.len() as u32;
                 shapes.push(*numbers.entry(shape).or_insert(next));
             }
         }
         starts.push(shapes.len());
-        Self { starts, shapes }
+        Self {
+            starts,
+            shapes,
+            counted,
+        }
+    }
+
+    /// The items of a canonical state that have read something.
+    pub(super) fn core(&self, merger: &Merger<'_>, state: usize) -> Vec<u32> {
+        let kernel = merger.kernel(state);
+        let mut core: Vec<_> = kernel.map(|(rule, at)| self.number(rule, at)).collect();
+        core.sort_unstable();
+        core.dedup();
+        core
+    }
+
+    fn counted(&self, rule: RuleId, position: usize) -> u16 {
+        let start = self.starts.get(usize::from(rule.0)).copied();
+        let item = start.and_then(|start| self.counted.get(start + position));
+        item.copied().unwrap_or(0)
     }
 
     /// Items of the added start rule are not in the grammar and stay apart.
@@ -91,7 +164,7 @@ impl ItemShapes {
     }
 
     /// The first rule whose finished item has the same number, by rule.
-    fn representatives(&self) -> Vec<RuleId> {
+    pub(super) fn representatives(&self) -> Vec<RuleId> {
         let mut first: FxHashMap<Option<&u32>, RuleId> = FxHashMap::default();
         let ends = self.starts.iter().skip(1);
         (0u16..)
@@ -105,115 +178,28 @@ impl ItemShapes {
 }
 
 /// For each final state, the first one that Tree-sitter would not tell apart.
+/// Behind these, for each state, how many children are read whose symbols it
+/// would tell apart.
 pub(super) fn primary_states(
     grammar: &Grammar,
     precedences: &StepPrecedences,
-    interference: &LexicalInterference,
     merger: &Merger<'_>,
     groups: &Groups,
-    (actions, gotos): (&[Vec<ActionCell>], &[Vec<StateId>]),
+    reference: &[usize],
 ) -> Vec<u16> {
     let shapes = ItemShapes::new(grammar, precedences);
-    let facts = Facts::lexical(merger, interference);
-    let representatives = shapes.representatives();
-    let rows: Vec<Row> = (0u16..)
-        .zip(actions.iter().zip(gotos))
-        .map(|(state, (actions, gotos))| row(StateId(state), actions, gotos, &representatives))
+    let mut first: FxHashMap<Option<&usize>, u16> = FxHashMap::default();
+    let states = (0u16..).zip(groups.first_members());
+    let mut primary: Vec<u16> = states
+        .map(|(state, canonical)| *first.entry(reference.get(canonical)).or_insert(state))
         .collect();
-
-    // Candidates have the same items left to read.
-    let mut candidates: IndexMap<Vec<u32>, Vec<usize>, FxBuildHasher> = IndexMap::default();
-    for (state, canonical) in groups.first_members().enumerate() {
-        let mut core: Vec<_> = merger
-            .kernel(canonical)
-            .map(|(rule, position)| shapes.number(rule, position))
-            .collect();
-        core.sort_unstable();
-        core.dedup();
-        candidates.entry(core).or_default().push(state);
-    }
-
-    // A state moves out if its row disagrees with an earlier one that stays.
-    let mut twins = Vec::with_capacity(candidates.len());
-    for mut rest in candidates.into_values() {
-        while !rest.is_empty() {
-            let mut joined = Joined::new(&facts);
-            let (kept, moved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|&state| {
-                rows.get(state)
-                    .is_none_or(|row| joined.admit(row, facts.keeps_out(None, row)))
-            });
-            twins.push(kept);
-            rest = moved;
-        }
-    }
-
-    // Twins also lead to twins. Each round only adds groups.
-    let mut group_of = vec![0; rows.len()];
-    loop {
-        assign(&twins, &mut group_of);
-        let before = twins.len();
-        let mut next = Vec::with_capacity(before);
-        for group in twins {
-            if group.len() < 2 {
-                next.push(group);
-                continue;
-            }
-            let mut parts: IndexMap<Vec<usize>, Vec<usize>, FxBuildHasher> = IndexMap::default();
-            for state in group {
-                let targets = gotos.get(state).into_iter().flatten();
-                let key = targets
-                    .map(|target| match target.0 {
-                        0 => usize::MAX,
-                        to => group_of.get(usize::from(to)).copied().unwrap_or(usize::MAX),
-                    })
-                    .collect();
-                parts.entry(key).or_default().push(state);
-            }
-            next.extend(parts.into_values());
-        }
-        twins = next;
-        if twins.len() == before {
-            break;
-        }
-    }
-
-    let mut primary = vec![0; rows.len()];
-    for group in &twins {
-        let first = group.first().copied().unwrap_or_default() as u16;
-        for &state in group {
-            if let Some(slot) = primary.get_mut(state) {
-                *slot = first;
-            }
-        }
-    }
+    let counted = groups.first_members().map(|canonical| {
+        let kernel = merger.kernel(canonical);
+        let counted = kernel.map(|(rule, position)| shapes.counted(rule, position));
+        counted.max().unwrap_or(0)
+    });
+    primary.extend(counted);
     primary
-}
-
-/// What a state does, without the targets of its shifts and with one name for
-/// rules that Tree-sitter reduces alike.
-fn row(state: StateId, actions: &[ActionCell], gotos: &[StateId], rules: &[RuleId]) -> Row {
-    let mut steps = Vec::new();
-    for (column, cell) in actions.iter().enumerate() {
-        let start = steps.len();
-        let known = gotos.get(column).is_some_and(|target| target.0 != 0);
-        steps.extend(cell.iter().filter_map(|action| {
-            let step = match action {
-                Action::Shift(to) if *to == state && !known => Step::Skip,
-                Action::Shift(_) => Step::Shift(0),
-                Action::Reduce(rule) => {
-                    Step::Reduce(rules.get(usize::from(rule.0)).copied().unwrap_or(*rule))
-                }
-                Action::Accept => Step::Accept,
-                _ => return None,
-            };
-            Some((column, step))
-        }));
-        if let Some(cell) = steps.get_mut(start..) {
-            cell.sort_unstable();
-        }
-    }
-    steps.dedup();
-    Row { steps }
 }
 
 #[cfg(test)]

@@ -1095,10 +1095,26 @@ fn alias_stride_refusal_precedes_narrower_syntax_limit() {
 
 #[test]
 fn alias_stride_rejects_first_unrepresentable_offset() {
+    let mut grammar = alias_rows(5, 32_768);
+    let first = AliasSequence {
+        aliases: vec![Some("root".into())],
+    };
+    grammar.alias_sequences.insert(ProductionId(2), first);
     assert_both_refuse(
-        alias_rows(5, 32_768),
-        "grammar 'alias_width' production 2 has alias-map offset 65536, which exceeds the generated ABI alias-map offset domain (maximum 65535)",
+        grammar,
+        "grammar 'alias_width' production 5 has alias-map offset 65536, which exceeds the generated ABI alias-map offset domain (maximum 65535)",
     );
+}
+
+#[test]
+fn equal_alias_rows_share_a_start_where_they_would_not_fit() -> adze_tablegen::Result<()> {
+    let grammar = alias_rows(5, 32_768);
+    let table = make_empty_table(1, 1, 1, 0);
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()?
+        .to_string();
+    assert!(code.contains("ALIAS_MAP : & [u16] = & [0u16 , 0u16 , 0u16 , 0u16 , 0u16 , 32768u16]"));
+    Ok(())
 }
 
 #[test]

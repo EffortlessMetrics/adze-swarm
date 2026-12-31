@@ -275,7 +275,9 @@ With more, it holds a number for each distinct set of usable tokens, zero
 for none, and both engines read the set from the state's row in the
 language's external scanner table.
 Use distinct terminals for skipped input and required syntax. The native
-builder refuses to emit a parser when an extra also shifts to a new state.
+builder refuses to emit a parser when an extra also shifts to a new state. In
+a grammar imported from Tree-sitter, a rule can require an extra that the
+external scanner returns, because the parser asks the scanner in each state.
 In each state the scanner mask and lex mode must enable exactly the
 external tokens usable as lookahead. This also applies to executable
 tables supplied without a grammar snapshot. Extra bits can change which

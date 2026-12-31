@@ -334,10 +334,10 @@ fn grammar_js_pipeline(
     // behavior is fixed.
     match crate::grammar_js::import_grammar_js(source, path)? {
         crate::grammar_js::Imported::Flat(flat) => {
-            build_pipeline::BuildPipeline::from_flat(flat, options)
+            build_pipeline::BuildPipeline::from_flat(*flat, options)
         }
         crate::grammar_js::Imported::Declarations(grammar) => {
-            build_pipeline::BuildPipeline::new(grammar, options)
+            build_pipeline::BuildPipeline::new(*grammar, options)
         }
     }
 }

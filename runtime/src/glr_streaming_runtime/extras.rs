@@ -23,9 +23,14 @@ pub(crate) struct SkippedExtras {
     /// End and, for a visible extra, node. The hidden ones are kept because
     /// they show where the next extra of the same reading starts.
     spans: BTreeMap<usize, (usize, Option<Arc<Subtree>>)>,
+    /// Visible extras without text, such as the second half of a line
+    /// continuation in Fortran. Another extra can start in the same place.
+    empty: BTreeMap<usize, Arc<Subtree>>,
     any_visible: bool,
     /// What the lexer read where its modes disagree about a text.
     pub(super) readings: Readings,
+    /// Length of the text, if known.
+    pub(super) text_end: usize,
 }
 
 impl SkippedExtras {
@@ -46,7 +51,11 @@ impl SkippedExtras {
             Arc::new(Subtree::new(node, Vec::new()))
         });
         self.any_visible |= visible;
-        self.spans.insert(start, (end, node));
+        if start < end {
+            self.spans.insert(start, (end, node));
+        } else if let Some(node) = node {
+            self.empty.insert(start, node);
+        }
     }
 
     fn insert(&mut self, extra: Arc<Subtree>) {
@@ -59,16 +68,33 @@ impl SkippedExtras {
     /// to end from the start of the gap. An extra that starts inside one of
     /// them belongs to another reading, which stopped there.
     pub(super) fn nodes(&self, gap: Range<usize>) -> impl Iterator<Item = &Arc<Subtree>> {
-        let mut at = if self.any_visible { gap.start } else { gap.end };
+        let mut at = gap.start;
+        // Where the next extra without text can be. It goes before one with
+        // text in the same place, and can also stand where the gap ends.
+        let mut empty_at = gap.start;
+        let mut done = !self.any_visible;
         std::iter::from_fn(move || {
-            while at < gap.end {
+            while !done {
                 // Error recovery leaves bytes that are not an extra.
-                let (&start, (stop, extra)) = self.spans.range(at..gap.end).next()?;
+                let next = (at < gap.end).then(|| self.spans.range(at..gap.end).next());
+                let next = next.flatten();
+                let limit = next.map_or(gap.end, |(&start, _)| start);
+                if empty_at <= limit
+                    && let Some((&start, extra)) = self.empty.range(empty_at..=limit).next()
+                {
+                    empty_at = start + 1;
+                    return Some(extra);
+                }
+                let Some((&start, (stop, extra))) = next else {
+                    done = true;
+                    break;
+                };
                 if *stop > gap.end {
                     at = start + 1;
                     continue;
                 }
                 at = (*stop).max(start + 1);
+                empty_at = empty_at.max(at);
                 if let Some(extra) = extra {
                     return Some(extra);
                 }
@@ -77,8 +103,15 @@ impl SkippedExtras {
         })
     }
 
-    fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> + '_ {
-        self.nodes(gap).map(|extra| ChildEdge {
+    /// The extras between two trees. An extra without text goes before a token
+    /// without text in the same place, so it is not in the gap `after_empty`.
+    fn within(&self, gap: Range<usize>, after_empty: bool) -> impl Iterator<Item = ChildEdge> + '_ {
+        let start = gap.start;
+        let extras = self.nodes(gap).filter(move |extra| {
+            let span = &extra.node.byte_range;
+            !(after_empty && span.is_empty() && span.start == start)
+        });
+        extras.map(|extra| ChildEdge {
             subtree: Arc::clone(extra),
             field_id: FIELD_NONE,
             // No rule names an extra, whatever its place among the children.
@@ -100,6 +133,7 @@ impl SkippedExtras {
         }
         let mut result = Vec::with_capacity(children.len());
         let mut end = None;
+        let mut after_empty = false;
         let mut empty = Vec::new();
         for child in children {
             let span = child.subtree.node.byte_range.clone();
@@ -108,15 +142,16 @@ impl SkippedExtras {
                 continue;
             }
             if let Some(end) = end {
-                result.extend(self.within(end..span.start));
+                result.extend(self.within(end..span.start, after_empty));
             }
             result.append(&mut empty);
             end = Some(span.end);
+            after_empty = ends_empty(language, &child.subtree);
             result.push(child);
         }
         if let (Some(end), Some(last)) = (end, empty.last()) {
             // The parent goes on from the last child, so take all of them here.
-            result.extend(self.within(end..last.subtree.node.byte_range.start));
+            result.extend(self.within(end..last.subtree.node.byte_range.start, after_empty));
         }
         result.append(&mut empty);
         result
@@ -124,10 +159,18 @@ impl SkippedExtras {
 
     /// Restore the extras around the whole tree and widen the root over them.
     /// Like the root of the LR engine, it always reaches the end of the input.
-    pub(super) fn around(&self, root: Arc<Subtree>, input: usize) -> Arc<Subtree> {
+    pub(super) fn around(
+        &self,
+        language: &TSLanguage,
+        root: Arc<Subtree>,
+        input: usize,
+    ) -> Arc<Subtree> {
         let span = root.node.byte_range.clone();
-        let before: Vec<_> = self.within(0..span.start).collect();
-        let after: Vec<_> = self.within(span.end..input).collect();
+        let before: Vec<_> = self.within(0..span.start, false).collect();
+        let after: Vec<_> = {
+            let after_empty = self.any_visible && ends_empty(language, &root);
+            self.within(span.end..input, after_empty).collect()
+        };
         if before.is_empty() && after.is_empty() && span.end >= input {
             return root;
         }
@@ -145,12 +188,31 @@ impl SkippedExtras {
     }
 }
 
-/// Whether `tree` holds a token. Only called for trees without text.
-fn has_token(language: &TSLanguage, tree: &Subtree) -> bool {
-    let terminals = language.token_count + language.external_token_count;
+/// Whether the last token of `tree` has no text, or `tree` has no token.
+fn ends_empty(language: &TSLanguage, tree: &Subtree) -> bool {
     let mut pending = vec![tree];
     while let Some(tree) = pending.pop() {
-        if tree.children.is_empty() && u32::from(tree.node.symbol_id.0) < terminals {
+        if !tree.node.byte_range.is_empty() && tree.children.is_empty() {
+            return false;
+        }
+        if is_token(language, tree) {
+            return true;
+        }
+        pending.extend(tree.children.iter().map(|edge| &*edge.subtree));
+    }
+    true
+}
+
+fn is_token(language: &TSLanguage, tree: &Subtree) -> bool {
+    let terminals = language.token_count + language.external_token_count;
+    tree.children.is_empty() && u32::from(tree.node.symbol_id.0) < terminals
+}
+
+/// Whether `tree` holds a token. Only called for trees without text.
+fn has_token(language: &TSLanguage, tree: &Subtree) -> bool {
+    let mut pending = vec![tree];
+    while let Some(tree) = pending.pop() {
+        if is_token(language, tree) {
             return true;
         }
         pending.extend(tree.children.iter().map(|edge| &*edge.subtree));
@@ -265,7 +327,7 @@ impl ExtraReader {
     ) -> Option<usize> {
         if !self.opens(symbol) {
             let end = range.end;
-            if !range.is_empty() && is_extra_symbol(self.language, symbol) {
+            if is_extra_symbol(self.language, symbol) {
                 self.skipped
                     .borrow_mut()
                     .record(self.language, symbol, range);
@@ -356,6 +418,8 @@ mod tests {
             (start, (end, node))
         };
         SkippedExtras {
+            empty: BTreeMap::new(),
+            text_end: 0,
             spans: spans.map(extra).into(),
             any_visible: true,
             readings: Readings::default(),
@@ -381,15 +445,17 @@ mod tests {
         let token = |range| node(TOKEN, range, Vec::new());
         let empty = |at| node(RULE, at..at, Vec::new());
         let extras = skipped([(1, 2, Some(NOTE)), (3, 4, Some(NOTE))]);
-        let check = |children: Vec<ChildEdge>, expected: &[(u16, Range<usize>)]| {
-            let children = extras.between(language, children);
-            let found: Vec<_> = children
-                .iter()
-                .map(|edge| &edge.subtree.node)
-                .map(|node| (node.symbol_id.0, node.byte_range.clone()))
-                .collect();
-            assert_eq!(found, expected);
-        };
+        let check_in =
+            |extras: &SkippedExtras, children: Vec<ChildEdge>, expected: &[(u16, Range<usize>)]| {
+                let children = extras.between(language, children);
+                let found: Vec<_> = children
+                    .iter()
+                    .map(|edge| &edge.subtree.node)
+                    .map(|node| (node.symbol_id.0, node.byte_range.clone()))
+                    .collect();
+                assert_eq!(found, expected);
+            };
+        let check = |children, expected: &[_]| check_in(&extras, children, expected);
         check(
             vec![token(0..1), empty(2)],
             &[(TOKEN, 0..1), (NOTE, 1..2), (RULE, 2..2)],
@@ -434,12 +500,30 @@ mod tests {
                 (TOKEN, 2..3),
             ],
         );
+
+        // One extra without text in front of an empty token, alone or in a rule.
+        let mut extras = skipped([]);
+        extras.any_visible = true;
+        extras.empty = BTreeMap::from([(1, node(NOTE, 1..1, Vec::new()).subtree)]);
+        let expected = [(TOKEN, 0..1), (NOTE, 1..1), (TOKEN, 1..1), (TOKEN, 1..2)];
+        let children = vec![token(0..1), token(1..1), token(1..2)];
+        check_in(&extras, children, &expected);
+        let rule = node(RULE, 1..1, vec![token(1..1).subtree]);
+        check_in(
+            &extras,
+            vec![token(0..1), rule, token(1..2)],
+            &[(TOKEN, 0..1), (NOTE, 1..1), (RULE, 1..1), (TOKEN, 1..2)],
+        );
+        let root = extras.around(language, token(1..1).subtree, 1);
+        assert_eq!(root.children.len(), 1);
     }
 
     #[test]
     fn an_extra_inside_another_one_belongs_to_a_different_reading() {
         let found = |extras: &SkippedExtras, gap: Range<usize>| {
-            let nodes = extras.within(gap).map(|edge| edge.subtree.node.clone());
+            let nodes = extras
+                .within(gap, false)
+                .map(|edge| edge.subtree.node.clone());
             nodes
                 .map(|node| (node.symbol_id.0, node.byte_range))
                 .collect::<Vec<_>>()

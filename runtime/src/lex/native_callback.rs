@@ -98,6 +98,8 @@ pub(crate) fn is_separator(language: &TSLanguage, symbol: u16) -> bool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Adjacency {
     immediate_tokens: bool,
+    /// The grammar was written for Tree-sitter.
+    imported: bool,
     separator_end: Option<usize>,
 }
 
@@ -112,6 +114,7 @@ impl Adjacency {
             });
         Self {
             immediate_tokens,
+            imported: language.is_imported(),
             separator_end: None,
         }
     }
@@ -130,9 +133,16 @@ impl Adjacency {
 
     /// Record a skipped extra. Whitespace and line continuations separate two
     /// tokens. A comment does not, unless whitespace follows it.
-    pub(crate) fn skip(&mut self, source: &[u8], extra: std::ops::Range<usize>) {
+    ///
+    /// In Tree-sitter, an extra with a name is a token whatever its text is,
+    /// so in an imported grammar only a `separator` counts.
+    pub(crate) fn skip(&mut self, source: &[u8], extra: std::ops::Range<usize>, separator: bool) {
         if self.immediate_tokens {
             let end = extra.end;
+            if self.imported && !separator {
+                self.separator_end = None;
+                return;
+            }
             let text = source.get(extra).unwrap_or_default();
             let last = std::str::from_utf8(text)
                 .ok()

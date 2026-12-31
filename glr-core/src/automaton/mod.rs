@@ -5,6 +5,7 @@ mod merge;
 mod metadata;
 mod optional_levels;
 mod precedence;
+mod reference_merge;
 mod rows;
 mod steps;
 mod symbols;
@@ -64,8 +65,10 @@ pub fn build_lr1_automaton_with_steps(
 }
 
 /// As [`build_lr1_automaton_with_steps`], and also return for each state the
-/// first one that Tree-sitter would not tell apart. The runtime needs it to
-/// choose between unranked readings as Tree-sitter does.
+/// first one that Tree-sitter would not tell apart. Behind those follows, for
+/// each state again, the number of trees on top of a stack that Tree-sitter
+/// would have different states for if their symbols differ. The runtime needs
+/// both to choose between unranked readings as Tree-sitter does.
 #[doc(hidden)]
 pub fn build_imported_automaton(
     grammar: &Grammar,
@@ -167,9 +170,12 @@ fn build_table(
 
     // Build canonical collection of LR(1) item sets with augmented grammar
     let mut indexed_rules = RuleIndex::new(augmented_grammar)?;
-    if let Some(steps) = steps {
+    let named = steps.map(|steps| twins::hidden_with_fields(grammar, steps));
+    if let (Some(steps), Some(named)) = (steps, &named) {
+        let inherits = |rule: &Rule, position| twins::inherits(named, rule, 0..position);
         indexed_rules.join_items(|left, right, position| {
-            left.fields == right.fields
+            inherits(left, position) == inherits(right, position)
+                && left.fields == right.fields
                 && grammar.alias_sequences.get(&left.production_id)
                     == grammar.alias_sequences.get(&right.production_id)
                 && steps.agree_from(left.production_id, right.production_id, position)
@@ -249,16 +255,23 @@ fn build_table(
         symbols: &column_symbols,
         externals: &externals,
         extras: &augmented_grammar.extras,
-        tokens: &augmented_grammar.tokens,
     };
+    let reference_states = imported.map(|(steps, interference)| {
+        // Tree-sitter joins states where only a keyword and the word that it
+        // is spelled like get in each other's way.
+        let interference = interference.difference(&steps.keywords).copied().collect();
+        reference_merge::reference_states(grammar, steps, &interference, &merger)
+    });
+    let reference_states = reference_states.unwrap_or_default();
     let groups = match imported {
-        Some((_, interference)) => merger.merge(interference)?,
+        Some((steps, interference)) => {
+            merger.merge(interference, &steps.keywords, &reference_states)?
+        }
         None => merger.keep_all(),
     };
     let (mut action_table, goto_table) = groups.tables(&merger);
-    let primary_states = imported.map(|(steps, interference)| {
-        let tables = (action_table.as_slice(), goto_table.as_slice());
-        twins::primary_states(grammar, steps, interference, &merger, &groups, tables)
+    let primary_states = imported.map(|(steps, _)| {
+        twins::primary_states(grammar, steps, &merger, &groups, &reference_states)
     });
     let state_count = action_table.len();
 

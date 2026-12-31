@@ -1,4 +1,5 @@
-//! Merged states must not change the token that several stacks share (#928).
+//! An imported grammar joins states although their stacks need other tokens,
+//! because each stack reads its own token (#928).
 use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{
@@ -12,7 +13,7 @@ use adze_ir::{Grammar, StateId, SymbolId, builder::GrammarBuilder};
 ///
 /// After `pn` one stack needs `a` and the other needs `b`. The state after
 /// `qn` only differs from the first in its lookahead `bc`. Joining the two
-/// offers `bc` after `pn`, which takes the text that the other stack needs.
+/// offers `bc` after `pn`, but not to the stack that needs `b`.
 fn grammar() -> Grammar {
     GrammarBuilder::new("shared")
         .token("p", "p")
@@ -85,7 +86,9 @@ fn accepts(grammar: &Grammar, table: &ParseTable, text: &str) -> bool {
     };
     let mut externals = grammar.externals.iter();
     let mut scanner = externals.next().map(|token| Empty(token.symbol_id));
-    Driver::new(table)
+    let mut driver = Driver::new(table);
+    driver.read_tokens_per_stack();
+    driver
         .parse_streaming_with_branch_scanner(text, lexer, scanner.as_mut())
         .is_ok_and(|forest| {
             let view = forest.view();
@@ -107,12 +110,10 @@ fn a_merged_state_does_not_take_text_from_another_stack() {
     let grammar = grammar();
     let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
     let unaware = build(&grammar, &LexicalInterference::new());
-    // The lexer facts are directed: `bc` takes text from `b`, never the reverse.
     let aware = build(&grammar, &[(bc, b)].into());
 
-    // Without the lexical facts the states join and the valid input fails.
-    assert!(!accepts(&grammar, &unaware, "pnbc"));
-    assert_eq!(aware.state_count, unaware.state_count + 1);
+    // Only tokens of one state take text from each other.
+    assert_eq!(aware.state_count, unaware.state_count);
     for text in ["pna", "qnbc", "pnbc"] {
         assert!(accepts(&grammar, &aware, text), "{text}");
     }
@@ -140,10 +141,8 @@ fn a_merged_state_does_not_take_text_after_a_split_operator() {
         .start("s")
         .build();
     let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
-    let unaware = build(&grammar, &LexicalInterference::new());
     let aware = build(&grammar, &[(bc, b)].into());
 
-    assert!(!accepts(&grammar, &unaware, "pn>>bc"));
     for text in ["pn>>a", "qn>>bc", "pn>>bc"] {
         assert!(accepts(&grammar, &aware, text), "{text}");
     }
@@ -172,10 +171,8 @@ fn a_merged_state_does_not_take_text_after_a_scanner_token() {
         .start("s")
         .build();
     let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
-    let unaware = build(&grammar, &LexicalInterference::new());
     let aware = build(&grammar, &[(bc, b)].into());
 
-    assert!(!accepts(&grammar, &unaware, "pnbc"));
     for text in ["pna", "qnbc", "pnbc"] {
         assert!(accepts(&grammar, &aware, text), "{text}");
     }

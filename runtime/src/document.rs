@@ -1571,10 +1571,12 @@ impl LanguageMetadata {
     /// Whether the children of this node stand in its place in a query and in
     /// the compatibility tree: repetition helpers, supertypes and rules with a
     /// leading underscore. A hidden token stays, because it can hold text or a
-    /// field that nothing else shows. Damage to the input always stays.
+    /// field that nothing else shows. Damage to the input always stays,
+    /// and so does a node that an alias gives the name of a hidden rule.
     #[cfg(any(feature = "query", feature = "ts-compat"))]
     pub(crate) fn hides(&self, record: &NodeRecord) -> bool {
-        !record.flags().is_error()
+        record.alias_symbol_id().is_none()
+            && !record.flags().is_error()
             && !record.flags().is_missing()
             && self
                 .display_kind(record.grammar_id(), record.alias_symbol_id())
@@ -2200,8 +2202,9 @@ impl<'doc> AdzeNode<'doc> {
         let visible_kind = alias_kind.or(grammar_kind);
         let visible_id = record.visible_id();
         let visible_name = visible_kind.map(NodeKind::name);
+        // An alias names a node even under the name of a hidden rule.
         let visible_is_named = visible_kind
-            .map(NodeKind::is_named)
+            .map(|kind| kind.is_named() || self.is_named())
             .unwrap_or(grammar_is_named);
 
         NodeIdentity {
