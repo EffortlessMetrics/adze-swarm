@@ -45,10 +45,11 @@ Changes for the release after 0.10.0.
   front of it, so its byte range changes for such text. With `glr`, a reading
   asks the external scanner again after it reduces, which Bash needs for
   `f=$o\s=`. Ties between equal readings follow Tree-sitter below nodes that
-  look alike, behind three equal repetitions in a row and for a hidden rule that
-  is one repetition. In C, `a = (f(x)) + 5;` is an addition and no longer a
-  cast. The two known Bash files with another tree now match, and
-  the one that was refused is accepted (#876).
+  look alike, behind three equal repetitions in a row, for a hidden rule that is
+  one repetition and in grammars whose comments have parts, such as Dart. In C,
+  `a = (f(x)) + 5;` is an addition and no longer a cast. The two known Bash
+  files with another tree now match, and the one that was refused is accepted
+  (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
   for nested optional parts, such as `if` with an optional `else` and no
   precedence, grew with the cube of the nesting depth and now grows with its

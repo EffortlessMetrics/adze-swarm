@@ -42,6 +42,7 @@ imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(shell, "/grammar_shell/parser_shell.rs");
+imported!(twigs, "/grammar_twigs/parser_twigs.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(ties, "/grammar_ties/parser_ties.rs");
@@ -75,6 +76,7 @@ unsafe extern "C" {
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_shell() -> *const ();
+    fn tree_sitter_twigs() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
     fn tree_sitter_ties() -> *const ();
@@ -1469,6 +1471,23 @@ fn a_reading_asks_the_scanner_again_after_a_reduction() {
         "a - b!;",
         "a - b?;",
         "a - b; c - d!; e - f?;",
+    );
+}
+
+/// Comments with parts, read by the scanner or not, beside equal readings.
+#[test]
+fn comments_with_parts_do_not_change_the_choice_of_a_reading() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_twigs) };
+    same!(
+        twigs,
+        language,
+        "xxxxx",
+        "xx xx /*a*/ x",
+        "xx %a% xxx",
+        "xx %a% xxx /*b*/ xx %c% %d%",
+        "a.b();",
+        "a.b(); b.c(); c.d(); xxxxx",
+        "a.b(); %a% b.c(); /*b*/ c.d(); xxxxx d.e(); e.a();",
     );
 }
 

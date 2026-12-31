@@ -12,7 +12,28 @@ use super::twins::ItemShapes;
 use adze_ir::{Grammar, SymbolId};
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+
+/// The keywords as Tree-sitter has them, each paired with the word. It leaves
+/// out one if some state offers it beside a rival, but not the word.
+pub(super) fn keywords(steps: &StepPrecedences, merger: &Merger<'_>) -> LexicalInterference {
+    let mut keywords = steps.keywords.clone();
+    if steps.rivals.is_empty() {
+        return keywords;
+    }
+    for row in &merger.rows.rows {
+        let offered: BTreeSet<_> = row
+            .cells()
+            .filter_map(|(column, _)| merger.symbols.get(column).copied())
+            .collect();
+        keywords.retain(|(keyword, word)| {
+            !offered.contains(keyword)
+                || offered.contains(word)
+                || !(offered.iter()).any(|other| steps.rivals.contains(&(*keyword, *other)))
+        });
+    }
+    keywords
+}
 
 /// Tree-sitter's state behind each canonical state.
 pub(super) fn reference_states(

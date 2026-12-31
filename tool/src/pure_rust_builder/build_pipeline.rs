@@ -389,6 +389,7 @@ impl BuildPipeline {
                 if let Some(word) = grammar.word_token {
                     let keywords = adze_tablegen::lexer_gen::keywords(grammar, word);
                     steps.keywords = keywords.into_iter().map(|id| (id, word)).collect();
+                    steps.rivals = adze_tablegen::lexer_gen::keyword_rivals(grammar);
                 }
                 build_imported_automaton(grammar, first_follow, &steps, &interference)
                     .map(|(table, primary_states)| (table, Some(primary_states)))
@@ -1133,24 +1134,78 @@ fn check_contested_scanner(table: &ParseTable, grammar: &Grammar) -> Result<()> 
     }
     let cells = table.action_table.iter().flatten();
     let conflicts = cells.filter(|cell| leaves(cell).0 > 1).count();
-    // The published grammars that agree with Tree-sitter stay below this.
-    if conflicts <= 2 * table.state_count {
+    if conflicts <= table.state_count {
         return Ok(());
     }
-    for external in &grammar.externals {
-        let Some(&column) = table.symbol_to_index.get(&external.symbol_id) else {
-            continue;
-        };
-        let contested = |row: &Vec<ActionCell>| {
+    let externals = grammar.externals.iter();
+    let columns: BTreeSet<_> = externals
+        .filter_map(|external| table.symbol_to_index.get(&external.symbol_id).copied())
+        .collect();
+    let contested = |row: &&Vec<ActionCell>| {
+        let open = columns.iter().filter(|&&column| {
             let (all, shifts) = row.get(column).map_or((0, 0), leaves);
             shifts > 0 && all > shifts
-        };
-        ensure!(
-            !table.action_table.iter().any(contested),
-            "the grammar has {conflicts} conflicts in {} states, and some are over the external token '{}'. With so many readings open at once, Adze could choose another one than Tree-sitter",
-            table.state_count,
-            external.name
-        );
-    }
+        });
+        open.count() > 1
+    };
+    let states = table.action_table.iter().filter(contested).count();
+    // One state of 85 in Markdown's inline grammar. Among the published grammars
+    // that agree with Tree-sitter, Kotlin comes closest with one of 350.
+    ensure!(
+        states.saturating_mul(200) <= table.state_count,
+        "the grammar has {conflicts} conflicts in {} states, and {states} of the states have several ways to go on with more than one external token. With so many readings open at once, Adze could choose another one than Tree-sitter",
+        table.state_count
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adze_ir::{ExternalToken, RuleId, StateId};
+
+    /// Eight hundred states with two scanner tokens. The parser can go on with
+    /// both in several ways in some of them, and has several ways to go on with
+    /// `others` more tokens in each.
+    fn check(contested: usize, others: usize) -> Result<()> {
+        const STATES: usize = 800;
+        let mut grammar = Grammar::new("scanned".to_owned());
+        let mut table = ParseTable {
+            state_count: STATES,
+            ..ParseTable::default()
+        };
+        for column in 0..2 {
+            let symbol_id = SymbolId(column as u16 + 1);
+            table.symbol_to_index.insert(symbol_id, column);
+            grammar.externals.push(ExternalToken {
+                name: format!("scanned_{column}"),
+                symbol_id,
+            });
+        }
+        let open = || vec![Action::Shift(StateId(1)), Action::Reduce(RuleId(0))];
+        table.action_table = (0..STATES)
+            .map(|state| {
+                let scanned = if state < contested {
+                    open()
+                } else {
+                    Vec::new()
+                };
+                let mut row = vec![scanned; 2];
+                row.extend(std::iter::repeat_with(open).take(others));
+                row
+            })
+            .collect();
+        check_contested_scanner(&table, &grammar)
+    }
+
+    #[test]
+    fn many_open_scanner_tokens_among_many_conflicts_are_refused() {
+        // As often as in Markdown's inline grammar.
+        let error = check(10, 1).unwrap_err().to_string();
+        assert!(error.contains("10 of the states"), "{error}");
+        // As often as in Kotlin's.
+        check(2, 1).unwrap();
+        // Few conflicts apart from those.
+        check(10, 0).unwrap();
+    }
 }

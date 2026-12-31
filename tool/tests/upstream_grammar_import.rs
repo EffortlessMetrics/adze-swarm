@@ -50,6 +50,7 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("marks"))?;
     std::fs::create_dir(path.join("again"))?;
     std::fs::create_dir(path.join("shell"))?;
+    std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
     std::fs::create_dir(path.join("parts"))?;
@@ -191,6 +192,14 @@ opt-level = 2
         (
             "shell/scanner.c",
             include_str!("fixtures/upstream_grammar_import/shell_scanner.c"),
+        ),
+        (
+            "twigs/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/twigs.js"),
+        ),
+        (
+            "twigs/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/twigs_scanner.c"),
         ),
         (
             "again/grammar.js",
