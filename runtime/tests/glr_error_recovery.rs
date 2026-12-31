@@ -128,10 +128,15 @@ fn the_end_of_input_lists_every_valid_token() {
 
 #[test]
 fn long_broken_input_stays_within_the_repair_allowance() {
-    let source = "print 1 2 ".repeat(2_000);
+    // Past the allowance, a run of tokens that do not fit is one mistake.
+    let source = "print 1 2 ".repeat(2_000) + "; print 3; print 4 5;";
     let document = ambiguous::parse_document(&source).expect("document");
-    assert!(document.metadata().error_count >= 2_000);
-    for pair in document.diagnostics().windows(2) {
+    let diagnostics = document.diagnostics();
+    assert!((100..2_000).contains(&diagnostics.len()));
+    for pair in diagnostics.windows(2) {
         assert!(pair[0].end_byte <= pair[1].start_byte, "{pair:?}");
     }
+    // Text that fits again ends the run.
+    let last = diagnostics.last().expect("a mistake after the run");
+    assert_eq!(last.byte_span(), source.len() - 2..source.len() - 1);
 }

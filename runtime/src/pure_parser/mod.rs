@@ -1143,9 +1143,7 @@ impl Parser {
                         errors.push(error);
                         recovered(error_end);
                     }
-                    // Without a search, a left out token shows nothing about
-                    // the ones after it.
-                    in_skipped_run = repair == Repair::Skip && !recovery.exhausted();
+                    in_skipped_run = repair == Repair::Skip;
 
                     // Text that no repair keeps, and the symbols it lacked.
                     let (keep, resume, missing) = match repair {

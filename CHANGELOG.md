@@ -27,6 +27,11 @@ Changes for the release after 0.10.0.
   rule or token that only appears under an alias is no longer listed under its
   grammar name. Grammars without aliases keep the same file.
   `ts_compat::Language::node_types_json()` still uses grammar names (#1827).
+- Long, badly damaged input lists far fewer errors. Once the search for repairs
+  has used up its limit, unusable tokens in a row give one error at the first
+  of them, as they do before the limit. Each of them used to be its own error,
+  so 100 KB could list tens of thousands. This applies with and without `glr`.
+  Trees and valid input are unchanged.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter

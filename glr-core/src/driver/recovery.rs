@@ -677,9 +677,7 @@ impl Driver<'_> {
             if !repeated {
                 errors.push(error);
             }
-            // Without a search, a left out token shows nothing about the ones
-            // after it.
-            in_skipped_run = matches!(repair, Repair::Skip) && !search.exhausted();
+            in_skipped_run = matches!(repair, Repair::Skip);
             state.tried_insertions = true;
             pos = match repair {
                 Repair::Skip | Repair::Stop => {

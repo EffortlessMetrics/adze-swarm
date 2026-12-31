@@ -176,23 +176,27 @@ fn input_without_any_usable_text_fails() {
     }
 }
 
-/// The search for repairs has a fixed allowance for one parse. Past it, bad
-/// input costs more errors but no more time per byte.
+/// The search for repairs has a fixed allowance for one parse. Past it, the
+/// parser only leaves out what does not fit. A run of such tokens is still one
+/// mistake, and text that fits again ends it.
 #[test]
 fn long_broken_input_stays_within_the_repair_allowance() {
-    let source = "print 1 2 ".repeat(4_000);
+    let source = "print 1 2 ".repeat(4_000) + "; print 3; print 4 5;";
     let document = grammar::parse_document(&source).expect("document");
-    assert!(document.metadata().error_count >= 4_000);
-    for (index, diagnostic) in document.diagnostics().iter().enumerate().skip(1) {
-        let previous = &document.diagnostics()[index - 1];
+    let diagnostics = document.diagnostics();
+    assert!((100..4_000).contains(&diagnostics.len()));
+    for (index, diagnostic) in diagnostics.iter().enumerate().skip(1) {
+        let previous = &diagnostics[index - 1];
         assert!(previous.end_byte <= diagnostic.start_byte, "{index}");
         // Errors name whole words, also after the allowance is spent.
         let found = diagnostic.found.as_deref();
         assert!(
-            matches!(found, Some("print" | "1" | "2" | "end of input")),
+            matches!(found, Some("print" | "1" | "2" | "5")),
             "{index}: {found:?}"
         );
     }
+    let last = diagnostics.last().expect("a mistake after the run");
+    assert_eq!(last.byte_span(), source.len() - 2..source.len() - 1);
     let mut mixed = "print 1; ".repeat(2_000);
     mixed.push_str(&"@ ) ".repeat(20_000));
     let document = grammar::parse_document(&mixed).expect("document");
