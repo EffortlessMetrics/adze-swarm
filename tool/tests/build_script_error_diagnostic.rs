@@ -79,6 +79,10 @@ adze-tool = {{ path = {:?} }}
         stderr.contains(&expected),
         "expected exact build-script source path and cause {expected:?}; stderr:\n{stderr}"
     );
+    assert!(
+        stderr.contains("4 |     pub struct Root {}\n    | "),
+        "missing source line in the C build; stderr:\n{stderr}"
+    );
 
     // Required Rust generation prints the located cause itself. The panic that
     // stops the script must not print it a second time.

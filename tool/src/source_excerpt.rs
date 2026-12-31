@@ -70,6 +70,11 @@ pub(crate) fn build_error_excerpt(error: &anyhow::Error) -> Option<String> {
             Some(ToolError::SynError { syn_error }) => Some(syn_error),
             _ => None,
         })?;
+    located_excerpt(located)
+}
+
+/// The source line of an error whose message starts with its file and position.
+pub(crate) fn located_excerpt(located: &syn::Error) -> Option<String> {
     let start = located.span().start();
     let message = located.to_string();
     let position = format!(":{}:{}: ", start.line, start.column + 1);

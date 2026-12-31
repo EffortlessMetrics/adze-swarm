@@ -353,7 +353,7 @@ fn parse_rule(value: &Value) -> Result<Rule> {
             let content = obj.get("content").context("PREC rule missing 'content'")?;
             Ok(Rule::Prec {
                 value: i32::try_from(value)
-                    .with_context(|| format!("precedence {value} is out of range"))?,
+                    .map_err(|_| super::converter::LevelOutOfRange(value))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
@@ -368,7 +368,7 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .context("PREC_LEFT rule missing 'content'")?;
             Ok(Rule::PrecLeft {
                 value: i32::try_from(value)
-                    .with_context(|| format!("precedence {value} is out of range"))?,
+                    .map_err(|_| super::converter::LevelOutOfRange(value))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
@@ -383,7 +383,7 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .context("PREC_RIGHT rule missing 'content'")?;
             Ok(Rule::PrecRight {
                 value: i32::try_from(value)
-                    .with_context(|| format!("precedence {value} is out of range"))?,
+                    .map_err(|_| super::converter::LevelOutOfRange(value))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
