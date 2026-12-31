@@ -59,6 +59,7 @@ pub struct AbiLanguageBuilder<'a> {
     reserved: Option<&'a crate::lexer_gen::ReservedWords>,
     /// The hidden rules behind `repeat`, for an imported grammar.
     repetitions: Option<&'a std::collections::BTreeSet<adze_ir::SymbolId>>,
+    follows_steps: bool,
 }
 
 /// The scanner behind a grammar's external tokens.
@@ -93,6 +94,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             primary_states: None,
             reserved: None,
             repetitions: None,
+            follows_steps: false,
         }
     }
 
@@ -111,6 +113,15 @@ impl<'a> AbiLanguageBuilder<'a> {
     pub fn with_primary_states(mut self, states: &'a [u16]) -> Self {
         let whole = states.len() == 2 * self.parse_table.state_count;
         self.primary_states = Some(states).filter(|_| whole);
+        self
+    }
+
+    /// Let the parser of such a grammar take Tree-sitter's own steps instead of
+    /// following every reading. It then finds the one tree of Tree-sitter, and
+    /// no ambiguities.
+    #[doc(hidden)]
+    pub fn with_followed_steps(mut self, follows: bool) -> Self {
+        self.follows_steps = follows;
         self
     }
 

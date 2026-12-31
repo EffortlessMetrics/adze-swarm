@@ -90,7 +90,7 @@ pub(super) fn closer_reason(
 
 /// For each state, the first one that Tree-sitter would not tell apart, and how
 /// many trees on top of the stack still count there. `None` unless the grammar was imported from Tree-sitter.
-fn primary_states(language: &TSLanguage, table: &ParseTable) -> Option<PrimaryStates> {
+pub(super) fn primary_states(language: &TSLanguage, table: &ParseTable) -> Option<PrimaryStates> {
     if !language.is_imported()
         || language.primary_state_ids.is_null()
         || usize::try_from(language.state_count) != Ok(table.state_count)

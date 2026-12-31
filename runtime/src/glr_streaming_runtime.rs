@@ -518,6 +518,9 @@ fn parse_unrepaired(
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    if language.is_followed() {
+        return parse_followed(driver, input, language, parse_table, ambiguities, failure);
+    }
     let extras = ExtraReader::new(language);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
@@ -628,6 +631,39 @@ fn parse_unrepaired(
 
     let mut extras = extras.take_skipped();
     extras.readings = readings;
+    extras.text_end = input.len();
+    let mut parsed = materialize_roots_with_extras(
+        &forest,
+        forest.view().roots(),
+        language,
+        parse_table,
+        &parse_table.grammar,
+        &extras,
+        ambiguities,
+    )?;
+    parsed.root = extras.around(language, parsed.root, input.len());
+    Ok(parsed)
+}
+
+/// Parse with Tree-sitter's own steps.
+fn parse_followed(
+    driver: &Driver<'_>,
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    ambiguities: Ambiguities,
+    failure: &mut FailureContext,
+) -> Result<StreamingGlrParseResult, GlrError> {
+    let extras = ExtraReader::new(language);
+    let scanner = (language.external_scanner.scan)
+        .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
+    let forest =
+        tree_sitter_order::live::follow(driver, input, language, parse_table, &extras, scanner)
+            .map_err(|(at, error)| {
+                failure.checkpoint = at;
+                error
+            })?;
+    let mut extras = extras.take_skipped();
     extras.text_end = input.len();
     let mut parsed = materialize_roots_with_extras(
         &forest,

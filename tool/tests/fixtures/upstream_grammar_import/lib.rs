@@ -17,6 +17,7 @@ macro_rules! imported {
 }
 
 imported!(calls, "/grammar_calls/parser_calls.rs");
+imported!(stars, "/grammar_stars/parser_stars.rs");
 imported!(comments, "/grammar_comments/parser_comments.rs");
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
@@ -87,6 +88,7 @@ unsafe extern "C" {
     fn tree_sitter_twigs() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
+    fn tree_sitter_stars() -> *const ();
     fn tree_sitter_ties() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
@@ -1605,6 +1607,28 @@ fn repetitions_calls_and_empty_tokens_end_as_in_tree_sitter() {
         let document = calls::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
+}
+
+/// Where most decisions are open, Tree-sitter drops many readings on the way.
+#[test]
+fn text_that_can_mean_anything_is_read_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_stars) };
+    let parts = ["a", " ", "*", "~"];
+    for length in 1..=6u32 {
+        for number in 0..4usize.pow(length) {
+            let part = |place| parts[number / 4usize.pow(place) % 4];
+            let source: String = (0..length).map(part).collect();
+            same!(stars, language, source.as_str());
+        }
+    }
+    for bad in ["", "a1", "*a ~A"] {
+        let document = stars::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+    same!(stars, language, "*a\tb*", "\ta\t b~");
+    // An error is at the text that nothing can read, not at the tab before it.
+    let document = stars::parse_document("*a\t1").unwrap();
+    assert_eq!(document.diagnostics()[0].start_byte, 3);
 }
 
 /// Comments with parts, read by the scanner or not, beside equal readings.

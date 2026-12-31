@@ -388,21 +388,34 @@ impl GlrState {
                 ))
             })?;
         }
-        if self.nodes.is_full() {
-            return Err(GlrError::Parse("the parse forest is too large".into()));
-        }
-        let mut forest = self.nodes.into_forest(self.roots);
-        forest.columns = Some(
-            tables
-                .symbol_to_index
-                .iter()
-                .filter_map(|(&symbol, &column)| {
-                    (usize::from(symbol.0) != column).then_some((symbol, column))
-                })
-                .collect(),
-        );
-        Ok(forest)
+        finish_forest(self.nodes, self.roots, tables)
     }
+}
+
+/// Symbol, span, rule and children of a node for [`Driver::forest_of`]. The
+/// children are numbers of earlier nodes.
+#[doc(hidden)]
+pub type FinishedNode = (SymbolId, (usize, usize), Option<RuleId>, Vec<u32>);
+
+fn finish_forest(
+    nodes: Nodes,
+    roots: Vec<NodeId>,
+    tables: &ParseTable,
+) -> Result<Forest, GlrError> {
+    if nodes.is_full() {
+        return Err(GlrError::Parse("the parse forest is too large".into()));
+    }
+    let mut forest = nodes.into_forest(roots);
+    forest.columns = Some(
+        tables
+            .symbol_to_index
+            .iter()
+            .filter_map(|(&symbol, &column)| {
+                (usize::from(symbol.0) != column).then_some((symbol, column))
+            })
+            .collect(),
+    );
+    Ok(forest)
 }
 
 /// Whether `own` is a shorter operator at the start of the operator `first`,
@@ -2074,6 +2087,21 @@ impl<'t> Driver<'t> {
         } else {
             Ok(false)
         }
+    }
+
+    /// The forest of one finished tree. Children come before their node, and the
+    /// root comes last.
+    #[doc(hidden)]
+    pub fn forest_of(&self, tree: Vec<FinishedNode>) -> Option<Forest> {
+        let mut nodes = Nodes::with_capacity(tree.len());
+        for (symbol, span, rule, children) in tree {
+            if children.iter().any(|&child| child >= nodes.next_id()) {
+                return None;
+            }
+            nodes.push(symbol, span, rule, children);
+        }
+        let root = nodes.next_id().checked_sub(1)?;
+        finish_forest(nodes, vec![root], self.tables).ok()
     }
 
     /// Convert internal parse forest to public Forest

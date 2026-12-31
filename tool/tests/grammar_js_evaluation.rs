@@ -440,18 +440,38 @@ fn an_import_reports_what_it_cannot_represent() {
             "a: $ => same(choice())",
             "start rule 'a' matches nothing",
         ),
-        // Every operator can follow or end every other operation, and the
-        // scanner finds one of them.
-        (
-            "conflicts: $ => [[$.a]], externals: $ => [$.sum],",
-            "a: $ => choice('x', ...[$.sum, ...'-*/%&|^+=!?~:'.split('')].map(same).map(operator => seq($.a, operator, $.a)))",
-            "over the external token 'sum'",
-        ),
     ] {
         let result = import(&grammar(members, rules)).map(|_| ());
         let error = format!("{:#}", result.expect_err(rules));
         assert!(error.contains(expected), "{rules}: {error}");
     }
+}
+
+#[test]
+fn a_grammar_with_most_decisions_open_takes_the_steps_of_tree_sitter() {
+    // Every operator can follow or end every other operation. The mark on its
+    // first rule matters if the scanner finds one of them.
+    let rules = |externals: &str, sum: &str| {
+        format!(
+            "module.exports = grammar({{
+                name: 't',
+                {externals}
+                conflicts: $ => [[$.a]],
+                rules: {{
+                    a: $ => choice('x', ...[{sum}, ...'-*/%&|^+=!?~:'.split('')]
+                        .map(operator => seq($.a, operator, $.a))),
+                }},
+            }});"
+        )
+    };
+    let followed = |externals, sum| {
+        let module = import(&rules(externals, sum)).unwrap();
+        let module: String = module.split_whitespace().collect();
+        let rules = module.split_once("TSRule{").unwrap().1;
+        rules.split_once('}').unwrap().0.contains("_pad:25")
+    };
+    assert!(followed("externals: $ => [$.sum],", "$.sum"));
+    assert!(!followed("", "'#'"));
 }
 
 #[test]

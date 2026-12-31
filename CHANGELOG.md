@@ -42,8 +42,8 @@ Changes for the release after 0.10.0.
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
   accepts, two are refused and all other trees are equal. The block grammar of Markdown is
-  accepted too, with equal trees for 400 of 400 files. Perl and
-  Markdown's inline grammar remain refused, with the reason. The [compatibility
+  accepted too, with equal trees for 400 of 400 files. Perl remains refused,
+  with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - The import accepts the published grammar of Verilog. Where a token can match
@@ -53,7 +53,13 @@ Changes for the release after 0.10.0.
   find a token behind the empty one, as in Perl (#876).
 - The import accepts the published grammar of SystemVerilog. The lexer merges
   equal states before it checks the size of a token, also in patterns with a
-  loop. Of 1,970 real files that Tree-sitter accepts, 1,915 have an equal tree
+  loop. Of 1,970 real files that Tree-sitter accepts, 1,964 have an equal tree
+  (#876).
+- The import accepts the published inline grammar of Markdown, for emphasis,
+  links and code spans. It leaves most decisions open, and Tree-sitter's tree
+  depends on which readings it drops on the way, so the generated parser takes
+  Tree-sitter's own steps. All 894 real files that Tree-sitter accepts have an
+  equal tree. Such a parser needs the `glr` feature and reports no ambiguities
   (#876).
 - `prec.dynamic` in an imported grammar has no effect where it has none in
   Tree-sitter. Tree-sitter leaves out a parser state that can only give a hidden
