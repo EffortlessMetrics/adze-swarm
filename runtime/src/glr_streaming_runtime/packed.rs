@@ -161,7 +161,8 @@ pub(super) struct RootTrees<'a> {
     root: u32,
     recorded: bool,
     table_symbols: bool,
-    fields: HashMap<usize, Vec<(u16, usize)>>,
+    /// The fields of each rule met so far.
+    fields: Vec<Option<Vec<(u16, usize)>>>,
     nodes: HashMap<u32, NodeTrees<'a>>,
     /// Whether [`Self::tree`] can still ask for other trees than the best.
     ambiguities: Ambiguities,
@@ -197,7 +198,7 @@ impl<'a> RootTrees<'a> {
             root,
             recorded,
             table_symbols: false,
-            fields: HashMap::new(),
+            fields: Vec::new(),
             nodes: HashMap::new(),
             ambiguities,
             tree_sitter: None,
@@ -272,8 +273,53 @@ impl<'a> RootTrees<'a> {
         uses
     }
 
+    /// The tree of a forest in which every node has one derivation. There is
+    /// nothing to select, so keep only the trees that wait for their parent.
+    fn only_tree(&mut self) -> Result<Choice<'a>, GlrError> {
+        let forest = self.forest;
+        let of = |id| (forest.view().best_children(id), forest.reduction_rule(id));
+        let mut built: Vec<Built> = Vec::new();
+        let mut pending = vec![(self.root, None)];
+        while let Some((id, derivation)) = pending.pop() {
+            let (children, rule) = match derivation {
+                Some(derivation) => derivation,
+                None => {
+                    let derivation: Derivation<'a> = of(id);
+                    if !derivation.0.is_empty() {
+                        pending.push((id, Some(derivation)));
+                        pending.extend(derivation.0.iter().rev().map(|&child| (child, None)));
+                        continue;
+                    }
+                    derivation
+                }
+            };
+            let first = built.len().saturating_sub(children.len());
+            let tree = self.node(id, children, rule, built.drain(first..))?;
+            built.push(tree);
+        }
+        let best = built
+            .pop()
+            .ok_or_else(|| GlrError::Parse("missing selected forest root".into()))?;
+        Ok(Choice {
+            aliased: best.stats.aliased,
+            best,
+            reason: None,
+            derivations: std::iter::once(of(self.root)).collect(),
+            follows: SmallVec::new(),
+        })
+    }
+
     /// Select below every node, children first.
     fn build(&mut self) -> Result<(), GlrError> {
+        if self.ambiguities == Ambiguities::Skip && !self.forest.is_packed() {
+            let only = NodeTrees {
+                count: 1,
+                last: self.only_tree()?,
+                followed: None,
+            };
+            self.nodes.insert(self.root, only);
+            return Ok(());
+        }
         // An ambiguous forest has far more nodes than its best tree. Unless
         // a summary lists the others, forget a node after its last use.
         let mut uses = match self.ambiguities {
@@ -490,7 +536,7 @@ impl<'a> RootTrees<'a> {
             .iter()
             .map(|&child| Ok(self.below(child)?.last.best.clone()))
             .collect::<Result<Vec<_>, GlrError>>()?;
-        let built = self.node(id, child_ids, rule, children)?;
+        let built = self.node(id, child_ids, rule, children.into_iter())?;
         if !self.any_followed(child_ids.iter())? {
             return Ok((built, SmallVec::new()));
         }
@@ -514,7 +560,10 @@ impl<'a> RootTrees<'a> {
         }
         follows.reverse();
         children.reverse();
-        Ok((self.node(id, child_ids, rule, children)?, follows))
+        Ok((
+            self.node(id, child_ids, rule, children.into_iter())?,
+            follows,
+        ))
     }
 
     /// Build the tree at `index`, below the root's count. Index zero is the
@@ -535,8 +584,9 @@ impl<'a> RootTrees<'a> {
         let mut built: Vec<Built> = Vec::new();
         while let Some(mut item) = pending.pop() {
             if let Some((child_ids, rule)) = item.expanded {
-                let children = built.split_off(built.len() - child_ids.len());
-                built.push(self.node(item.id, child_ids, rule, children)?);
+                let first = built.len().saturating_sub(child_ids.len());
+                let tree = self.node(item.id, child_ids, rule, built.drain(first..))?;
+                built.push(tree);
                 continue;
             }
             let node = self.below(item.id)?;
@@ -589,7 +639,7 @@ impl<'a> RootTrees<'a> {
         id: u32,
         child_ids: &[u32],
         reduction: Option<RuleId>,
-        children: Vec<Built>,
+        children: impl ExactSizeIterator<Item = Built>,
     ) -> Result<Built, GlrError> {
         let forest = self.forest;
         let view = forest.view();
@@ -675,10 +725,15 @@ impl<'a> RootTrees<'a> {
         let children = if child_subtrees.is_empty() {
             Vec::new()
         } else if let Some(rule_id) = rule_id {
-            let fields = self
-                .fields
-                .entry(rule_id)
-                .or_insert_with(|| fields_for_production(self.language, self.parse_table, rule_id));
+            if self.fields.len() <= rule_id {
+                self.fields.resize(rule_id + 1, None);
+            }
+            let fields: &[(u16, usize)] = match self.fields.get_mut(rule_id) {
+                Some(known) => known.get_or_insert_with(|| {
+                    fields_for_production(self.language, self.parse_table, rule_id)
+                }),
+                None => &[],
+            };
             let row = self.parse_table.alias_sequences.get(rule_id);
             let mut slot = 0usize;
             child_subtrees
@@ -861,5 +916,62 @@ mod tests {
             assert_eq!(alias(&plain, 1), alias(&restored, 2), "{alias_on_c}");
             assert_eq!(restored.stats.node_count, plain.stats.node_count + 1);
         }
+    }
+
+    /// `s = a e e c` with a comment in front of the first `e`.
+    #[test]
+    fn the_tree_of_an_unambiguous_forest_is_the_one_that_selection_finds() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("only")
+            .token("a", "a")
+            .token("b", "b")
+            .token("c", "c")
+            .rule("s", vec!["a", "e", "e", "c"])
+            .rule("e", vec!["b"])
+            .start("s")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        let mut table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let symbol = |name: &str| {
+            let mut tokens = table.grammar.tokens.iter();
+            *tokens.find(|(_, token)| token.name == name).unwrap().0
+        };
+        let (a, b, c) = (symbol("a"), symbol("b"), symbol("c"));
+        let tokens = [(a, 0), (b, 2), (b, 3), (c, 4)];
+        let forest = adze_glr_core::Driver::new(&table)
+            .parse_tokens(tokens.map(|(id, at)| (id.0.into(), at, at + 1)))
+            .unwrap();
+        assert!(!forest.is_packed());
+        let root = *forest.view().roots().first().unwrap();
+        let language = crate::pure_parser::work_budget_tests::eof_unwind_language();
+        let mut extras = SkippedExtras::default();
+        extras.record(language, 1, 1..2);
+        table.alias_sequences = table
+            .rules
+            .iter()
+            .map(|rule| vec![Some(c); usize::from(rule.rhs_len)])
+            .collect();
+        table.dynamic_prec_by_rule = vec![3; table.rules.len()];
+
+        let found = |ambiguities| {
+            let trees = RootTrees::new(
+                &forest,
+                root,
+                language,
+                &table,
+                &table.grammar,
+                &extras,
+                ambiguities,
+            )
+            .unwrap();
+            let best = trees.best().unwrap();
+            assert_eq!((trees.count().unwrap(), trees.reason().unwrap()), (1, None));
+            let stats = &best.stats;
+            let stats = (stats.in_error, stats.cost, stats.node_count, stats.score);
+            (format!("{:?}", best.tree), stats, best.stats.aliased)
+        };
+        let only = found(Ambiguities::Skip);
+        assert_eq!(only, found(Ambiguities::Summarize));
+        // Seven nodes and the comment, with a score of 3 for each rule.
+        assert_eq!((only.1.2, only.1.3, only.2), (8, 9, true));
     }
 }

@@ -725,7 +725,7 @@ fn parse_followed(
     parse_table: &ParseTable,
     failure: &mut FailureContext,
 ) -> Result<(StreamingGlrParseResult, TreeMark), GlrError> {
-    let extras = ExtraReader::new(language);
+    let extras = ExtraReader::new(language).without_scans();
     let scanner = (language.external_scanner.scan)
         .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
     let forest =
