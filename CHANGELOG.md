@@ -128,6 +128,13 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- A query pattern with a field finds its nodes in imported grammars where
+  several forms of a rule fit the same children, or where a field holds a
+  supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
+  `(invocation_expression function: (identifier) @f)` for C# matched nothing and
+  gave no error. The same patterns also work in text with a syntax error, and a
+  quoted token such as `"$"` is found under the name that an alias gives it
+  everywhere (#876).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
