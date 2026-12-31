@@ -657,6 +657,7 @@ fn an_empty_token_comes_before_the_tokens_beside_it() {
         "call \\<a>; call \\=b; call \\==;",
         "call \\; \\ = a;",
         "\\<a < \\=b;",
+        "low1<<x;low<<x;",
     );
 }
 
