@@ -363,8 +363,8 @@ After `_`, an anchor allows no sibling in between, not even punctuation.
 
 A parenthesized kind pattern uses the kind that the tree shows, so an
 [alias](#renamed-nodes) counts and the name under it does not. A quoted token
-matches an anonymous terminal by its source text, or an anonymous alias by its
-name. A named token that is spelled the same does not match.
+matches an anonymous terminal by its name or source text, or an anonymous alias
+by its name. A named token that is spelled the same does not match.
 
 The independent JSON matrix compares punctuation, anchors and quantified
 captures with Tree-sitter. The [generated sum comparison](tree-sitter-compatibility.md)
@@ -392,6 +392,13 @@ verified absent occurrence contributes no child.
 The physical parent of each capture stays unchanged. Unchecked matching
 and patterns that name no fields on that parent only
 [look through hidden rules](#helper-rules-are-looked-through). A query for `(letter @item)` still visits each letter once.
+
+In a parser built by this version, a node keeps the field labels that its
+parser wrote when no single form of its rule explains the children, and also
+in text with an error. Queries then use these labels, as Tree-sitter does. The
+rules below remain for a field behind a helper that the tree shows and for
+documents from older descriptors or a complete IR.
+
 On a complete document a failed projection cannot authorize a field
 match, even with `?` or `*`. A recovered document still exposes its
 direct physical fields. A repeated, optional or hidden-helper transition
