@@ -21,6 +21,15 @@ Changes for the release after 0.10.0.
   precedence, grew with the cube of the nesting depth and now grows with its
   square. `parse()` no longer lists alternative trees that it does not return.
   Trees, ambiguity summaries, errors and limits are unchanged (#879).
+- With the `glr` feature, ambiguous input needs far less memory, because the
+  parser's stacks and forest are stored more densely and subtrees that lose are
+  dropped early. 1,000 nested `if`/`else` without precedence took 728 MB and
+  now take about 90 MB and an eighth of the time on the same machine. Trees
+  and ambiguity summaries are unchanged (#879).
+- With `glr`, text with many mistakes parses faster. The search for a repair no
+  longer tries equal stacks twice, and naming the unusable text for its
+  message is done once. A 47 KB file in an imported SQL grammar that refuses most
+  of it took 38 seconds and now takes about 2 on the same machine (#875).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).

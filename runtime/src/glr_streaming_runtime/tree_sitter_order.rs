@@ -224,8 +224,8 @@ impl<'a> Tokens<'a> {
                 }
                 continue;
             }
-            let later = forest.later_derivations(id).iter();
-            let later = later.map(|(children, _)| children.as_slice());
+            let later = forest.later_derivations(id).into_iter();
+            let later = later.map(|(children, _)| children);
             for children in std::iter::once(view.best_children(id)).chain(later) {
                 for pair in children.windows(2) {
                     if let &[left, right] = pair {

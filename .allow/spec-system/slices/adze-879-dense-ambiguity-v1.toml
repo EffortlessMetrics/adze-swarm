@@ -1,0 +1,43 @@
+schema_version = "2.0"
+id = "adze.slice.879.dense-ambiguity.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Store the streaming driver's stacks, links and forest nodes in dense arrays, drop subtrees after their last use while the best tree is chosen, and keep the repair search from trying equal stacks again. Input without a mistake gives the same trees, ambiguity summaries and refusals. Input with a mistake keeps its meaning, but the search allowance lasts longer, so more of the text can be kept, and unusable text named after the allowance is spent runs to the next white space."
+non_goals = ["No change to the retained-ambiguity limits, the order in which repairs are preferred, the LR runtime's recovery or generated code. No timing promise."]
+return_conditions = ["Compare whole forests over random grammars with the version before, and damaged input for kept text and mistakes, after changing how nodes, links or trials are stored."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-dense-ambiguity-v1.toml",
+    "glr-core/src/driver/nodes.rs",
+]
+shared_seams = [
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/recovery.rs",
+    "glr-core/src/driver/tests.rs",
+    "glr-core/src/forest_view.rs",
+    "glr-core/tests/differential_reference.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "glr-core/tests/support/trees.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/packed.rs",
+    "runtime/src/glr_streaming_runtime/tree_sitter_order.rs",
+    "runtime/tests/streaming_forest_document.rs",
+    "docs/status/api-snapshot",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
