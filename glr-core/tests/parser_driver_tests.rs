@@ -1100,7 +1100,7 @@ fn ambiguous_grammar_counts_every_tree_of_long_input() {
         let mut counts = BTreeMap::<u32, u128>::new();
         for id in 0..=*root {
             let count = |children: &[u32]| children.iter().map(|id| counts[id]).product::<u128>();
-            let later = forest.later_derivations(id).iter();
+            let later = forest.later_derivations(id).into_iter();
             let total = count(view.best_children(id))
                 + later.map(|(children, _)| count(children)).sum::<u128>();
             counts.insert(id, total);

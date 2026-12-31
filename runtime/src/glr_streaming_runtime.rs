@@ -237,6 +237,9 @@ struct FailureContext {
     stack_limit: Option<(usize, usize)>,
     /// Mistakes that were repaired before the parse failed.
     mistakes: Vec<GlrUnexpectedToken>,
+    /// The mistake was repaired, which has already found where the unusable
+    /// text ends.
+    repaired: bool,
 }
 
 /// Keep the found token separate from its rendering. The public error's
@@ -272,7 +275,10 @@ pub(crate) fn parse_dispatched_glr(
     let describe = |mistakes: Vec<GlrUnexpectedToken>| {
         let describe = |mistake| {
             let error = GlrError::UnexpectedToken(Box::new(mistake));
-            let context = FailureContext::default();
+            let context = FailureContext {
+                repaired: true,
+                ..FailureContext::default()
+            };
             project_failure(input, error, language, parse_table, context)
         };
         mistakes.into_iter().map(describe).collect::<Vec<_>>()
@@ -724,7 +730,15 @@ fn materialize_roots_with_extras(
     let mut forests = roots
         .iter()
         .map(|&root| {
-            let trees = RootTrees::new(forest, root, language, parse_table, grammar, extras)?;
+            let trees = RootTrees::new(
+                forest,
+                root,
+                language,
+                parse_table,
+                grammar,
+                extras,
+                ambiguities,
+            )?;
             let best = trees.best()?.clone();
             Ok((root, best, trees))
         })
@@ -1014,7 +1028,7 @@ fn project_failure(
     let (reason, found) = if eof {
         (ParseErrorReason::UnexpectedEof, "end of input".to_owned())
     } else {
-        if unexpected.found.is_none() {
+        if unexpected.found.is_none() && !(failure.repaired && end > start) {
             // An unlexable scalar has no terminal ID. The driver provides
             // the exact stall byte, including any skipped grammar extras.
             // Take the whole token or run of unreadable text from there.
@@ -1098,7 +1112,7 @@ mod tests {
                 FailureContext {
                     checkpoint: 1,
                     stack_limit: None,
-                    mistakes: Vec::new(),
+                    ..FailureContext::default()
                 },
             )
         };
@@ -1116,6 +1130,13 @@ mod tests {
         assert_eq!(stall.found.as_deref(), Some("🦀"));
         assert_eq!(stall.error.byte_span(), 1..5);
         assert_eq!(stall.error.expected, ["a"]);
+        // A repair has already named the text, so nothing reads it again.
+        let repaired = FailureContext {
+            repaired: true,
+            ..FailureContext::default()
+        };
+        let repaired = project_failure("a🦀", unexpected(0, 5, false), lang, &table, repaired);
+        assert_eq!(repaired.found.as_deref(), Some("a🦀"));
         let eof = project(unexpected(5, 5, true));
         assert_eq!(eof.error.byte_span(), 5..5);
         assert!(matches!(eof.error.reason, ParseErrorReason::UnexpectedEof));

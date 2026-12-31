@@ -2,7 +2,28 @@
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 pub(crate) mod sealed {
-    pub trait Sealed {}
+    use adze_ir::RuleId;
+
+    /// What only the driver's own forests know about their nodes.
+    pub trait Sealed {
+        /// The rule of a node's first derivation.
+        #[doc(hidden)]
+        fn rule(&self, _id: u32) -> Option<RuleId> {
+            None
+        }
+
+        /// Whether any node has more than one derivation.
+        #[doc(hidden)]
+        fn is_packed(&self) -> bool {
+            false
+        }
+
+        /// Children and rule of each derivation after the first.
+        #[doc(hidden)]
+        fn later(&self, _id: u32) -> Vec<(&[u32], RuleId)> {
+            Vec::new()
+        }
+    }
 }
 
 /// Numeric symbol id (terminals and nonterminals share the space).
@@ -50,12 +71,6 @@ pub struct ForestTestHooks {
 /// Opaque forest handle exported to consumers via trait object.
 pub struct Forest {
     pub(crate) view: Box<dyn ForestView>,
-    // The driver creates one node per reduction. Terminals have no rule.
-    // Constructed forests predate this information and leave the vector empty.
-    pub(crate) reductions: Vec<Option<adze_ir::RuleId>>,
-    // Later derivations of nodes that have more than one, with the rule of
-    // each. Empty for unambiguous and constructed forests.
-    pub(crate) packed: std::collections::HashMap<u32, Vec<(Vec<u32>, adze_ir::RuleId)>>,
     // None for constructed forests. Generated streaming tables have
     // identity columns, so their map is empty and needs no allocation.
     pub(crate) columns: Option<std::collections::BTreeMap<adze_ir::SymbolId, usize>>,
@@ -83,22 +98,22 @@ impl Forest {
     /// has no recorded reduction. Never infer it from the node shape.
     #[doc(hidden)]
     pub fn reduction_rule(&self, id: u32) -> Option<adze_ir::RuleId> {
-        self.reductions.get(id as usize).copied().flatten()
+        self.view.rule(id)
     }
 
     /// Whether any node has more than one derivation. Distinct parses can
     /// also appear as separate roots.
     #[doc(hidden)]
     pub fn is_packed(&self) -> bool {
-        !self.packed.is_empty()
+        self.view.is_packed()
     }
 
     /// Children and rule of each derivation after the one reported by
     /// [`ForestView::best_children`] and [`Self::reduction_rule`]. Every
     /// derivation of a node covers the same span.
     #[doc(hidden)]
-    pub fn later_derivations(&self, id: u32) -> &[(Vec<u32>, adze_ir::RuleId)] {
-        self.packed.get(&id).map_or(&[], Vec::as_slice)
+    pub fn later_derivations(&self, id: u32) -> Vec<(&[u32], adze_ir::RuleId)> {
+        self.view.later(id)
     }
 
     /// Returns a read-only view of the parse forest.

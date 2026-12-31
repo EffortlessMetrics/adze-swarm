@@ -219,9 +219,9 @@ fn many_empty_choices_are_packed_once_each() {
     assert_eq!(limit, None);
     let forest = result.expect("48,620 derivations fit the allowance");
     let root = forest.view().roots()[0];
-    let mut derivations: Vec<_> = forest.later_derivations(root).to_vec();
+    let mut derivations: Vec<_> = forest.later_derivations(root);
     assert_eq!(derivations.len() + 1, 48_620);
-    derivations.sort_by(|left, right| left.0.cmp(&right.0));
+    derivations.sort_by(|left, right| left.0.cmp(right.0));
     derivations.dedup_by(|left, right| left.0 == right.0);
     assert_eq!(derivations.len() + 1, 48_620);
     // Comparing every pair took over 20 seconds in an optimized build.
@@ -240,8 +240,12 @@ fn a_repeated_derivation_uses_no_allowance() {
     let (result, _) = parse(row(), "aaaaa", Driver::MAX_SHARED_LINKS);
     let forest = result.unwrap();
     // Each retained link and later derivation belongs to one reduction.
-    let first = forest.reductions.iter().flatten().count();
-    let retained = first + forest.packed.values().map(Vec::len).sum::<usize>();
+    let retained: usize = (0..1000)
+        .map(|id| {
+            let first = usize::from(forest.reduction_rule(id).is_some());
+            first + forest.later_derivations(id).len()
+        })
+        .sum();
     let (result, limit) = parse(row(), "aaaaa", retained);
     assert_eq!(limit, None);
     assert!(result.is_ok());

@@ -163,6 +163,8 @@ pub(super) struct RootTrees<'a> {
     table_symbols: bool,
     fields: HashMap<usize, Vec<(u16, usize)>>,
     nodes: HashMap<u32, NodeTrees<'a>>,
+    /// Whether [`Self::tree`] can still ask for other trees than the best.
+    ambiguities: Ambiguities,
     /// Tree-sitter's own choice between tied readings, once a tie needs it.
     /// `None` inside for a grammar that keeps Adze's order.
     tree_sitter: Option<Option<TreeSitterOrder<'a>>>,
@@ -176,6 +178,7 @@ impl<'a> RootTrees<'a> {
         parse_table: &'a ParseTable,
         grammar: &'a Grammar,
         extras: &'a SkippedExtras,
+        ambiguities: Ambiguities,
     ) -> Result<Self, GlrError> {
         let view = forest.view();
         let symbol = SymbolId(view.kind(root) as u16);
@@ -191,6 +194,7 @@ impl<'a> RootTrees<'a> {
             table_symbols: false,
             fields: HashMap::new(),
             nodes: HashMap::new(),
+            ambiguities,
             tree_sitter: None,
         };
         trees.table_symbols = !recorded
@@ -231,9 +235,9 @@ impl<'a> RootTrees<'a> {
     fn derivations(&self, id: u32) -> SmallVec<[Derivation<'a>; 1]> {
         let forest = self.forest;
         let first = (forest.view().best_children(id), forest.reduction_rule(id));
-        let later = forest.later_derivations(id).iter();
+        let later = forest.later_derivations(id).into_iter();
         std::iter::once(first)
-            .chain(later.map(|(children, rule)| (children.as_slice(), Some(*rule))))
+            .chain(later.map(|(children, rule)| (children, Some(rule))))
             .collect()
     }
 
@@ -243,8 +247,32 @@ impl<'a> RootTrees<'a> {
         })
     }
 
+    /// How many derivations use each node below the root.
+    fn uses(&self) -> HashMap<u32, usize> {
+        let mut uses = HashMap::new();
+        let mut pending = vec![self.root];
+        while let Some(id) = pending.pop() {
+            for (children, _) in self.derivations(id) {
+                for &child in children {
+                    let count = uses.entry(child).or_insert(0);
+                    *count += 1;
+                    if *count == 1 {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        uses
+    }
+
     /// Select below every node, children first.
     fn build(&mut self) -> Result<(), GlrError> {
+        // An ambiguous forest has far more nodes than its best tree. Unless
+        // a summary lists the others, forget a node after its last use.
+        let mut uses = match self.ambiguities {
+            Ambiguities::Skip if self.forest.is_packed() => Some(self.uses()),
+            _ => None,
+        };
         let mut pending = vec![(self.root, false)];
         while let Some((id, expanded)) = pending.pop() {
             if self.nodes.contains_key(&id) {
@@ -259,6 +287,7 @@ impl<'a> RootTrees<'a> {
                 continue;
             }
 
+            let all = derivations.clone();
             let last = self.choose(id, &mut derivations, false)?;
             // Without an alias in any derivation, what follows changes no contest.
             let depends = last.aliased
@@ -282,6 +311,17 @@ impl<'a> RootTrees<'a> {
                     followed,
                 },
             );
+            let Some(uses) = &mut uses else {
+                continue;
+            };
+            for child in all.iter().flat_map(|(children, _)| *children) {
+                if let Some(count) = uses.get_mut(child) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.nodes.remove(child);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -738,11 +778,19 @@ mod tests {
             let parent = table.rules.iter().position(|rule| rule.rhs_len == 3);
             table.alias_sequences[parent.unwrap()][2] = alias_on_c.then_some(b);
             let best = |extras: &SkippedExtras| {
-                RootTrees::new(&forest, root, language, &table, &table.grammar, extras)
-                    .unwrap()
-                    .best()
-                    .unwrap()
-                    .clone()
+                RootTrees::new(
+                    &forest,
+                    root,
+                    language,
+                    &table,
+                    &table.grammar,
+                    extras,
+                    Ambiguities::Summarize,
+                )
+                .unwrap()
+                .best()
+                .unwrap()
+                .clone()
             };
             let (plain, restored) = (best(&SkippedExtras::default()), best(&extras));
             let alias = |built: &Built, child: usize| {

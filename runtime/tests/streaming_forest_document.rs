@@ -1607,10 +1607,10 @@ fn test_driver_keeps_alias_distinct_reductions_with_equal_child_symbols() {
             panic!("expected one shared root")
         };
         assert_eq!(forest.reduction_rule(*root), Some(RuleId(order[0])));
-        let [(_, later)] = forest.later_derivations(*root) else {
+        let [(_, later)] = forest.later_derivations(*root)[..] else {
             panic!("expected a second reduction")
         };
-        assert_eq!(*later, RuleId(order[1]));
+        assert_eq!(later, RuleId(order[1]));
         let doc = materialize_streaming_forest_document(
             "42",
             &forest,
