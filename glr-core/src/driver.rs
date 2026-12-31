@@ -1313,9 +1313,10 @@ impl<'t> Driver<'t> {
                 });
             }
             // Process all stacks with this token
-            let (mut next, has_any_real_action) =
-                self.process_token(&mut state, token_sym, (token_start, token_end))?;
+            let processed = self.process_token(&mut state, token_sym, (token_start, token_end));
+            // A failed parse must not leave this for the next one.
             let mut again = (self.rereading.take()).map_or_else(Vec::new, |known| known.heads);
+            let (mut next, has_any_real_action) = processed?;
             if !again.is_empty() {
                 rereads += 1;
                 if rereads > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {

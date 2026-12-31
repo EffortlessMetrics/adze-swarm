@@ -417,7 +417,9 @@ impl<'a> Tokens<'a> {
         }
         // The scanner is known to give nothing to a stack like this one.
         let declined = self.scans.at(end, scanner, &asked) == Some(None);
-        let after = |start, token| self.scans.given(start, token).or(scanner);
+        // So a token that it gave to another stack does not change its state.
+        let given = |start, token| self.scans.given(start, token).filter(|_| !declined);
+        let after = |start, token| given(start, token).or(scanner);
         let usable = |token: &Token| {
             token.extra
                 || u16::try_from(token.symbol)
@@ -764,7 +766,7 @@ impl<'a> Replay<'a> {
             children: SmallVec::new(),
             score: 0,
             inner: None,
-            scanner: scanner.filter(|_| self.tokens.scans.given(start, token).is_some()),
+            scanner: scanner.filter(|_| self.tokens.scans.given(start, token) == scanner),
         };
         if token.extra {
             // Every state takes an extra before any reduction, and stays.

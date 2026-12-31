@@ -3,6 +3,11 @@
 //! `[[` takes the text of `[` only where another `[` can follow the first one.
 //! Tree-sitter looks at that before it joins parser states, in its
 //! `TokenConflictMap`.
+//!
+//! The answer only says which states Tree-sitter has. Joining the parser's own
+//! states still heeds every pair. So this follows Tree-sitter where it is
+//! inexact: it looks at neighbours in a rule, leaves out what a scanner reads,
+//! and lets a token that is still going on win.
 
 use super::dfa::DfaPattern;
 use super::interference::{MAX_PAIR_STATES, automaton_of, band};
