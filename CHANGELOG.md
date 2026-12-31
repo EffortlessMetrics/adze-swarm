@@ -133,6 +133,14 @@ Changes for the release after 0.10.0.
   declarations that need one rule name, and an external token with a rule of
   the same name. A build script that generates the C parser shows the source
   line too (#1130).
+- A `#[adze::word]` or `#[adze::extra]` that does not stand for one token has a
+  position and a source line too. A very long source line is shown in part
+  instead of not at all (#1130).
+- A build script reports the end of an unfinished grammar file at its last text
+  instead of at `1:1`, and names an unmatched bracket or quote, as `adze check`
+  does. A build script that generates the C parser shows the source line for a
+  file that is not valid Rust, and in the warning about a failed optional Rust
+  parser (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).
@@ -144,6 +152,10 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- With `glr`, `validate_fields` and `validate_children` accept a valid document
+  whose tree keeps the helper node of an optional part. They reported
+  `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
+  are unchanged (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides

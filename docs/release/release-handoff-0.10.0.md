@@ -136,7 +136,8 @@ release.
 | Reparsing | Always parses the whole source | |
 | Dynamic loading | `adze parse --dynamic` is refused | #872 |
 | Implementation modules | Still in the public documentation and can change | #897 |
-| macOS | No test runs there | |
+| macOS | Only checked once, by hand: a [run on `C`](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/53045399465) on arm64 installed the command, built, tested and parsed a new project, and ran the C and C++ scanners. The job is marked as failed, because its own check expected another exit code from `adze doctor` | |
+| `validate_fields()` and `validate_children()` | With `glr` and a grammar with conflicts, they can report an error for a valid document that uses an optional part. Trees, field lookup and typed values are right. Found after the freeze and fixed for the next release | #863 |
 | Imported Go grammar | A Go file without a line break at its end is refused with a clear error. The fix comes in the next release | #876 |
 | Oldest allowed dependency versions | Not tested. The advisory job fails | |
 
@@ -213,7 +214,10 @@ cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version 
 
 8. **Announce.** Publish the 0.10.0 section of the changelog **at `C`** as the
    release notes: `git show "$C:CHANGELOG.md"`. The one on swarm `main` moves
-   on. The newest `adze` on crates.io is 0.8.0, so the notes must link
+   on. Add this limit, which was found after the freeze: "With `glr`,
+   `validate_fields()` and `validate_children()` can report errors for valid
+   documents that use an optional part. Fixed in the next release." The newest
+   `adze` on crates.io is 0.8.0, so the notes must link
    [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080).
    The upgrade proof starts from 0.9.0, which was never published there.
 

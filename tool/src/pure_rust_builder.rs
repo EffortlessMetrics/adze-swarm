@@ -5,7 +5,7 @@
 
 use crate::grammar_js::{
     GrammarJsConverter,
-    converter::{ExternalConflict, LevelOutOfRange},
+    converter::{ExternalConflict, LevelOutOfRange, WordError},
 };
 use adze_glr_core::Action;
 use adze_ir::{Grammar, ProductionId, Rule, Symbol};
@@ -450,13 +450,11 @@ fn with_root_position(root_file: &Path, error: crate::ToolError) -> crate::ToolE
     let crate::ToolError::SynError { syn_error } = &error else {
         return error;
     };
-    let start = syn_error.span().start();
-    let message = format!(
-        "{}:{}:{}: {syn_error}",
-        root_file.display(),
-        start.line,
-        start.column + 1
-    );
+    let Ok(source) = std::fs::read_to_string(root_file) else {
+        return error;
+    };
+    let (message, _) = crate::source_excerpt::explain_syntax_error(&source, syn_error);
+    let message = format!("{}:{message}", root_file.display());
     syn::Error::new(syn_error.span(), message).into()
 }
 
@@ -573,6 +571,12 @@ fn with_leaf_location(
             crate::expansion::external_location(module, source_root, grammar, name)
         } else if let Some(LevelOutOfRange(level)) = error.downcast_ref() {
             crate::expansion::level_location(module, source_root, grammar, *level)
+        } else if error.downcast_ref::<WordError>().is_some() {
+            crate::expansion::word_location(module, source_root, grammar)
+        } else if let Some(adze_tablegen::TableGenError::InvalidTable(_)) = error.downcast_ref()
+            && let Some(name) = refused_extra(value)
+        {
+            crate::expansion::extra_location(module, source_root, grammar, &name)
         } else {
             None
         };
@@ -608,6 +612,24 @@ fn with_leaf_location(
         return error.context(context);
     }
     error
+}
+
+/// The first extra that the lexer refuses by itself. The error only has the
+/// number of a symbol, which can be a rule inside the extra. This runs after a
+/// failure, so it can afford to convert the grammar again.
+fn refused_extra(value: &Value) -> Option<String> {
+    let (mut grammar, _) = grammar_from_value(value).ok()?;
+    let extras = std::mem::take(&mut grammar.extras);
+    let accepts = |extras| {
+        let mut grammar = grammar.clone();
+        grammar.extras = extras;
+        adze_tablegen::lexer_gen::prepare_native_lexer(&mut grammar).is_ok()
+    };
+    if !accepts(Vec::new()) {
+        return None;
+    }
+    let refused = extras.into_iter().find(|extra| !accepts(vec![*extra]))?;
+    grammar.rule_names.get(&refused).cloned()
 }
 
 /// Build a parser from a JSON grammar (Tree-sitter format)
