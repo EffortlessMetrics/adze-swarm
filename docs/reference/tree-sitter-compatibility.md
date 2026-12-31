@@ -351,6 +351,7 @@ range and anonymous token agrees.
 | D | yes | 50 of 50 valid files | Nothing in this sample. |
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
+| Verilog | yes | 468 of 469 valid files | After a `define` without a body, Tree-sitter can read an indented next line as the body. |
 | Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. The grammar for inline text is refused, see below. |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
@@ -360,8 +361,13 @@ and Thrift. Their grammars generate, and short samples gave equal trees.
 
 The import refuses three grammars, with an error that names the reason:
 
-- Perl and Verilog have a token that can match nothing. There, Tree-sitter's
-  lexer never reads some of the other tokens, and Adze's lexer would.
+- Perl has tokens that can match nothing where its scanner could find a token
+  behind the empty one. Tree-sitter's lexer returns the empty token first and
+  asks the scanner afterwards. Adze's lexer returns no empty tokens, so it would
+  ask too early. Where no scanner token follows, as in Verilog, such a token is
+  accepted, and the tokens that Tree-sitter would not read beside it are not
+  read here either.
+- SystemVerilog has a token that is too large for the generated lexer.
 - The inline grammar of Markdown, for emphasis, links and code spans, leaves
   most decisions open and asks its scanner for a different token in each
   reading. Adze would choose another reading than Tree-sitter in about one file
@@ -429,7 +435,8 @@ comparison for JSON and for grammars that combine the features below. Add
   numbers. Only their order matters, so a grammar whose levels exceed 16 bits
   gets new numbers in the same order. `prec.dynamic` adds up, so its scores have
   to fit in 16 bits.
-- A named token that can match nothing has a node also when it is empty.
+- A named token that can match nothing has a node also when it is empty. If
+  white space follows, that node stands behind it, and in Tree-sitter before it.
 - The external scanner is not called again after text that a pattern in `extras`
   matched, such as whitespace. It is called again after a named comment, and
   after a pattern that a rule also requires, such as Elixir's line break.

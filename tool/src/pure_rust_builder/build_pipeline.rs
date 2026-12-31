@@ -7,7 +7,7 @@ use adze_glr_core::{
     Action, ActionCell, FirstFollowSets, ParseTable, StepPrecedences, build_imported_automaton,
     build_lr1_automaton,
 };
-use adze_ir::{Grammar, Symbol, SymbolId};
+use adze_ir::{Grammar, StateId, Symbol, SymbolId, TokenPattern};
 use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, begins_apart, share_a_match};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result, ensure};
@@ -311,18 +311,6 @@ impl BuildPipeline {
                 name(other)
             );
         }
-        let shifts = |cell: &ActionCell| {
-            let mut pending: Vec<&Action> = cell.iter().collect();
-            let mut targets = Vec::new();
-            while let Some(action) = pending.pop() {
-                match action {
-                    Action::Shift(target) => targets.push(*target),
-                    Action::Fork(branches) => pending.extend(branches),
-                    _ => {}
-                }
-            }
-            targets
-        };
         let priority = |id: &SymbolId| grammar.lexical_metadata_for(*id).lexical_priority;
         for (copy, opening) in &self.openings {
             // The copy comes last, but Tree-sitter ranks it like the opening.
@@ -339,37 +327,103 @@ impl BuildPipeline {
                 );
             }
         }
-        // Where such a token can match nothing, Tree-sitter's lexer does not go
-        // on into another token that begins with something else. That one then
-        // has to be possible behind the empty token too.
+        Ok(())
+    }
+
+    /// Tree-sitter's lexer takes an empty token at once, unless its own text or
+    /// a token of a higher level follows. Adze looks for the text behind it at
+    /// the same time, so leave only what Tree-sitter would read in that place.
+    ///
+    /// Space in front of a token leads back to every token, the empty one too.
+    /// So Tree-sitter does read a token that begins like space, such as a line
+    /// break, instead of the empty one.
+    fn drop_unread_tokens(&self, table: &mut ParseTable, grammar: &Grammar) -> Result<()> {
+        let level = |id: &SymbolId| {
+            grammar.lexical_metadata_for(*id).lexical_priority / LEXICAL_PRECEDENCE_STEP
+        };
+        let begins_like_space = |id: SymbolId| {
+            grammar.extras.iter().any(|extra| {
+                let space = grammar.tokens.get(extra).is_some_and(|token| {
+                    matches!(token.pattern, TokenPattern::String(_)) || token.name.starts_with('_')
+                });
+                space && !begins_apart(grammar, id, *extra)
+            })
+        };
         for empty in &self.nullable {
-            let Some(empty_column) = column(empty) else {
+            let Some(empty_column) = table.symbol_to_index.get(empty).copied() else {
                 continue;
             };
-            let mut others = BTreeSet::new();
-            for row in &table.action_table {
-                for target in row.get(empty_column).into_iter().flat_map(shifts) {
-                    let behind = table.action_table.get(usize::from(target.0));
-                    let cells = row.iter().zip(&table.index_to_symbol).enumerate();
-                    let cells = cells.filter(|(column, (cell, _))| {
-                        let next = behind.and_then(|row| row.get(*column));
-                        !shifts(cell).is_empty() && next.is_none_or(|next| shifts(next).is_empty())
-                    });
-                    others.extend(cells.map(|(_, (_, id))| *id));
+            // Tokens that Tree-sitter reads only behind the empty token, and
+            // those that it reads instead.
+            let (mut apart, mut instead) = (BTreeSet::new(), BTreeSet::new());
+            let mut scanned = BTreeSet::new();
+            for (column, other) in table.index_to_symbol.iter().enumerate() {
+                if !grammar.tokens.contains_key(other) {
+                    if grammar.externals.iter().any(|e| e.symbol_id == *other) {
+                        scanned.insert(column);
+                    }
+                    continue;
+                }
+                if other == empty || grammar.extras.contains(other) || level(other) > level(empty) {
+                    continue;
+                }
+                if begins_apart(grammar, *other, *empty) {
+                    let list = if begins_like_space(*other) {
+                        &mut instead
+                    } else {
+                        &mut apart
+                    };
+                    list.insert(column);
                 }
             }
-            for other in others {
-                ensure!(
-                    other == *empty
-                        || !grammar.tokens.contains_key(&other)
-                        || grammar.extras.contains(&other)
-                        || priority(&other) / LEXICAL_PRECEDENCE_STEP
-                            > priority(empty) / LEXICAL_PRECEDENCE_STEP
-                        || !begins_apart(grammar, other, *empty),
-                    "token {:?} can match nothing, so Tree-sitter would never read {:?} in its place",
-                    name(empty),
-                    name(&other)
-                );
+            let mut unshifted = Vec::new();
+            let mut unskipped = Vec::new();
+            for (state, row) in table.action_table.iter().enumerate() {
+                for target in row.get(empty_column).into_iter().flat_map(shifts) {
+                    let behind = table.action_table.get(usize::from(target.0));
+                    let behind = |column: usize| behind.and_then(|row| row.get(column));
+                    let first = unshifted.len();
+                    for (column, cell) in row.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                        if apart.contains(&column)
+                            && !shifts(cell).is_empty()
+                            && behind(column).is_none_or(|next| shifts(next).is_empty())
+                        {
+                            unshifted.push((state, column));
+                        } else if instead.contains(&column)
+                            && !shifts(cell).is_empty()
+                            && let Some(next) = behind(column)
+                        {
+                            let mut kept = cell.clone();
+                            kept.retain(|action| !skips(table, action, next));
+                            unskipped.push((state, column, kept));
+                        }
+                    }
+                    let skipped = scanned.iter().find(|column| {
+                        let own = |cell: &ActionCell| {
+                            !shifts(cell).is_empty()
+                                && behind(**column).is_none_or(|next| shifts(next).is_empty())
+                        };
+                        row.get(**column)
+                            .is_some_and(|cell| !cell.is_empty() && !own(cell))
+                    });
+                    ensure!(
+                        unshifted.len() == first || skipped.is_none(),
+                        "token {:?} can match nothing where the scanner can find a token behind it. Adze would ask the scanner too early",
+                        grammar.tokens.get(empty).map_or("", |token| &token.name)
+                    );
+                }
+            }
+            for (state, column) in unshifted {
+                let row = table.action_table.get_mut(state);
+                if let Some(cell) = row.and_then(|row| row.get_mut(column)) {
+                    without_shifts(cell);
+                }
+            }
+            for (state, column, kept) in unskipped {
+                let row = table.action_table.get_mut(state);
+                if let Some(cell) = row.and_then(|row| row.get_mut(column)) {
+                    *cell = kept;
+                }
             }
         }
         Ok(())
@@ -410,7 +464,7 @@ impl BuildPipeline {
                 // Keep every action so GLR can still explore reductions.
                 let table = table.with_detected_goto_indexing();
                 // An imported grammar merged its states with the automaton.
-                let normalized = if self.steps.is_some() {
+                let mut normalized = if self.steps.is_some() {
                     table
                 } else {
                     adze_tablegen::compress::state_merge::merge_states_to_fit(grammar, table)
@@ -422,6 +476,7 @@ impl BuildPipeline {
                     Some(&0)
                 );
 
+                self.drop_unread_tokens(&mut normalized, grammar)?;
                 self.check_choices(&normalized, grammar)?;
                 if self.steps.is_some() {
                     check_contested_scanner(&normalized, grammar)?;
@@ -1113,6 +1168,46 @@ fn ensure_symbols_fit_automaton(grammar: &Grammar) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// The states that an action goes on to.
+fn shifts(cell: &ActionCell) -> Vec<StateId> {
+    let mut pending: Vec<&Action> = cell.iter().collect();
+    let mut targets = Vec::new();
+    while let Some(action) = pending.pop() {
+        match action {
+            Action::Shift(target) => targets.push(*target),
+            Action::Fork(branches) => pending.extend(branches),
+            _ => {}
+        }
+    }
+    targets
+}
+
+/// Whether `short` ends a rule that leaves out the token in front of `behind`.
+fn skips(table: &ParseTable, short: &Action, behind: &ActionCell) -> bool {
+    let rule = |action: &Action| match action {
+        Action::Reduce(id) => table.rules.get(usize::from(id.0)),
+        _ => None,
+    };
+    rule(short).is_some_and(|short| {
+        behind.iter().filter_map(rule).any(|whole| {
+            whole.lhs == short.lhs && Some(whole.rhs_len) == short.rhs_len.checked_add(1)
+        })
+    })
+}
+
+fn without_shifts(cell: &mut ActionCell) {
+    for action in cell.iter_mut() {
+        if let Action::Fork(branches) = action {
+            branches.retain(|branch| !matches!(branch, Action::Shift(_)));
+        }
+    }
+    cell.retain(|action| match action {
+        Action::Shift(_) => false,
+        Action::Fork(branches) => !branches.is_empty(),
+        _ => true,
+    });
 }
 
 /// Refuse an imported grammar that leaves most of its decisions open, scanner
