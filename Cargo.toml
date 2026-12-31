@@ -11,6 +11,7 @@ members = [
   "tool",
   "common",
   "ir",
+  "engine",
   "glr-core",
   "glr-test-support",
   "tablegen",
