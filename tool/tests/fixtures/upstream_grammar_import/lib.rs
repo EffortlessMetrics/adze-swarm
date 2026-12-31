@@ -1625,6 +1625,10 @@ fn text_that_can_mean_anything_is_read_as_in_tree_sitter() {
         let document = stars::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
+    same!(stars, language, "*a\tb*", "\ta\t b~");
+    // An error is at the text that nothing can read, not at the tab before it.
+    let document = stars::parse_document("*a\t1").unwrap();
+    assert_eq!(document.diagnostics()[0].start_byte, 3);
 }
 
 /// Comments with parts, read by the scanner or not, beside equal readings.

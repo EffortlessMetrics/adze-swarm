@@ -2,7 +2,7 @@
 // itself, as in the inline grammar of Markdown.
 module.exports = grammar({
   name: 'stars',
-  extras: _ => [],
+  extras: _ => ['\t'],
   externals: $ => [$._open_star, $._close_star, $._open_tilde, $._close_tilde],
   conflicts: $ => [
     [$.strong, $.mark],

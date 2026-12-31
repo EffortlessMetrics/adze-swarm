@@ -659,10 +659,9 @@ fn parse_followed(
         .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
     let forest =
         tree_sitter_order::live::follow(driver, input, language, parse_table, &extras, scanner)
-            .inspect_err(|error| {
-                if let GlrError::UnexpectedToken(error) = error {
-                    failure.checkpoint = error.byte_start;
-                }
+            .map_err(|(at, error)| {
+                failure.checkpoint = at;
+                error
             })?;
     let mut extras = extras.take_skipped();
     extras.text_end = input.len();

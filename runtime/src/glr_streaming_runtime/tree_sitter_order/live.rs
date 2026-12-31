@@ -8,7 +8,9 @@
 
 use super::{Empties, Next, Replay, Source, States, Token, TreeSitterOrder};
 use crate::glr_streaming_external_scanner::GeneratedExternalStreamingScanner;
-use crate::glr_streaming_internal_lexer::{Extras, Trivia, driver_candidate};
+use crate::glr_streaming_internal_lexer::{
+    CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate,
+};
 use crate::glr_streaming_runtime::ExtraReader;
 use crate::glr_streaming_runtime::packed::primary_states;
 use crate::lex::native_callback::Adjacency;
@@ -20,7 +22,7 @@ use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// Position, scanner state and parser state of a read.
@@ -41,6 +43,11 @@ struct Live<'a> {
     numbers: RefCell<HashMap<ExternalScannerSnapshot, u32>>,
     known: RefCell<HashMap<Place, Option<Read>>>,
     given: RefCell<HashMap<super::NodeKey, u32>>,
+    /// The last place where the lexer found nothing, behind white space.
+    stalled: Cell<usize>,
+    /// Where the lexer or the scanner did what they must not do. No tree can be
+    /// trusted then.
+    broken: RefCell<Option<(usize, String)>>,
 }
 
 impl Live<'_> {
@@ -69,8 +76,16 @@ impl Live<'_> {
         }
         let mode = states.table.lex_mode(state);
         let token = scanner.scan(self.input, at as usize, asked, mode)?;
-        let after = scanner.snapshot()?;
+        let Some(after) = scanner.snapshot() else {
+            let reason = "the external scanner cannot save its state";
+            self.stop(at as usize, reason.to_owned());
+            return None;
+        };
         Some((token, self.number(after)))
+    }
+
+    fn stop(&self, at: usize, reason: String) {
+        self.broken.borrow_mut().get_or_insert((at, reason));
     }
 
     /// The longest token for any of the states that Tree-sitter has as one.
@@ -95,15 +110,22 @@ impl Live<'_> {
     fn lex_in(&self, mode: LexMode, at: u32) -> Option<NextToken> {
         let trivia = Trivia::new(self.adjacency, Extras::Return);
         let skipped = |symbol, span| self.extras.lexed(self.input, symbol, span);
-        driver_candidate(
+        let token = driver_candidate(
             self.language,
             self.input,
             at as usize,
             mode,
             trivia,
             skipped,
-        )
-        .ok()
+        );
+        match token {
+            Ok(token) => return Some(token),
+            Err(CandidateError::Lex(StreamingInternalLexError::NoProgress { pos })) => {
+                self.stalled.set(self.stalled.get().max(pos));
+            }
+            Err(error) => self.stop(error.checkpoint(at as usize), error.to_string()),
+        }
+        None
     }
 
     fn read(
@@ -140,6 +162,9 @@ impl Live<'_> {
             }
             None => (lexed?, before),
         };
+        if self.broken.borrow().is_some() {
+            return None;
+        }
         let symbol = SymbolId(u16::try_from(token.kind).ok()?);
         let extra = states.table.extras.contains(&symbol)
             && match states.actions(state, symbol) {
@@ -226,7 +251,7 @@ impl Source for Live<'_> {
     }
 }
 
-/// Parse `input` with Tree-sitter's own steps.
+/// Parse `input` with Tree-sitter's own steps. An error comes with its place.
 pub(in super::super) fn follow(
     driver: &Driver<'_>,
     input: &str,
@@ -234,8 +259,8 @@ pub(in super::super) fn follow(
     table: &ParseTable,
     extras: &ExtraReader,
     scanner: Option<GeneratedExternalStreamingScanner<'_>>,
-) -> Result<Forest, GlrError> {
-    let stop = |reason: &str| GlrError::Parse(reason.to_owned());
+) -> Result<Forest, (usize, GlrError)> {
+    let stop = |reason: &str| (0, GlrError::Parse(reason.to_owned()));
     let first = scanner.as_ref().map(BranchExternalScanner::snapshot);
     let first = first
         .unwrap_or_else(|| Some(ExternalScannerSnapshot::empty()))
@@ -252,12 +277,18 @@ pub(in super::super) fn follow(
         numbers: RefCell::new(HashMap::from([(first, 0)])),
         known: RefCell::default(),
         given: RefCell::default(),
+        stalled: Cell::new(0),
+        broken: RefCell::default(),
     };
     let mut replay = TreeSitterOrder::replay(language, table, primary_states, live);
     if let Some(first) = replay.nodes.first_mut() {
         first.end = language.text_start(input.as_bytes()) as u32;
     }
-    if let Some(root) = replay.run() {
+    let root = replay.run();
+    if let Some((at, reason)) = replay.tokens.broken.take() {
+        return Err((at, GlrError::Lex(reason)));
+    }
+    if let Some(root) = root {
         let forest = replay.forest(root);
         return forest
             .and_then(|nodes| driver.forest_of(nodes))
@@ -268,19 +299,26 @@ pub(in super::super) fn follow(
     let Some((token, start, state)) = refused else {
         return Err(stop("the input leaves too many readings open"));
     };
-    let end = token.map_or(start, |token| token.end) as usize;
+    let (start, end) = match token {
+        Some(token) => (start as usize, token.end as usize),
+        None => {
+            let start = replay.tokens.stalled.get().max(start as usize);
+            (start, start)
+        }
+    };
     let row = table.action_table.get(usize::from(state.0));
     let expected = (row.into_iter().flatten())
         .zip(&table.index_to_symbol)
         .filter(|(cell, _)| !cell.is_empty());
     let found = token.and_then(|token| u16::try_from(token.symbol).ok());
-    Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
-        byte_start: start as usize,
+    let error = GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
+        byte_start: start,
         byte_end: end,
         found: found.map(SymbolId),
-        found_is_eof: start as usize >= input.len(),
+        found_is_eof: start >= input.len(),
         expected: expected.map(|(_, symbol)| *symbol).collect(),
-    })))
+    }));
+    Err((start, error))
 }
 
 enum Work {
