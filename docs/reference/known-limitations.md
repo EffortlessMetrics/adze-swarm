@@ -33,8 +33,9 @@ write the empty case as a form of its own. See
 [an example](diagnostics-and-recovery.md#equal-patterns-after-an-optional-part).
 `build.rs` and `adze check`
 [warn when a leaf can never match](diagnostics-and-recovery.md#literals-that-can-never-match)
-for this reason. They do not warn when it can still match somewhere else in the
-grammar.
+for this reason, and when a single optional part in front of a required field
+is the cause. They do not warn in the other cases where it can still match
+somewhere else in the grammar.
 
 Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
 tree projections and CLI output have separate formats. With the runtime

@@ -133,7 +133,8 @@ as `mark` and all input is accepted.
 
 `build.rs` names the first such literal and counts the others. `adze check`
 lists them all. A literal that can still match somewhere in the grammar is not
-reported, so test a keyword in each place that allows it.
+reported, so test a keyword in each place that allows it. The next section has
+one exception.
 
 ### Equal patterns after an optional part
 
@@ -164,7 +165,13 @@ pub enum List {
 }
 ```
 
-This accepts `e`, `ef` and longer input, with and without `glr`. For an
+`build.rs` and `adze check` warn about such a leaf and name the part and the
+forms to write. In a longer struct, put only the optional part and the field
+behind it into an enum. The warning appears only where the two forms are enough.
+There is none if more than one optional part stands in front of the leaf, if a
+list follows directly, or if the input has two valid readings.
+
+The enum accepts `e`, `ef` and longer input, with and without `glr`. For an
 `Option<Item>`, use `Item` in the first form. To keep the struct as it is, use
 `pub last: Item` instead, and enable the `glr` feature. The parser then has one
 token and tries both readings.

@@ -214,7 +214,7 @@ const DEPTH: usize = 2;
 /// How many symbols of a sequence and alternatives of a hidden rule to show.
 const SHOWN: usize = 8;
 
-fn is_hidden(name: &str) -> bool {
+pub(super) fn is_hidden(name: &str) -> bool {
     name.starts_with('_') || name.ends_with("_vec_contents")
 }
 
@@ -234,6 +234,15 @@ fn visible_owner(grammar: &Grammar, symbol: SymbolId) -> Option<SymbolId> {
         }
     }
     None
+}
+
+/// The rule that an author knows `symbol` by.
+pub(super) fn visible_name(grammar: &Grammar, symbol: SymbolId) -> Option<SymbolId> {
+    if is_hidden(symbol_name(grammar, symbol)) {
+        visible_owner(grammar, symbol)
+    } else {
+        Some(symbol)
+    }
 }
 
 /// The repeated symbol of a hidden list rule without a separator.
@@ -259,7 +268,7 @@ fn sequence_text(grammar: &Grammar, symbols: &[Symbol], depth: usize) -> String 
     parts.join(" ")
 }
 
-fn symbol_text(grammar: &Grammar, symbol: &Symbol, depth: usize) -> String {
+pub(super) fn symbol_text(grammar: &Grammar, symbol: &Symbol, depth: usize) -> String {
     let id = match symbol {
         Symbol::NonTerminal(id) => *id,
         Symbol::Terminal(id) | Symbol::External(id) => {

@@ -2,6 +2,7 @@
 //! below the identifier, and each pattern that an equal one always beats.
 
 use super::conflicts::token_text;
+use super::empty_parts::HiddenLeaf;
 use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::lexer_gen::shadowed_literals;
@@ -10,8 +11,9 @@ use std::fmt;
 
 /// A literal that the parser never sees, because a pattern reads its text.
 ///
-/// It can also be a pattern that loses to an equal one. Then each text also
-/// names a rule that uses the pattern.
+/// It can also be a pattern that loses to an equal one, everywhere or only
+/// behind an optional part. Then each text also names a rule that uses the
+/// pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ShadowedLiteral {
@@ -23,6 +25,8 @@ pub struct ShadowedLiteral {
     pub order_decides: bool,
     /// Whether this is a pattern that loses to an equal one
     equal_patterns: bool,
+    /// Where an optional part hides it, and what to write instead
+    hidden: Option<String>,
 }
 
 impl fmt::Display for ShadowedLiteral {
@@ -31,6 +35,12 @@ impl fmt::Display for ShadowedLiteral {
             literal, patterns, ..
         } = self;
         let patterns = patterns.join(" or ");
+        if let Some(advice) = &self.hidden {
+            return write!(
+                out,
+                "{literal} can be out of reach, because {patterns} reads the same text and {advice}"
+            );
+        }
         write!(
             out,
             "{literal} can never match, because {patterns} reads the same text and "
@@ -65,9 +75,31 @@ pub(super) fn find(grammar: &Grammar, table: &ParseTable) -> Result<Vec<Shadowed
                 order_decides: winners.iter().all(|&id| rank(id) == rank(token)),
                 patterns: winners.iter().map(|&id| text(id)).collect(),
                 equal_patterns,
+                hidden: None,
             }
         })
         .collect())
+}
+
+/// Add the leaves that an optional part hides. Its advice also fits a leaf
+/// that is already listed, where another order alone may not help.
+pub(super) fn add_hidden(
+    grammar: &Grammar,
+    found: &mut Vec<ShadowedLiteral>,
+    hidden: Vec<HiddenLeaf>,
+) {
+    let text = |id| format!("{}{}", token_text(grammar, id), user(grammar, id));
+    for leaf in hidden {
+        let literal = text(leaf.token);
+        found.retain(|known| !known.equal_patterns || known.literal != literal);
+        found.push(ShadowedLiteral {
+            literal,
+            patterns: vec![text(leaf.winner)],
+            order_decides: true,
+            equal_patterns: true,
+            hidden: Some(leaf.advice),
+        });
+    }
 }
 
 /// The rule that uses a token, by its shortest name from the grammar.
@@ -83,25 +115,30 @@ fn user(grammar: &Grammar, token: SymbolId) -> String {
 
 pub(super) fn warning(grammar: &Grammar, found: &[ShadowedLiteral]) -> Option<String> {
     let (first, more) = found.split_first()?;
+    let what = if found.iter().any(|it| it.hidden.is_some()) {
+        "can be out of reach"
+    } else {
+        "can never match"
+    };
     let more = match more.len() {
         0 => String::new(),
-        1 => " 1 more literal can never match. Run `adze check` on this file to list both.".into(),
+        1 => format!(" 1 more literal {what}. Run `adze check` on this file to list both."),
         count => format!(
-            " {count} more literals can never match. Run `adze check` on this file to list them all."
+            " {count} more literals {what}. Run `adze check` on this file to list them all."
         ),
     };
     Some(format!("grammar '{}': {first}.{more}", grammar.name))
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::pure_rust_builder::{
         BuildOptions, BuildWarning, ScannerBuild, build_crate_grammars,
     };
     use std::path::Path;
 
     /// The shadowed literals of a grammar as text, and its warning.
-    fn shadowed(items: &str) -> (Vec<String>, Option<String>) {
+    pub(in crate::pure_rust_builder) fn shadowed(items: &str) -> (Vec<String>, Option<String>) {
         let source = format!("#[adze::grammar(\"g\")] mod grammar {{ {items} }}");
         let file = syn::parse_file(&source).unwrap();
         let out = tempfile::tempdir().unwrap();
