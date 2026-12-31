@@ -8,7 +8,7 @@ use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
@@ -161,6 +161,12 @@ enum Scan {
     Any,
 }
 
+/// The [`crate::LexMode::external_lex_state`] of a call that only asks what the
+/// lexer would read. The answer never becomes a token, so the lexer must not
+/// remember the call, the white space it stepped over or a failure.
+#[doc(hidden)]
+pub const PROBE: u16 = u16::MAX;
+
 /// Whether the lexer reads a fixed text in some mode. The lexer states that
 /// Tree-sitter has also read tokens of other states, as long as they do not
 /// clash. So where a state has no use for a stray `}`, Tree-sitter finds it and
@@ -174,14 +180,12 @@ fn some_mode_reads_text(
         let known = symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind);
         known.is_some_and(|symbol| symbol.is_visible && !symbol.is_named)
     };
-    let mut known: SmallVec<[crate::LexMode; 16]> = SmallVec::new();
-    tables.lex_modes.iter().any(|mode| {
-        let new = !known.contains(mode);
-        if new {
-            known.push(*mode);
-        }
-        new && read(*mode).is_some_and(is_text)
-    })
+    let modes: BTreeSet<_> = tables.lex_modes.iter().map(|mode| mode.lex_state).collect();
+    let mut modes = modes.into_iter().map(|lex_state| crate::LexMode {
+        lex_state,
+        external_lex_state: PROBE,
+    });
+    modes.any(|mode| read(mode).is_some_and(is_text))
 }
 
 struct LegacyScanner<E>(E);

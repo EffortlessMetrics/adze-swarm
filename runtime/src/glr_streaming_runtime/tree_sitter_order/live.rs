@@ -138,7 +138,17 @@ impl Live<'_> {
         let word = u32::from(self.language.keyword_capture_token);
         let mut found = (false, false);
         for mode in &self.modes {
-            let Some(token) = self.lex_in(*mode, at) else {
+            // Unlike `lex_in`, this must leave no trace. Another state's extra
+            // is not part of the text, and its failure is not one of this parse.
+            let token = driver_candidate(
+                self.language,
+                self.input,
+                at as usize,
+                *mode,
+                Trivia::new(self.adjacency, Extras::Return),
+                |_, span| Some(span.end),
+            );
+            let Ok(token) = token else {
                 continue;
             };
             if word != 0 && token.kind == word {

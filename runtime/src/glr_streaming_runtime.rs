@@ -22,7 +22,7 @@ use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
     Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
-    driver::{GlrError, GlrUnexpectedToken, LexRefusal},
+    driver::{GlrError, GlrUnexpectedToken, LexRefusal, PROBE},
 };
 use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
@@ -533,7 +533,7 @@ fn parse_repairing(
         let trivia = Trivia::new(before, policy);
         driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             // Recovery also reads short samples that are not in the input.
-            if std::ptr::eq(source, input) {
+            if std::ptr::eq(source, input) && mode.external_lex_state != PROBE {
                 extras.lexed(source, symbol, span)
             } else {
                 Some(span.end)
@@ -613,7 +613,7 @@ fn parse_unrepaired(
     let mut position = 0;
     let mut token_ends = Vec::new();
     let mut readings = Readings::default();
-    let internal_lexer = |source: &str, pos, mode| {
+    let internal_lexer = |source: &str, pos, mode: LexMode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
         // syntax, even if a different mode or scanner could proceed.
@@ -634,6 +634,10 @@ fn parse_unrepaired(
             before.restart(pos, false);
         }
         let trivia = Trivia::new(before, policy);
+        if mode.external_lex_state == PROBE {
+            let skipped = |_, span: std::ops::Range<usize>| Some(span.end);
+            return driver_candidate(language, source, pos, mode, trivia, skipped).ok();
+        }
         match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             let start = span.start;
             let end = extras.lexed(source, symbol, span)?;
