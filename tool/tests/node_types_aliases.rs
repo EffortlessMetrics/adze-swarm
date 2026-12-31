@@ -1,5 +1,6 @@
-//! Node types of a grammar with aliases, against Tree-sitter's own file.
-//! `node-types.json` beside the grammar is what tree-sitter 0.25.10 writes.
+//! Node types against Tree-sitter's own file, for grammars with aliases and
+//! with supertypes. `node-types.json` beside each grammar is what
+//! tree-sitter 0.25.10 writes.
 
 use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
 use serde_json::Value;
@@ -43,10 +44,11 @@ fn rows(json: &str) -> BTreeMap<(String, bool), Value> {
     rows
 }
 
-#[test]
-fn aliases_have_the_node_types_of_tree_sitter() {
+fn assert_node_types_of_tree_sitter(fixture: &str) {
     let out = tempfile::tempdir().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/node_types_aliases");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
     let options = BuildOptions {
         out_dir: out.path().display().to_string(),
         emit_artifacts: false,
@@ -54,7 +56,7 @@ fn aliases_have_the_node_types_of_tree_sitter() {
     };
     let built = build_parser_from_grammar_js(&fixture.join("grammar.js"), options).unwrap();
     let actual = rows(&built.node_types_json);
-    let expected = rows(include_str!("fixtures/node_types_aliases/node-types.json"));
+    let expected = rows(&std::fs::read_to_string(fixture.join("node-types.json")).unwrap());
     assert_eq!(
         actual.keys().collect::<Vec<_>>(),
         expected.keys().collect::<Vec<_>>()
@@ -62,4 +64,14 @@ fn aliases_have_the_node_types_of_tree_sitter() {
     for (kind, row) in expected {
         assert_eq!(actual[&kind], row, "{kind:?}");
     }
+}
+
+#[test]
+fn aliases_have_the_node_types_of_tree_sitter() {
+    assert_node_types_of_tree_sitter("node_types_aliases");
+}
+
+#[test]
+fn supertypes_and_scanner_tokens_have_the_node_types_of_tree_sitter() {
+    assert_node_types_of_tree_sitter("node_types_supertypes");
 }
