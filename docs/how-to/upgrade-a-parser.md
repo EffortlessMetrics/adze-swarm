@@ -535,15 +535,18 @@ Remove code that worked around an empty `op: String`.
 ### Behavior changes after 0.10.0
 
 These changes are on the development branch and come with the release after
-0.10.0. Without the `glr` feature, values, trees and errors of a grammar written
-in Rust stay the same, except for the message about integer limits.
+0.10.0. Without the `glr` feature, values and trees of a grammar written in Rust
+stay the same. Errors differ only in the message about integer limits and in
+long, badly damaged text.
 
 #### Update `adze` and `adze-tool` in one step
 
 The internal crates that both use have changed. With one of the two still at
 0.10.0, the build can stop with type errors inside `adze` or `adze-tool`. Move
-both to the same version, then regenerate the parser. If Cargo selects different
-versions, run `cargo update -p adze -p adze-tool`.
+both to the same version, then regenerate the parser. Run
+`cargo update -p adze -p adze-tool` to update both. If `cargo tree -d` lists
+`adze` twice, another dependency still needs the old version. Update that
+dependency too.
 
 #### Syntax errors with `glr`
 
@@ -560,6 +563,11 @@ mistake, as it already did for other grammars:
   `Recovered`, with a tree that held only missing tokens.
 - An error at the end of the input lists every token that fits there, not only
   the one that the repair added.
+
+#### Fewer errors in long, damaged text
+
+This applies with and without `glr`. After many mistakes, unusable tokens in a
+row give one error, at the first of them. Each used to be its own error.
 
 #### Message for integers that are too large
 
