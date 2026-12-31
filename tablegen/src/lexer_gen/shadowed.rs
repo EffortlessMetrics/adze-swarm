@@ -25,7 +25,13 @@ pub fn shadowed_literals(
     parse_table: &ParseTable,
 ) -> crate::Result<BTreeMap<SymbolId, BTreeSet<SymbolId>>> {
     let columns = &parse_table.symbol_to_index;
-    let modes = build_mode_candidates(grammar, columns, Some(parse_table), word_terminal(grammar))?;
+    let modes = build_mode_candidates(
+        grammar,
+        columns,
+        Some(parse_table),
+        word_terminal(grammar),
+        None,
+    )?;
     let mut literals = BTreeMap::new();
     let mut patterns = BTreeMap::new();
     let mut texts = BTreeMap::new();

@@ -404,9 +404,12 @@ comparison for JSON and for grammars that combine the features below. Add
   In a grammar with a `word` token, Tree-sitter ignores it for keywords and for a
   pattern that matches exactly what `word` matches. Adze does not. Where
   whitespace stands before such a token, it reports an error, or reads a keyword
-  as a `word` if the grammar allows one there. `reserved` word
-  sets are ignored, so Adze also accepts some text that Tree-sitter refuses,
-  such as `def f(False): pass` in Python.
+  as a `word` if the grammar allows one there.
+- A word in a `reserved` set is never read as the `word` token where that set
+  holds, as in Tree-sitter: `def f(False): pass` is an error in Python. Every
+  reserved word must be a token of the grammar. If several readings are open,
+  Tree-sitter can use a token for one of them that it read for another, and so
+  accept a reserved word. Adze reads the token again.
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.

@@ -6,6 +6,7 @@ mod metadata;
 mod optional_levels;
 mod precedence;
 mod reference_merge;
+mod reserved;
 mod rows;
 mod steps;
 mod symbols;
@@ -44,7 +45,7 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, None)?.0)
+    Ok(build_table(grammar, first_follow, None)?.table)
 }
 
 /// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
@@ -61,21 +62,35 @@ pub fn build_lr1_automaton_with_steps(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, Some((steps, interference)))?.0)
+    Ok(build_table(grammar, first_follow, Some((steps, interference)))?.table)
 }
 
-/// As [`build_lr1_automaton_with_steps`], and also return for each state the
-/// first one that Tree-sitter would not tell apart. Behind those follows, for
-/// each state again, the number of trees on top of a stack that Tree-sitter
-/// would have different states for if their symbols differ. The runtime needs
-/// both to choose between unranked readings as Tree-sitter does.
+/// The automaton of an imported grammar.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct ImportedAutomaton {
+    /// Actions, gotos and lexer modes.
+    pub table: ParseTable,
+    /// For each state, the first one that Tree-sitter would not tell apart.
+    /// Behind those follows, for each state again, the number of trees on top
+    /// of a stack that Tree-sitter would have different states for if their
+    /// symbols differ. The runtime needs both to choose between unranked
+    /// readings as Tree-sitter does.
+    pub primary_states: Vec<u16>,
+    /// By lexer mode, the tokens that it reads although no state of the mode
+    /// has an action for them. They are not read as the word token.
+    pub reserved: BTreeMap<u16, BTreeSet<SymbolId>>,
+}
+
+/// As [`build_lr1_automaton_with_steps`], with what else the parser of an
+/// imported grammar needs.
 #[doc(hidden)]
 pub fn build_imported_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
     steps: &StepPrecedences,
     interference: &LexicalInterference,
-) -> Result<(ParseTable, Vec<u16>), GLRError> {
+) -> Result<ImportedAutomaton, GLRError> {
     build_table(grammar, first_follow, Some((steps, interference)))
 }
 
@@ -110,7 +125,7 @@ fn build_table(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
     imported: Option<(&StepPrecedences, &LexicalInterference)>,
-) -> Result<(ParseTable, Vec<u16>), GLRError> {
+) -> Result<ImportedAutomaton, GLRError> {
     // Result zero is reserved, and `u16::MAX` marks a missing result.
     let most = usize::from(u16::MAX) - 1;
     if grammar.externals.len() > most {
@@ -283,6 +298,16 @@ fn build_table(
         twins::primary_states(grammar, steps, &merger, &groups, &reference_states)
     });
     let state_count = action_table.len();
+    let reserved = steps.map(|steps| {
+        reserved::unused_columns(
+            grammar,
+            steps,
+            &merger,
+            &groups,
+            &reference_states,
+            &action_table,
+        )
+    });
 
     // Augmentation supplies the accept action when S' -> S • meets EOF, so no
     // further EOF reductions are needed here.
@@ -308,7 +333,18 @@ fn build_table(
     normalize_action_table(&mut action_table);
 
     let index_to_symbol = column_symbols;
-    let lex_modes = lex_modes::build_lex_modes(&action_table, &external_scanner_states);
+    let reserved = reserved.unwrap_or_default();
+    let lex_modes = lex_modes::build_lex_modes(&action_table, &external_scanner_states, &reserved);
+
+    let mut by_mode: BTreeMap<u16, BTreeSet<SymbolId>> = BTreeMap::new();
+    for (mode, columns) in lex_modes.iter().zip(&reserved) {
+        let symbols = columns
+            .iter()
+            .filter_map(|column| index_to_symbol.get(*column));
+        if !columns.is_empty() {
+            by_mode.entry(mode.lex_state).or_default().extend(symbols);
+        }
+    }
 
     let mut table = ParseTable {
         action_table,
@@ -340,7 +376,11 @@ fn build_table(
     // Auto-detect GOTO indexing mode
     table.detect_goto_indexing();
 
-    Ok((table, primary_states.unwrap_or_default()))
+    Ok(ImportedAutomaton {
+        table,
+        primary_states: primary_states.unwrap_or_default(),
+        reserved: by_mode,
+    })
 }
 
 /// Resolve one cell by the level that each rule declares.

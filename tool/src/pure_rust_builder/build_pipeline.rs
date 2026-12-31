@@ -40,7 +40,11 @@ pub(super) struct BuildPipeline {
 
 // The table owns its own copy of all retained source expressions. An imported
 // grammar also has the states that Tree-sitter would not tell apart.
-pub(super) struct BuildTable(pub(super) ParseTable, Option<Vec<u16>>);
+pub(super) struct BuildTable(pub(super) ParseTable, Option<ImportedStates>);
+
+/// What the parser of an imported grammar needs beside its table: the states
+/// that Tree-sitter would not tell apart, and the reserved words by lexer mode.
+type ImportedStates = (Vec<u16>, BTreeMap<u16, BTreeSet<SymbolId>>);
 
 impl Drop for BuildTable {
     fn drop(&mut self) {
@@ -392,12 +396,12 @@ impl BuildPipeline {
                     steps.rivals = adze_tablegen::lexer_gen::keyword_rivals(grammar);
                 }
                 build_imported_automaton(grammar, first_follow, &steps, &interference)
-                    .map(|(table, primary_states)| (table, Some(primary_states)))
+                    .map(|built| (built.table, Some((built.primary_states, built.reserved))))
             }
             None => build_lr1_automaton(grammar, first_follow).map(|table| (table, None)),
         };
         match table {
-            Ok((table, primary_states)) => {
+            Ok((table, imported)) => {
                 // The ABI reserves column zero for EOF. A manually authored
                 // grammar may already use public ID zero. In that case keep
                 // the automaton's distinct EOF ID and its original column.
@@ -426,7 +430,7 @@ impl BuildPipeline {
                 if self.steps.is_some() {
                     check_contested_scanner(&normalized, grammar)?;
                 }
-                Ok(BuildTable(normalized, primary_states))
+                Ok(BuildTable(normalized, imported))
             }
             Err(e) => {
                 eprintln!(
@@ -685,7 +689,9 @@ impl BuildPipeline {
         };
         let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
         let builder = match &table.1 {
-            Some(states) => builder.with_primary_states(states),
+            Some((states, reserved)) => {
+                (builder.with_primary_states(states)).with_reserved(reserved)
+            }
             None => builder,
         };
         let builder = match &self.steps {

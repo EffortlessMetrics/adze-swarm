@@ -58,6 +58,12 @@ pub struct StepPrecedences {
     /// Extras with parts: the token that opens one, and the rule to parse
     /// from there. The rule covers the opening token again.
     pub structured_extras: Vec<(SymbolId, SymbolId)>,
+    /// The `reserved` sets: tokens that are never read as the word token, not
+    /// even where the grammar has no use for them.
+    pub reserved: Vec<BTreeSet<SymbolId>>,
+    /// The set for a child, by production and position. The first one holds
+    /// for any other child.
+    pub reserved_steps: BTreeMap<(ProductionId, usize), usize>,
     /// Children whose alias Tree-sitter takes as the symbol's own name, because
     /// the symbol never appears without one. Its states do not keep such an
     /// alias apart.
@@ -89,6 +95,13 @@ impl StepPrecedences {
             && self.repetitions.contains(&rule.lhs)
     }
 
+    /// The `reserved` sets of the children from `position` on, each with its
+    /// place behind that. Children with the first set are left out.
+    pub(super) fn sets_from(&self, id: ProductionId, position: usize) -> Vec<(usize, usize)> {
+        let sets = self.reserved_steps.range((id, position)..=(id, usize::MAX));
+        sets.map(|((_, at), set)| (at - position, *set)).collect()
+    }
+
     /// Whether two productions rank alike once the dot is at `position`. The
     /// step before the dot still counts.
     pub(super) fn agree_from(
@@ -103,6 +116,7 @@ impl StepPrecedences {
             (
                 production.map_or(0, |known| known.dynamic),
                 steps.unwrap_or_default(),
+                self.sets_from(id, position),
             )
         };
         rank(left) == rank(right)

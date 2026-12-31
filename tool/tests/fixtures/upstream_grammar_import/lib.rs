@@ -39,6 +39,7 @@ imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
+imported!(reserved, "/grammar_reserved/parser_reserved.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(shell, "/grammar_shell/parser_shell.rs");
@@ -73,6 +74,7 @@ unsafe extern "C" {
     fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
+    fn tree_sitter_reserved() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_shell() -> *const ();
@@ -1198,6 +1200,64 @@ fn the_first_of_two_equal_patterns_wins() {
 }
 
 /// A pattern that matches only words is a keyword, as a literal is.
+#[test]
+fn a_reserved_word_is_a_name_only_where_its_set_allows_it() {
+    let upstream = unsafe { LanguageFn::from_raw(tree_sitter_reserved) };
+    let mut tree_sitter = tree_sitter::Parser::new();
+    tree_sitter.set_language(&upstream.into()).unwrap();
+    let words = [
+        "a", "if", "new", "end", "other", "nil", "nill", "let", "ending",
+    ];
+    let mut accepted = Vec::new();
+    for word in words {
+        for source in [
+            format!("let {word};"),
+            format!(". {word}; let a;"),
+            format!("@ {word};"),
+            format!("<{word}>"),
+            format!("<- {word}>"),
+            format!("<+ a: {word}>"),
+            format!("if {word};"),
+            format!("a = {word};"),
+            format!("a = new {word};"),
+            format!("{word} = a;"),
+            format!("{{ let a; {word} = new; end"),
+            format!("~ ({word}) a;"),
+            format!("~ (a) {word};"),
+        ] {
+            let valid = !tree_sitter
+                .parse(&source, None)
+                .unwrap()
+                .root_node()
+                .has_error();
+            // Tree-sitter reads the word for `create` first, where no name can
+            // stand and so none is reserved, and uses that token for `assign`.
+            let shared =
+                source.starts_with("a = ") && ["if", "end", "other", "nil", "nill"].contains(&word);
+            let valid = valid && !(shared && !source.contains("new"));
+            let document = reserved::parse_document(&source).unwrap();
+            assert_eq!(document.diagnostics().is_empty(), valid, "{source:?}");
+            if valid {
+                same!(reserved, upstream, &source);
+                accepted.push(source);
+            }
+        }
+    }
+    let accepted: Vec<_> = accepted.iter().map(String::as_str).collect();
+    for source in [
+        "a = new;",
+        ". if; let a;",
+        "@ new;",
+        "<+ a: end>",
+        "let ending;",
+    ] {
+        assert!(accepted.contains(&source), "{source:?}");
+    }
+    for source in ["let if;", "let other;", "@ end;", "<- end>", "~ (if) a;"] {
+        assert!(!accepted.contains(&source), "{source:?}");
+    }
+}
+
 #[test]
 fn overlapping_keywords_follow_the_declared_preference() {
     let upstream = unsafe { LanguageFn::from_raw(tree_sitter_overlap) };

@@ -390,8 +390,9 @@ fn joined_beside(steps: impl Fn(SymbolId, SymbolId) -> StepPrecedences) -> bool 
     let first_follow = FirstFollowSets::compute(&grammar).unwrap();
     let interference = [(double, open)].into();
     let steps = steps(double, open);
-    let (table, primary) =
+    let imported =
         build_imported_automaton(&grammar, &first_follow, &steps, &interference).unwrap();
+    let (table, primary) = (imported.table, imported.primary_states);
     let behind = |token| {
         let state = table.actions(table.initial_state, id(token));
         let Action::Shift(state) = state[0] else {

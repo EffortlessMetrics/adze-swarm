@@ -94,6 +94,12 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- Imported grammars follow their `reserved` word sets, as Tree-sitter does.
+  Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
+  JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
+  between two readings, valid input could give the wrong one, as for `c = new;`
+  in SystemVerilog. A reserved word that is no token of the grammar is an error
+  when the parser is built (#876).
 - Imported grammars choose between equal readings as Tree-sitter does where
   repetitions meet, as in `static const a;` of a D-like grammar (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
