@@ -33,6 +33,10 @@ complete-IR construction agree because both project the same tablegen
 authority; only ABI-only documents (no sidecar) return
 `ChildValidationError::SchemaUnavailable` from `validate_children`.
 
+With `glr`, a tree can keep a hidden rule as a node, such as the helper of an
+optional part. The schema has no entry for such a helper. Its children, and the
+fields on them, count for the node around it, in `validate_fields` as well.
+
 Generated `parse_document` binds its descriptor automatically. Both deterministic
 LR and GLR document construction receive the same validated schema source,
 including documents containing diagnostics or synthetic failure roots. Consumers

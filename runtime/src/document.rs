@@ -879,12 +879,15 @@ impl SyntaxTree {
     /// name must carry recorded schema facts for the parent node's grammar
     /// kind. Names absent from the language field table are rejected as unknown
     /// fields. Genuinely positional children (no field name or id) are skipped.
+    /// A field inside a hidden rule, such as the helper of an optional part,
+    /// may also be granted to the node around that rule.
     /// Structural symmetry is out of scope here; run [`validate`](Self::validate)
     /// for the node/edge/parent diagnosis.
     pub fn validate_fields(&self, language: &LanguageMetadata) -> Result<(), FieldValidationError> {
         if language.field_schema_availability == FieldSchemaAvailability::Unavailable {
             return Err(FieldValidationError::SchemaUnavailable);
         }
+        let mut around = None;
         for (edge_index, edge) in self.edges.iter().enumerate() {
             let parent = edge.parent_id;
             let child = edge.child_id;
@@ -918,6 +921,17 @@ impl SyntaxTree {
             if language.field_semantics(owner, field_name).is_some() {
                 continue;
             }
+            let around = around
+                .get_or_insert_with(|| self.nodes_around_hidden_rules(language))
+                .get(parent.as_usize())
+                .and_then(|&node| self.node_record(node));
+            if around.is_some_and(|record| {
+                language
+                    .field_semantics(record.grammar_id(), field_name)
+                    .is_some()
+            }) {
+                continue;
+            }
             if language.field_name_is_known(field_name) {
                 return Err(FieldValidationError::FieldNotGranted {
                     edge_index,
@@ -938,7 +952,78 @@ impl SyntaxTree {
         Ok(())
     }
 
+    /// For each node, the node that takes the place of the hidden rules around
+    /// it, or the node itself if it is no hidden rule.
+    fn nodes_around_hidden_rules(&self, language: &LanguageMetadata) -> Vec<NodeId> {
+        let mut around: Vec<NodeId> = Vec::with_capacity(self.nodes.len());
+        for index in 0..self.nodes.len() {
+            let node = NodeId::new(index);
+            let hidden = self
+                .node_record(node)
+                .is_some_and(|record| language.is_hidden_rule(record.grammar_id()));
+            // Nodes are in preorder, so the entry of a parent is known.
+            let above = self
+                .parent_id(node)
+                .filter(|_| hidden)
+                .and_then(|parent| around.get(parent.as_usize()).copied());
+            around.push(above.unwrap_or(node));
+        }
+        around
+    }
+
+    /// The children of a node that carry no field. The children of a hidden
+    /// rule stand in its place, as in the schema.
+    fn unfielded_children(
+        &self,
+        language: &LanguageMetadata,
+        parent: NodeId,
+    ) -> Vec<(NodeId, SymbolId)> {
+        let edges = |node: NodeId| {
+            let range = self.node_record(node).map(|record| record.edge_range());
+            range
+                .and_then(|range| self.edges.get(range.as_range()))
+                .unwrap_or_default()
+        };
+        let mut unfielded = Vec::new();
+        let mut open = vec![edges(parent).iter()];
+        while let Some(level) = open.last_mut() {
+            let Some(edge) = level.next() else {
+                open.pop();
+                continue;
+            };
+            if edge.field_id.is_some() || edge.unresolved_field_name.is_some() {
+                continue;
+            }
+            let child = edge.child_id;
+            let Some(record) = self.node_record(child) else {
+                continue;
+            };
+            // Extras (e.g. whitespace) are not RHS children; they ride along
+            // as unfielded edges but carry no child grant. Error nodes are
+            // recovery artifacts with a synthetic kind; their subtrees are
+            // visited as their own parents.
+            if record.flags().is_extra() || record.flags().is_error() {
+                continue;
+            }
+            let actual = record.grammar_id();
+            // A corrupt child link can form a cycle.
+            if language.is_hidden_rule(actual) && open.len() <= self.nodes.len() {
+                open.push(edges(child).iter());
+                continue;
+            }
+            // Anonymous tokens (e.g. "-") are not named children: canonical
+            // child facts are named-only.
+            if language.symbol(actual).is_some_and(|kind| !kind.is_named()) {
+                continue;
+            }
+            unfielded.push((child, actual));
+        }
+        unfielded
+    }
+
     /// Validate unfielded children against canonical child facts.
+    ///
+    /// Children of a hidden rule count for the node around it.
     ///
     /// Field-carrying edges are the field consumer's scope; every other
     /// edge must name a kind admitted by the owner's `children` (directly
@@ -964,42 +1049,11 @@ impl SyntaxTree {
                 continue;
             }
             let owner = record.grammar_id();
-            let mut unfielded: Vec<(NodeId, SymbolId)> = Vec::new();
-            for edge_index in record.edge_range().as_range() {
-                let Some(edge) = self.edges.get(edge_index) else {
-                    continue;
-                };
-                if edge.field_id.is_some() || edge.unresolved_field_name.is_some() {
-                    continue;
-                }
-                let child = edge.child_id;
-                let Some(child_record) = self.node_record(child) else {
-                    continue;
-                };
-                // Extras (e.g. whitespace) are not RHS children; they ride
-                // along as unfielded edges but carry no child grant.
-                if child_record.flags().is_extra() {
-                    continue;
-                }
-                // Anonymous tokens (e.g. "-") are not named children:
-                // canonical child facts are named-only, so they carry no
-                // child grant and do not count toward required/multiple.
-                if language
-                    .symbol(child_record.grammar_id())
-                    .is_some_and(|kind| !kind.is_named())
-                {
-                    continue;
-                }
-                // Error nodes are recovery artifacts, not RHS children:
-                // their synthetic kind carries no child grant and they do
-                // not count toward `required`/`multiple`, just as extras
-                // do not. Their subtrees are visited as their own parents
-                // below and skipped by the error-parent rule there.
-                if child_record.flags().is_error() {
-                    continue;
-                }
-                unfielded.push((child, child_record.grammar_id()));
+            // Checked with the node around it, or held by a field.
+            if language.is_hidden_rule(owner) && language.child_semantics(owner).is_none() {
+                continue;
             }
+            let unfielded = self.unfielded_children(language, parent);
             let Some(facts) = language.child_semantics(owner) else {
                 if record.flags().is_error()
                     || record.flags().is_missing()
@@ -1726,6 +1780,13 @@ impl LanguageMetadata {
     /// Whether `candidate` is `supertype` itself or one of its subtypes.
     pub fn is_subtype_of(&self, candidate: SymbolId, supertype: SymbolId) -> bool {
         candidate == supertype || self.subtypes(supertype).contains(&candidate)
+    }
+
+    /// Whether this is a rule without a node type of its own, such as the
+    /// helper for an optional part. A supertype has one.
+    fn is_hidden_rule(&self, symbol: SymbolId) -> bool {
+        self.symbol(symbol)
+            .is_some_and(|kind| !kind.is_visible() && !kind.is_terminal() && !kind.is_supertype())
     }
 
     /// Return whether any node kind in the schema is granted this field name.
@@ -4028,6 +4089,57 @@ mod tests {
         assert!(matches!(
             many.validate_children(),
             Err(ChildValidationError::TooManyChildren { owner, .. }) if owner == SymbolId(11)
+        ));
+    }
+
+    #[test]
+    fn children_of_a_hidden_rule_count_for_the_node_around_it() {
+        use adze_ir::{ProductionId, Rule, Symbol};
+        let mut grammar = child_schema_grammar();
+        // sign -> _tail, _tail -> num
+        for (id, name, rhs) in [
+            (15u16, "_tail", Symbol::Terminal(SymbolId(1))),
+            (16, "sign", Symbol::NonTerminal(SymbolId(15))),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+            grammar.add_rule(Rule {
+                lhs: SymbolId(id),
+                rhs: vec![rhs],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(id),
+            });
+        }
+        let node = |symbol: u16, children: Vec<ParseNode>| ParseNode {
+            symbol: SymbolId(symbol),
+            symbol_id: SymbolId(symbol),
+            start_byte: 0,
+            end_byte: 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children,
+        };
+        let check = |tail: Vec<ParseNode>| {
+            AdzeDocument::from_parse_result(
+                "1",
+                node(16, vec![node(15, tail)]),
+                0,
+                "child-fixture",
+                &grammar,
+                &ParseTable::default(),
+            )
+            .validate_children()
+        };
+        assert_eq!(check(vec![node(1, vec![])]), Ok(()));
+        assert!(matches!(
+            check(vec![node(2, vec![])]),
+            Err(ChildValidationError::ChildNotGranted { owner, actual, .. })
+                if owner == SymbolId(16) && actual == SymbolId(2)
+        ));
+        assert!(matches!(
+            check(vec![]),
+            Err(ChildValidationError::MissingRequiredChild { owner, .. }) if owner == SymbolId(16)
         ));
     }
 

@@ -132,6 +132,10 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- With `glr`, `validate_fields` and `validate_children` accept a valid document
+  whose tree keeps the helper node of an optional part. They reported
+  `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
+  are unchanged (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
