@@ -1199,8 +1199,8 @@ default_pr = false
 blocking = false
 expensive = true
 runner = "macos_26"
-# Measured on 2026-12-31. The planner applies the platform multiplier.
-base_lem = 10
+# Two runs on 2026-12-31 took 5 and 4 minutes. The planner applies the platform multiplier.
+base_lem = 5
 owner = "release/product"
 intent = "Find macOS-only failures before a release without paying for them in normal work."
 failure_mode = "A release fails on macOS when it is installed, builds a first project or links a C or C++ scanner."
