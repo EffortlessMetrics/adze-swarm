@@ -10,7 +10,7 @@ use super::graph::{Arrival, Head, HeadShapes, Mark, Shapes};
 use super::nodes::NodeId;
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, Scan, leaf_actions,
+    Parked, Scan, leaf_actions, some_mode_reads_text,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -975,6 +975,7 @@ impl Driver<'_> {
                 && unscanned.iter().all(|(_, own)| own.is_none())
                 && let Some(scanner) = search.scanner.as_deref_mut()
             {
+                let mut elsewhere = None;
                 unscanned.retain(|(index, _)| {
                     let (Some(head), Some(&top)) = (state.heads.get(*index), tops.get(*index))
                     else {
@@ -984,6 +985,10 @@ impl Driver<'_> {
                     let Some((token, after)) = any else {
                         return true;
                     };
+                    let read = |mode| (search.lexer)(search.input, pos, mode, false).ok();
+                    if *elsewhere.get_or_insert_with(|| some_mode_reads_text(self.tables, read)) {
+                        return true;
+                    }
                     scans.push((token, *index, after));
                     false
                 });

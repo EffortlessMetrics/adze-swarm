@@ -23,7 +23,7 @@ use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Position, scanner state and parser state of a read.
 type Place = (u32, u32, u16);
@@ -107,6 +107,25 @@ impl Live<'_> {
         best
     }
 
+    /// Whether the lexer finds a fixed text at `at` in some state. Patterns
+    /// of other states clash more often, so Tree-sitter keeps them apart.
+    fn lexes_text_elsewhere(&self, table: &ParseTable, at: u32) -> bool {
+        let modes: HashSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
+        let mode = |lex_state| LexMode {
+            lex_state,
+            external_lex_state: 0,
+        };
+        let mut modes = modes.into_iter().map(mode);
+        modes.any(|mode| {
+            let token = self.lex_in(mode, at);
+            let mut symbols = table.symbol_metadata.iter();
+            let known = token.and_then(|token| {
+                symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind)
+            });
+            known.is_some_and(|symbol| symbol.is_visible && !symbol.is_named)
+        })
+    }
+
     fn lex_in(&self, mode: LexMode, at: u32) -> Option<NextToken> {
         let trivia = Trivia::new(self.adjacency, Extras::Return);
         let skipped = |symbol, span| self.extras.lexed(self.input, symbol, span);
@@ -152,6 +171,8 @@ impl Live<'_> {
                 // `ts_parser__lex` in error mode: any token of the scanner.
                 let any = vec![true; states.table.external_token_count];
                 scanned = self.scan(states, state, at, (first, &any));
+                // Tree-sitter's lexer also reads texts that other states can use.
+                scanned = scanned.filter(|_| !self.lexes_text_elsewhere(states.table, at));
             }
         }
         let (token, after) = match scanned {

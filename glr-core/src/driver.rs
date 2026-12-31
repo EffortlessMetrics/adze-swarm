@@ -156,8 +156,32 @@ enum Scan {
     Valid,
     /// All of them. Tree-sitter asks like this once more when neither the
     /// scanner nor the lexer has found a token. Some scanners only then give
-    /// one that the state has an action for.
+    /// one that the state has an action for. A token that the lexer reads in
+    /// some other state rules this out, see [`some_mode_reads_text`].
     Any,
+}
+
+/// Whether the lexer reads a fixed text in some mode. The lexer states that
+/// Tree-sitter has also read tokens of other states, as long as they do not
+/// clash. So where a state has no use for a stray `}`, Tree-sitter finds it and
+/// never asks the scanner for something else. Patterns clash more often.
+fn some_mode_reads_text(
+    tables: &ParseTable,
+    mut read: impl FnMut(crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
+) -> bool {
+    let is_text = |token: crate::ts_lexer::NextToken| {
+        let mut symbols = tables.symbol_metadata.iter();
+        let known = symbols.find(|symbol| u32::from(symbol.symbol_id.0) == token.kind);
+        known.is_some_and(|symbol| symbol.is_visible && !symbol.is_named)
+    };
+    let mut known: SmallVec<[crate::LexMode; 16]> = SmallVec::new();
+    tables.lex_modes.iter().any(|mode| {
+        let new = !known.contains(mode);
+        if new {
+            known.push(*mode);
+        }
+        new && read(*mode).is_some_and(is_text)
+    })
 }
 
 struct LegacyScanner<E>(E);
@@ -1060,10 +1084,16 @@ impl<'t> Driver<'t> {
                     // A token that another stack reads here is one that Tree-sitter
                     // would find for this stack too, and end it.
                     if candidates.is_empty() && self.tokens_per_stack && unread {
+                        let mut elsewhere = None;
                         for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
                             if let Some(ext) = external_scanner.as_deref_mut()
                                 && let Some((token, post)) =
                                     self.scan_branch(ext, head, top, input, pos, Scan::Any)
+                                && !*elsewhere.get_or_insert_with(|| {
+                                    some_mode_reads_text(self.tables, |mode| {
+                                        internal_lexer(input, pos, mode)
+                                    })
+                                })
                             {
                                 branch_posts.insert(idx, (token, post));
                                 scanned = scanned.or(Some(token));

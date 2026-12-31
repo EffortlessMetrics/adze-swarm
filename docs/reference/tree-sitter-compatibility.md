@@ -355,7 +355,7 @@ range and anonymous token agrees.
 | Python | yes | 120 of 120 files | Nothing in this sample. |
 | PHP | yes | 109 of 109 files | Nothing in this sample. |
 | YAML | yes | 119 of 119 valid files | Nothing in this sample. |
-| Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
+| Lua | yes | 496 of 496 valid files | Nothing in this sample. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
 | Rust | yes | 117 of 117 files | Nothing in this sample. |
 | C | yes | 383 of 383 valid files | Nothing in this sample. |
@@ -372,18 +372,19 @@ range and anonymous token agrees.
 | Haskell | yes | 239 of 239 valid files | Nothing in this sample. |
 | Scala | yes | 196 of 196 valid files | Nothing in this sample. |
 | OCaml | yes | 197 of 197 valid files | Nothing in this sample. |
-| SQL | yes | 49 of 50 valid files | One is refused. This grammar is so large that a name is read as a keyword more often than in Tree-sitter. |
+| SQL | yes | 219 of 219 valid files | Nothing in this sample. |
 | PowerShell | yes | 172 of 172 valid files | Nothing in this sample. |
 | Fortran | yes | 104 of 104 valid files | Nothing in this sample. |
 | D | yes | 50 of 50 valid files | Nothing in this sample. |
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
-| Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
+| Make | yes | 443 of 443 valid files | Nothing in this sample. |
 | Verilog | yes | 468 of 469 valid files | After a `define` without a body, Tree-sitter can read an indented next line as the body. |
 | SystemVerilog | yes | 1,964 of 1,970 valid files | The other six have another tree. None is refused. |
 | Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. |
 | Markdown, inline text | yes | 894 of 894 valid files | Nothing in this sample. Its parser takes [Tree-sitter's own steps](#ties-in-an-imported-grammar). |
+| reStructuredText | yes | 484 of 484 valid files | Accepts text such as `}` in a line before `{::`, which Tree-sitter refuses. |
 
-The Go, JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were
+The Go, JavaScript, Lua, C, C++, C# and Bash rows, and those from Kotlin on, were
 counted with `glr` on source packages of a Linux distribution. Few or no files were at
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.

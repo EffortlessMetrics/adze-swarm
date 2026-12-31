@@ -145,6 +145,13 @@ Changes for the release after 0.10.0.
     the level of that rule decides, as for definitions in jq.
   - No white space is skipped in front of a token that can match nothing, so
     BibTeX refuses `@article{ key}`.
+- In imported grammars, a stray token can no longer hide the text behind it. Kotlin
+  accepted `val x = 1 }` and everything that followed, without an error (#876).
+- Imported grammars without ambiguity keep a token through the reductions in front
+  of it. In Ruby, a word list that goes on after a backslash had an extra word
+  (#876).
+- Another comment can begin behind the blanks of the first one, as in a Lua line of
+  `--  --`. Such a line was an error (#876).
 - Imported grammars choose between equal readings as Tree-sitter does where
   repetitions meet, as in `static const a;` of a D-like grammar (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are

@@ -28,6 +28,8 @@ imported!(json, "/grammar_json/parser_json.rs");
 imported!(again, "/grammar_again/parser_again.rs");
 imported!(behind, "/grammar_behind/parser_behind.rs");
 imported!(twins, "/grammar_twins/parser_twins.rs");
+imported!(lists, "/grammar_lists/parser_lists.rs");
+imported!(strays, "/grammar_strays/parser_strays.rs");
 imported!(bounds, "/grammar_bounds/parser_bounds.rs");
 imported!(breaks, "/grammar_breaks/parser_breaks.rs");
 imported!(
@@ -67,6 +69,8 @@ unsafe extern "C" {
     fn tree_sitter_again() -> *const ();
     fn tree_sitter_behind() -> *const ();
     fn tree_sitter_twins() -> *const ();
+    fn tree_sitter_lists() -> *const ();
+    fn tree_sitter_strays() -> *const ();
     fn tree_sitter_calls() -> *const ();
     fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
@@ -1508,6 +1512,45 @@ fn a_shared_state_reduces_by_the_rule_of_the_parts() {
     // The space rules out a mark, and only a test has another `!`.
     let document = twins::parse_document("[b !c]\n").unwrap();
     assert!(!document.diagnostics().is_empty());
+}
+
+/// A token stays the same through the reductions in front of it, although some
+/// states on the way would read less.
+#[test]
+fn a_token_is_not_read_again_after_a_reduction() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    same!(
+        lists,
+        language,
+        "w(a b \\\n  c)",
+        "w(a \\\n b\\#  c)\n",
+        "a \\\n b",
+    );
+}
+
+/// The rest of the first comment can also match the blanks.
+#[test]
+fn a_comment_can_begin_behind_the_blanks_of_another() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    same!(
+        lists,
+        language,
+        "a\n--  --\nb",
+        "----\n-- -- \n--\n--",
+        "--   --  --\na -- b",
+    );
+}
+
+/// The scanner would end the statement with the rest of the text.
+#[test]
+fn a_stray_token_does_not_hide_the_rest() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_strays) };
+    same!(strays, language, "a\nb (c)\n", "(a)", "a (b (c))\nd");
+    same!(strays, language, "! a (b)\nc", "! a (b) : c\nd (e)");
+    for source in ["a )\nb", "a (b) ) c", "(a ( b\nc"] {
+        let document = strays::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
 }
 
 /// No precedence decides here, only the order in which Tree-sitter works.

@@ -10,6 +10,7 @@
 //! The parser of a grammar imported from Tree-sitter usually keeps 6 readings at
 //! most. It keeps all of them, up to the limit, if you set one, if the text has a
 //! mistake, or in the rare case that the first way does not get to the end.
+//! So does the search that `document.ambiguities()` starts.
 
 use std::cell::Cell;
 
