@@ -1373,6 +1373,12 @@ impl<'t> Driver<'t> {
                 state.heads.clear();
                 continue;
             }
+            if !has_any_real_action && !state.roots.is_empty() {
+                // Other stacks have accepted the input. These had only read
+                // its end again.
+                state.heads.clear();
+                break;
+            }
             if !has_any_real_action {
                 // No stack could use any token. Recover from the first one.
                 let (failed, mut heads) =

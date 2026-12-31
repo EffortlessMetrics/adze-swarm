@@ -1582,6 +1582,9 @@ fn a_reading_asks_the_scanner_again_after_a_reduction() {
         "a - b!;",
         "a - b?;",
         "a - b; c - d!; e - f?;",
+        "{x a. b.",
+        "{x a. b.}---",
+        "{x a. {y b. c.}--- a - b;",
     );
 }
 
