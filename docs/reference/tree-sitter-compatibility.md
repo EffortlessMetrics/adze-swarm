@@ -287,6 +287,10 @@ example, `(a)(b)` is a call and not a cast. The selection reason is
 Tree-sitter's parser handles its stacks, with the same limits. After error
 recovery, or if that takes too many steps, Adze's own order decides.
 
+A score from `prec.dynamic` counts only where Tree-sitter counts it. If a
+hidden rule has one part and the parser has no other choice behind that part,
+Tree-sitter leaves out the rule and its score.
+
 The highest total score still wins first. Tree-sitter can lose that reading,
 because it follows at most 6 stacks and stores 8 ways down from one stack
 entry. Adze keeps it, so the trees differ there. In Go this happens in a
@@ -352,6 +356,7 @@ range and anonymous token agrees.
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
 | Verilog | yes | 468 of 469 valid files | After a `define` without a body, Tree-sitter can read an indented next line as the body. |
+| SystemVerilog | yes | 1,915 of 1,970 valid files | Most of the others differ at `x = new;`, because the import ignores [`reserved` words](#importing-grammarjs). |
 | Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. The grammar for inline text is refused, see below. |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
@@ -359,7 +364,7 @@ with `glr` on source packages of a Linux distribution. Few or no files were at
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-The import refuses three grammars, with an error that names the reason:
+The import refuses two grammars, with an error that names the reason:
 
 - Perl has tokens that can match nothing where its scanner could find a token
   behind the empty one. Tree-sitter's lexer returns the empty token first and
@@ -367,7 +372,6 @@ The import refuses three grammars, with an error that names the reason:
   ask too early. Where no scanner token follows, as in Verilog, such a token is
   accepted, and the tokens that Tree-sitter would not read beside it are not
   read here either.
-- SystemVerilog has a token that is too large for the generated lexer.
 - The inline grammar of Markdown, for emphasis, links and code spans, leaves
   most decisions open and asks its scanner for a different token in each
   reading. Adze would choose another reading than Tree-sitter in about one file

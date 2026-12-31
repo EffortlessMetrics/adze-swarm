@@ -37,6 +37,8 @@ mod fields;
 mod metadata;
 mod parse_tables;
 mod productions;
+#[doc(hidden)]
+pub use productions::drop_skipped_scores;
 mod symbols;
 
 /// Maximum RHS length representable in the generated ABI.

@@ -51,6 +51,14 @@ Changes for the release after 0.10.0.
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
   468 have an equal tree. A grammar is refused only if an external scanner could
   find a token behind the empty one, as in Perl (#876).
+- The import accepts the published grammar of SystemVerilog. The lexer merges
+  equal states before it checks the size of a token, also in patterns with a
+  loop. Of 1,970 real files that Tree-sitter accepts, 1,915 have an equal tree
+  (#876).
+- `prec.dynamic` in an imported grammar has no effect where it has none in
+  Tree-sitter. Tree-sitter leaves out a parser state that can only give a hidden
+  name to what is before it, and with it the score of that rule. Ambiguous input
+  can get another tree than before (#876).
 - The parser of an imported grammar agrees with Tree-sitter in more places. The
   root starts at the first token or comment and no longer covers white space in
   front of it, so its byte range changes for such text. With `glr`, a reading

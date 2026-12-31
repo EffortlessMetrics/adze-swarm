@@ -179,7 +179,10 @@ impl Keywords {
 /// Pairs of a keyword and another token that the word does not relate to in the
 /// same way. If a parser state offers both without the word, Tree-sitter does
 /// not take the first one as a keyword. Dart's `as` is none beside `async*`.
-pub fn keyword_rivals(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
+///
+/// A token in `nullable` is no rival. Adze's lexer returns no empty tokens, so
+/// only Adze offers what follows such a token beside it.
+pub fn keyword_rivals(grammar: &Grammar, nullable: &[SymbolId]) -> BTreeSet<(SymbolId, SymbolId)> {
     let Some(keywords) = Keywords::new(grammar) else {
         return BTreeSet::new();
     };
@@ -189,7 +192,7 @@ pub fn keyword_rivals(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
     let own: Vec<_> = keywords.preferred().collect();
     let mut rivals = BTreeSet::new();
     for &other in grammar.tokens.keys() {
-        if other == keywords.word || keywords.is_candidate(other) {
+        if other == keywords.word || keywords.is_candidate(other) || nullable.contains(&other) {
             continue;
         }
         let rival = keywords.lexemes.get(&other);
@@ -417,6 +420,8 @@ mod tests {
         // Only `as` meets `async*` in another way than the word does, and
         // nothing meets `=`. Tree-sitter leaves out the same words for Dart.
         let expected = BTreeSet::from([(SymbolId(1), SymbolId(3))]);
-        assert_eq!(keyword_rivals(&grammar), expected);
+        assert_eq!(keyword_rivals(&grammar, &[]), expected);
+        // If the rival can be empty, only Adze offers the two together.
+        assert_eq!(keyword_rivals(&grammar, &[SymbolId(3)]), BTreeSet::new());
     }
 }
