@@ -52,6 +52,22 @@ pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyho
     )
 }
 
+/// Tell a reader who brings a Tree-sitter grammar how to use it. Reading it as
+/// Rust would only complain about a quote or a bracket.
+pub(super) fn refuse_tree_sitter_grammar(path: &Path) -> Result<()> {
+    let is_grammar = path
+        .file_name()
+        .is_some_and(|name| name == "grammar.js" || name == "grammar.json");
+    ensure!(
+        !is_grammar,
+        "{} is a Tree-sitter grammar. This command reads grammars written in Rust. To build a parser from a Tree-sitter grammar, call `adze_tool::pure_rust_builder::build_parser_from_grammar_js` or `build_parser_from_grammar_json` in `build.rs`. See {IMPORT_GUIDE}",
+        path.display()
+    );
+    Ok(())
+}
+
+pub(super) const IMPORT_GUIDE: &str = "https://github.com/EffortlessMetrics/adze/blob/main/docs/how-to/import-a-tree-sitter-grammar.md";
+
 struct Input {
     path: PathBuf,
     span: Span,
@@ -192,6 +208,7 @@ impl Loader {
             "Grammar path is not a file: {}",
             path.display()
         );
+        refuse_tree_sitter_grammar(path)?;
         let parent = directory(path);
         let active = ActiveModule {
             file: same_file::Handle::from_path(path)

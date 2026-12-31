@@ -157,9 +157,9 @@ A scanner can save at most 1,024 bytes of state. External scanners stay
 outside the 0.10 core contract ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)).
 
 You can also [import a `grammar.js` file](tree-sitter-compatibility.md#importing-grammarjs).
-The published JSON, Go, JavaScript and Python grammars gave the same trees as
-Tree-sitter on nearly all files compared. JavaScript and Python need their C
-scanner.
+Of 102 published grammars, 101 import. The parsers gave the same trees as
+Tree-sitter on nearly all files compared, for more than 30 languages. Most need
+the `glr` feature, and many need their C scanner. Perl does not work yet.
 
 The [`ts-bridge` utility](language-support.md#importing-tree-sitter-grammars)
 extracts tables from compiled grammars for inspection. Its **Advisory**

@@ -369,7 +369,9 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         code_blocks(&guide, "rust"),
         code_blocks(&guide, "text"),
     );
-    let (&[tables], &[build, program], &[_, printed]) = (&tables[..], &rust[..], &text[..]) else {
+    let (&[tables], &[build, program], &[_, printed, mistake]) =
+        (&tables[..], &rust[..], &text[..])
+    else {
         anyhow::bail!("the guide has other code blocks now, so update this test");
     };
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -398,9 +400,12 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| repository.join("target"), PathBuf::from)
         .join("upstream-grammar-consumer");
-    let output = cargo(path, &["run", "--quiet"])
-        .env("CARGO_TARGET_DIR", target)
-        .output()?;
+    let run = || {
+        cargo(path, &["run", "--quiet"])
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+    };
+    let output = run()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     anyhow::ensure!(output.status.success(), "{stderr}");
     anyhow::ensure!(
@@ -408,6 +413,21 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         "the guide's program has warnings:\n{stderr}"
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), printed);
+
+    // The guide then breaks the input.
+    let (valid, broken) = (
+        r##"r#"{"name": "adze", "tags": [1, 2, true]}"#"##,
+        r##"r#"{"name" "adze"}"#"##,
+    );
+    anyhow::ensure!(
+        program.contains(valid) && guide.contains(r#"`{"name" "adze"}`"#),
+        "the guide has another input now, so update this test"
+    );
+    std::fs::write(path.join("src/main.rs"), program.replace(valid, broken))?;
+    let output = run()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    anyhow::ensure!(!output.status.success(), "the broken input was accepted");
+    assert!(stderr.starts_with(mistake), "{stderr}");
     Ok(())
 }
 
