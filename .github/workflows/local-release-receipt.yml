@@ -352,8 +352,8 @@ jobs:
           step 'cargo test' 0 'test result: ok.' cargo test
           step 'cargo run' 0 "$tree" cargo run --example parse -- "1 + 2 * 3"
           step 'cargo run, invalid input' 1 "" cargo run --example parse -- "1 + @"
-          # Doctor has no toolchain probe for macOS, says so and exits with 3.
-          step doctor 3 'lacks bounded toolchain probes' adze doctor --path .
+          # Doctor has no toolchain probe for macOS, says so and exits with 2.
+          step doctor 2 'lacks bounded toolchain probes' adze doctor --path .
           step check 0 "" adze check src/lib.rs
           step doc 0 "" adze doc src/lib.rs --output docs/grammar.md
           step build 0 "" adze build .
@@ -361,7 +361,7 @@ jobs:
           printf '1 + @' > invalid.txt
           step parse 0 "" adze parse src/grammar.rs input.txt
           step 'parse to JSON' 0 '"schema"' adze parse src/grammar.rs input.txt --output document-json
-          step 'parse invalid input' 0 '"diagnostics"' adze parse src/grammar.rs invalid.txt --output document-json
+          step 'parse invalid input' 0 '"has_error": true' adze parse src/grammar.rs invalid.txt --output document-json
           if [ -n "$failed" ]; then
             echo "Failed:$failed" >&2
             exit 1
