@@ -11,6 +11,10 @@
 //! `tree-sitter-generate` 0.27.3 by Max Brunsfeld, Amaan Qureshi and
 //! contributors, which has the MIT license. See `LICENSE-TREE-SITTER`.
 //!
+//! A class such as `\p{L}` has the characters that the Unicode version of the
+//! `regex-syntax` crate gives it, as in Tree-sitter's generator. A parser that
+//! was generated long ago can differ for characters that are newer than it.
+//!
 //! # Why not convert Adze's own tables
 //!
 //! What recovery does with a mistake depends on details that Adze's tables do
