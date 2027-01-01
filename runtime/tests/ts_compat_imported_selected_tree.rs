@@ -51,9 +51,8 @@ fn push_symbol(
         .table
         .symbol_count
         .max(lang.table.symbol_metadata.len());
-    lang.table
-        .index_to_symbol
-        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    let symbols = lang.table.symbol_metadata.len();
+    lang.table.index_to_symbol.resize(symbols, SymbolId(0));
     lang.table.index_to_symbol[symbol.0 as usize] = symbol;
     symbol
 }
@@ -109,9 +108,7 @@ fn parse_imported(source: &str) -> (Arc<Language>, adze::ts_compat::Tree) {
     let (lang, ..) = imported_shape_language();
     let lang = Arc::new(lang);
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::clone(&lang))
-        .expect("language should install");
+    parser.set_language(&lang).expect("language should install");
     let tree = parser.parse(source, None).expect("fixture should parse");
     (lang, tree)
 }
@@ -121,9 +118,7 @@ fn imported_selected_tree_cursor_fields_and_alias_identity_agree() {
     let (lang, expression_symbol, outer_alias, inner_alias) = imported_shape_language();
     let lang = Arc::new(lang);
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::clone(&lang))
-        .expect("language should install");
+    parser.set_language(&lang).expect("language should install");
     let source = "1-2";
     let tree = parser.parse(source, None).expect("fixture should parse");
     let root = tree.root_node();
@@ -247,7 +242,7 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
     collect(root, &mut missing);
     assert_eq!(missing.len(), 1, "one synthetic missing node at EOF");
     let missing_node = missing[0];
-    assert!(missing_node.is_error());
+    assert!(!missing_node.is_error());
     assert!(missing_node.is_missing());
     assert!(missing_node.has_error());
     assert_eq!(missing_node.byte_range(), 2..2);

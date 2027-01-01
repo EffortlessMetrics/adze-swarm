@@ -540,11 +540,11 @@ fn test_diagnostic_error_is_discoverable_by_compat_descendant_range() {
             .descendant_for_point_range(
                 Point {
                     row: 0,
-                    column: range.start as u32,
+                    column: range.start,
                 },
                 Point {
                     row: 0,
-                    column: range.end as u32,
+                    column: range.end,
                 },
             )
             .unwrap();

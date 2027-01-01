@@ -3,6 +3,7 @@
 //! This submodule keeps parse-table reconstruction separate from grammar,
 //! field, production, symbol, and external-token decoding.
 
+use adze_glr_core::tables::PackedCells;
 use adze_glr_core::{Action, LexMode, ParseRule, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -112,7 +113,7 @@ fn decode_parse_table_inner(
     let symbol_count = lang.symbol_count as usize;
     let tcols = terminal_column_count(lang);
     let (index_to_symbol, symbol_to_index) = decode_symbol_maps(lang, symbol_count);
-    let (mut grammar, symbol_metadata) =
+    let (grammar, symbol_metadata) =
         decode_grammar_and_symbols(lang, &HashMap::new(), &index_to_symbol);
     let rules = decode_parse_rules(lang, &grammar, &index_to_symbol);
     let rid_by_pair = build_reduce_rule_map(&rules);
@@ -138,6 +139,144 @@ fn decode_parse_table_inner(
         &mut action_table,
     );
 
+    let symbols = Symbols {
+        index_to_symbol,
+        symbol_to_index,
+        symbol_metadata,
+        grammar,
+        rules,
+    };
+    let cells = (action_table, goto_table);
+    assemble(lang, explicit_start, symbols, extras_set, cells)
+}
+
+/// Decode a table and keep its cells apart, in the order of the columns. `None`
+/// if the language has parts that only the other form can hold.
+pub(crate) fn decode_packed_parse_table(
+    lang: &'static TSLanguage,
+    start: SymbolId,
+) -> Option<(ParseTable, PackedCells)> {
+    let symbol_count = lang.symbol_count as usize;
+    let tcols = terminal_column_count(lang);
+    let (index_to_symbol, symbol_to_index) = decode_symbol_maps(lang, symbol_count);
+    if lang.large_state_count != 0
+        || lang.small_parse_table.is_null()
+        || lang.small_parse_table_map.is_null()
+        || lang.public_symbol_map.is_null()
+        || lang.lex_modes.is_null()
+        || index_to_symbol.len() != symbol_count
+    {
+        return None;
+    }
+    let nonterminals = symbol_count.checked_sub(tcols)?;
+    let (grammar, symbol_metadata) =
+        decode_grammar_and_symbols(lang, &HashMap::new(), &index_to_symbol);
+    let rules = decode_parse_rules(lang, &grammar, &index_to_symbol);
+
+    let states = lang.state_count as usize;
+    let mut cells = PackedCells::new(tcols, nonterminals, states);
+    // The list that a table needs to skip extras with parts.
+    let stay = cells.list(&[Action::Shift(StateId(0))])?;
+    // The list of each encoded action that a cell has had.
+    let mut lists: Vec<Option<u16>> = vec![None; usize::from(u16::MAX) + 1];
+    let mut first_gotos = Vec::new();
+    let mut gotos = Vec::new();
+    for state in 0..states {
+        let mut row = vec![0; tcols];
+        gotos.clear();
+        // SAFETY: map indexes cover all small states and include a sentinel
+        // offset, which bounds the pairs of this state.
+        let pairs = unsafe {
+            let start = *lang.small_parse_table_map.add(state) as usize;
+            let end = *lang.small_parse_table_map.add(state + 1) as usize;
+            let len = end.checked_sub(start)?;
+            std::slice::from_raw_parts(lang.small_parse_table.add(start), len)
+        };
+        for pair in pairs.chunks_exact(2) {
+            let &[symbol, value] = pair else { continue };
+            let column = usize::from(symbol);
+            let Some(meta) = symbol_metadata.get(column) else {
+                continue;
+            };
+            let Some(cell) = row.get_mut(column) else {
+                if value != 0 {
+                    gotos.push((u16::try_from(column - tcols).ok()?, StateId(value)));
+                }
+                continue;
+            };
+            let list = if value == 0 {
+                // See `decode_small_state_pairs`.
+                if state != 0 || !meta.is_extra {
+                    continue;
+                }
+                stay
+            } else if let Some(known) = lists.get(usize::from(value)).copied().flatten() {
+                known
+            } else {
+                let action = decode_small_action(lang, usize::from(value), rules.len());
+                let list = cells.list(action.as_slice())?;
+                *lists.get_mut(usize::from(value))? = Some(list);
+                list
+            };
+            *cell = if *cell == 0 {
+                list
+            } else {
+                let both = [cells.actions_of(*cell), cells.actions_of(list)].concat();
+                cells.list(&both)?
+            };
+        }
+        if state == 0 {
+            first_gotos = vec![StateId(0); symbol_count];
+            for &(nonterminal, target) in &gotos {
+                *first_gotos.get_mut(tcols + usize::from(nonterminal))? = target;
+            }
+        }
+        cells.push_state(&row, &gotos)?;
+    }
+
+    let symbols = Symbols {
+        index_to_symbol,
+        symbol_to_index,
+        symbol_metadata,
+        grammar,
+        rules,
+    };
+    let extras = symbols.grammar.extras.iter().copied().collect();
+    // The first row tells how GOTO columns are numbered.
+    let mut table = assemble(
+        lang,
+        Some(start),
+        symbols,
+        extras,
+        (Vec::new(), vec![first_gotos]),
+    );
+    table.goto_table = Vec::new();
+    Some((table, cells))
+}
+
+struct Symbols {
+    index_to_symbol: Vec<SymbolId>,
+    symbol_to_index: BTreeMap<SymbolId, usize>,
+    symbol_metadata: Vec<adze_glr_core::SymbolMetadata>,
+    grammar: adze_ir::Grammar,
+    rules: Vec<ParseRule>,
+}
+
+fn assemble(
+    lang: &'static TSLanguage,
+    explicit_start: Option<SymbolId>,
+    symbols: Symbols,
+    extras_set: BTreeSet<SymbolId>,
+    (action_table, goto_table): (Vec<Vec<Vec<Action>>>, Vec<Vec<StateId>>),
+) -> ParseTable {
+    let Symbols {
+        index_to_symbol,
+        symbol_to_index,
+        symbol_metadata,
+        mut grammar,
+        rules,
+    } = symbols;
+    let tcols = terminal_column_count(lang);
     let external_scanner_states = decode_external_scanner_states(lang);
     let nonterminal_to_index = build_nonterminal_to_index(&index_to_symbol, tcols);
     let eof_symbol = decode_eof_symbol(lang, &index_to_symbol);
@@ -788,6 +927,65 @@ mod tests {
     static SPARSE_NAME_ERROR: &[u8] = b"end\0";
     static SPARSE_NAME_TOKEN: &[u8] = b"token\0";
     static SPARSE_NAME_NODE: &[u8] = b"node\0";
+
+    /// Conflicts, states with equal GOTO rows, and public symbol IDs that are
+    /// not the columns.
+    #[cfg(feature = "glr")]
+    #[test]
+    fn packed_cells_answer_as_the_lists_do() {
+        use crate::__private::align_true_glr_parse_table_to_language_symbols as align;
+        use adze_glr_core::tables::Tables;
+
+        let mut language = *sparse_language();
+        // Columns 0 and 1 are terminals, and 2 is a nonterminal.
+        let pairs = [
+            1u16, 2, 1, 0x8001, 2, 1, 0, 0xFFFF, 1, 0x8002, 2, 1, 0, 0xFFFE,
+        ];
+        let offsets = [0u32, 6, 12, 14];
+        let public = [0u16, 77, 11];
+        let mode = crate::pure_parser::TSLexState {
+            lex_state: 0,
+            external_lex_state: 0,
+        };
+        let modes = [mode; 3];
+        language.state_count = 3;
+        language.small_parse_table = pairs.as_ptr();
+        language.small_parse_table_map = offsets.as_ptr();
+        language.public_symbol_map = public.as_ptr();
+        language.lex_modes = modes.as_ptr();
+        // The language borrows from this test, which outlives its use.
+        // SAFETY: neither the language nor its tables leave this function.
+        let language: &'static TSLanguage = unsafe { &*std::ptr::from_ref(&language) };
+
+        let mut whole = decode_parse_table_with_start(language, SymbolId(11));
+        align(language, &mut whole);
+        let (mut rest, mut cells) = decode_packed_parse_table(language, SymbolId(11)).unwrap();
+        align(language, &mut rest);
+        cells.finish();
+        let packed = Tables::packed(&rest, &cells);
+        assert!(rest.action_table.is_empty());
+        assert!(cells.lists().any(|list| list.len() == 2));
+        assert_eq!(
+            packed.actions(StateId(0), SymbolId(1)),
+            [Action::Shift(StateId(2)), Action::Reduce(RuleId(0))]
+        );
+        assert_eq!(packed.goto(StateId(1), SymbolId(2)), Some(StateId(1)));
+        for state in (0..5).map(StateId) {
+            for symbol in (0..5).map(SymbolId) {
+                assert_eq!(packed.actions(state, symbol), whole.actions(state, symbol));
+                assert_eq!(packed.goto(state, symbol), whole.goto(state, symbol));
+            }
+            let row = |tables: Tables<'_>| {
+                let cells = tables.cells(state)?;
+                Some(cells.map(<[Action]>::to_vec).collect::<Vec<_>>())
+            };
+            assert_eq!(row(packed), row((&whole).into()));
+        }
+        assert_eq!(rest.goto_indexing, whole.goto_indexing);
+        whole.action_table.clear();
+        whole.goto_table.clear();
+        assert_eq!(format!("{rest:?}"), format!("{whole:?}"));
+    }
 
     /// Large languages have over ten million cells, so empty room counts.
     #[test]

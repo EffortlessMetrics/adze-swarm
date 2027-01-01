@@ -126,7 +126,7 @@ impl Fixture {
     ) {
         assert_eq!(document.source_text(), source);
         let ts = Tree::from_document(
-            Language::from_ts_language(document.language().name(), language).into(),
+            Language::from_ts_language(document.language().name(), language),
             document,
         );
         assert_eq!(

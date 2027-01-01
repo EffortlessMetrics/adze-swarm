@@ -136,4 +136,18 @@ impl NativeLanguageIdentityV1 {
         table.grammar.document_start_symbol = Some(SymbolId(self.document_start));
         table
     }
+
+    /// The same table with its cells apart, if they can be packed.
+    pub(crate) fn decode_packed(
+        &self,
+        language: &'static TSLanguage,
+    ) -> Option<(
+        adze_glr_core::ParseTable,
+        adze_glr_core::tables::PackedCells,
+    )> {
+        let start = SymbolId(self.analysis_start);
+        let (mut table, cells) = crate::decoder::decode_packed_parse_table(language, start)?;
+        table.grammar.document_start_symbol = Some(SymbolId(self.document_start));
+        Some((table, cells))
+    }
 }

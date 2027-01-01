@@ -4,7 +4,7 @@
 
 use adze::ts_compat::{Parser, Point, Tree};
 
-fn point(row: u32, column: u32) -> Point {
+fn point(row: usize, column: usize) -> Point {
     Point { row, column }
 }
 

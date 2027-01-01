@@ -13,7 +13,7 @@ use super::{
     Parked, Scan, Skipped, leaf_actions, some_mode_reads_text,
 };
 use crate::forest_view::Forest;
-use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
+use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_candidate};
 use crate::parse_forest::ERROR_SYMBOL;
 use crate::ts_lexer::NextToken;
 use crate::{Action, LexMode, StateId, SymbolId};
@@ -725,7 +725,7 @@ impl Driver<'_> {
             stopped: 0,
         };
         let nodes = (input.len() / 10).max(64);
-        let mut state = GlrState::new(self.tables, input.len(), nodes, start_state);
+        let mut state = GlrState::new(&self.tables, input.len(), nodes, start_state);
         let mut pos = self.first_byte;
         let mut zero_width = 0;
         let mut frontier = Frontier::default();
@@ -1135,7 +1135,7 @@ impl Driver<'_> {
                         return true;
                     };
                     let read = |mode| (search.lexer)(search.input, pos, mode, false).ok();
-                    if *elsewhere.get_or_insert_with(|| some_mode_reads_text(self.tables, read)) {
+                    if *elsewhere.get_or_insert_with(|| some_mode_reads_text(&self.tables, read)) {
                         return true;
                     }
                     scans.push((token, *index, after));
@@ -1226,7 +1226,7 @@ impl Driver<'_> {
                 .iter()
                 .filter_map(|(index, _)| tops.get(*index).copied())
                 .collect();
-            let first = select_global_lexical_candidate(self.tables, &candidates, &users)?.token;
+            let first = select_candidate(self.tables, &candidates, &users)?.token;
             let (shorter, sharing): (Vec<_>, Vec<_>) = unread
                 .into_iter()
                 .partition(|(_, own)| own.is_some_and(|own| self.waits(input, first, own)));

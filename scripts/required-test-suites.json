@@ -65,6 +65,8 @@
     "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error"
   ],
   "generated-compat": [
+    "a_cloned_language_shares_its_tables_until_it_changes",
+    "bytes_that_are_not_utf8_keep_all_positions",
     "comment_extra_is_an_upstream_only_grammar_capability",
     "debug_output_names_the_kind_and_the_place",
     "generated_arithmetic_respects_the_typed_precedence_tree",
