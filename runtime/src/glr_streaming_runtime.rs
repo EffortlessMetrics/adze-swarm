@@ -5,8 +5,7 @@
 
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
-    AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    compare_subtrees, selection_entries, subtree_selection_key,
+    AlternativeSummary, AmbiguitySummary, SelectionReason, compare_subtrees, selection_entries,
 };
 use crate::glr_streaming_internal_lexer::{
     CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate, driver_extra,
@@ -933,14 +932,14 @@ fn materialize_roots_with_extras(
         // larger than the selected one. Always visit two.
         let mut visits = 0usize;
         let mut nodes = 0usize;
-        let mut alternatives = Vec::new();
-        // Keys can be long, so do not hash them again as the map grows.
-        let mut known =
-            std::collections::HashMap::with_capacity(trees.min(Driver::MAX_ACTIVE_STACKS));
+        // Different parses in canonical order, each with the order in which it
+        // was found. They share most of their subtrees, so comparing two of
+        // them is much faster than writing out what distinguishes them.
+        let mut known: Vec<(usize, Arc<Subtree>, AlternativeSummary)> = Vec::new();
         'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
             for index in 0..trees.count()? {
-                if alternatives.len() == Driver::MAX_ACTIVE_STACKS {
+                if known.len() == Driver::MAX_ACTIVE_STACKS {
                     break 'roots;
                 }
                 let Built { tree, stats } = trees.tree(index)?;
@@ -949,46 +948,52 @@ fn materialize_roots_with_extras(
                 if visits > 2 && nodes > MAX_SUMMARY_NODES {
                     break 'roots;
                 }
-                let entry = known.entry((
-                    subtree_selection_key(&tree),
-                    tree.dynamic_prec,
-                    (stats.in_error, stats.cost),
-                    (span.start, span.end),
-                ));
-                let std::collections::hash_map::Entry::Vacant(entry) = entry else {
-                    continue;
-                };
-                entry.insert(alternatives.len());
-                alternatives.push(AlternativeSummary {
-                    index: alternatives.len(),
+                let alternative = AlternativeSummary {
+                    index: 0,
                     root_symbol: tree.node.symbol_id,
                     span: span.start as usize..span.end as usize,
                     dynamic_precedence: tree.dynamic_prec,
                     in_error: stats.in_error,
                     cost: stats.cost,
                     node_count: stats.node_count,
+                };
+                let rank = |of: &AlternativeSummary| {
+                    let span = (of.span.start, of.span.end);
+                    (of.dynamic_precedence, of.cost, of.in_error, span)
+                };
+                let place = known.binary_search_by(|(_, other, summary)| {
+                    compare_subtrees(other, &tree, false)
+                        .then_with(|| rank(summary).cmp(&rank(&alternative)))
                 });
+                if let Err(place) = place {
+                    known.insert(place, (known.len(), tree, alternative));
+                }
             }
         }
-        let mut keys: Vec<_> = known.into_iter().collect();
-        keys.sort_unstable_by_key(|&(_, index)| index);
-        let structural_keys: Vec<_> = keys.into_iter().map(|((key, ..), _)| key).collect();
-        let selected = match ambiguities {
+        let first = match ambiguities {
             Ambiguities::Around(mark) => {
-                let own = |key: &Vec<_>| TreeMark::of(key.iter()) == mark;
-                structural_keys.iter().position(own)
+                let own = |(_, tree, _): &&(_, Arc<Subtree>, _)| {
+                    TreeMark::of(selection_entries(tree)) == mark
+                };
+                known.iter().filter(own).map(|known| known.0).min()
             }
             _ => Some(0),
         };
-        if selected != Some(0) {
+        if first != Some(0) {
             // Tree-sitter dropped the tree that is best here on the way.
             reason = Some(SelectionReason::TreeSitterOrder);
         }
+        let selected = known.iter().position(|known| Some(known.0) == first);
+        let alternatives = known.into_iter().enumerate();
+        let alternatives: Vec<_> = alternatives
+            .map(|(index, (_, _, alternative))| AlternativeSummary {
+                index,
+                ..alternative
+            })
+            .collect();
         let spans = || roots.iter().map(|&root| view.span(root));
         let start = spans().map(|span| span.start).min().unwrap_or(0) as usize;
         let end = spans().map(|span| span.end).max().unwrap_or(0) as usize;
-        let (alternatives, selected) =
-            canonicalize_alternatives(alternatives, structural_keys, selected);
         // Distinct derivations can still describe the same parse; that is
         // not an ambiguity worth reporting.
         (alternatives.len() > 1).then_some(AmbiguitySummary {

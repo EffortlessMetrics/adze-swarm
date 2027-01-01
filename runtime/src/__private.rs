@@ -858,10 +858,8 @@ fn parse_document_unwatched(
     }
 
     let mut token_ends = Vec::new();
-    let crate::pure_parser::ParseResult {
-        root,
-        errors: parser_errors,
-    } = generated_lr_result(input, lang, &mut token_ends)?;
+    let mut run = generated_lr_run(input, lang, &mut token_ends)?;
+    let parser_errors = std::mem::take(&mut run.errors);
 
     let error_count = parser_errors.len();
     let indexed = IndexedSource::new(input);
@@ -869,9 +867,9 @@ fn parse_document_unwatched(
         document_diagnostics_for_parse_errors(&indexed, lang, &parser_errors, &token_ends);
     let start = document_start_symbol(lang, parse_table);
     let synthetic;
-    let nodes = match root {
-        Some(root) => {
-            let mut nodes = document_nodes_from_parsed(&root, lang);
+    let nodes = match run.into_parts(lang) {
+        Some(parts) => {
+            let mut nodes = document_nodes_from_parts(parts, lang);
             // See `wrap_root_in_start_symbol`, which does this for GLR trees.
             let top = nodes.node(nodes.root());
             if top.is_none_or(|top| top.is_error || top.symbol_id != start.id) {
@@ -2034,6 +2032,17 @@ fn generated_lr_result(
     lang: &'static crate::pure_parser::TSLanguage,
     token_ends: &mut Vec<usize>,
 ) -> Result<crate::pure_parser::ParseResult, Vec<crate::errors::ParseError>> {
+    let run = generated_lr_run(input, lang, token_ends)?;
+    Ok(run.into_result(lang, &mut []))
+}
+
+/// [`generated_lr_result`] before its tree is converted.
+#[cfg(feature = "pure-rust")]
+fn generated_lr_run(
+    input: &str,
+    lang: &'static crate::pure_parser::TSLanguage,
+    token_ends: &mut Vec<usize>,
+) -> Result<crate::pure_parser::Run, Vec<crate::errors::ParseError>> {
     let mut parser = crate::pure_parser::Parser::new();
     parser.set_language(lang).map_err(|e| {
         vec![crate::errors::ParseError {
@@ -2044,7 +2053,8 @@ fn generated_lr_result(
         }]
     })?;
 
-    let mut result = parser.parse_bytes_observing(
+    let mut result = parser.run_bytes(
+        lang,
         input.as_bytes(),
         crate::lex::native_callback::LexContext::GeneratedDriver,
         |end| token_ends.push(end),
@@ -2550,7 +2560,7 @@ fn convert_subtree_to_document_node(
     grammar: &adze_ir::Grammar,
 ) -> crate::parser_v4::ParseNode {
     // Bottom-up iterative conversion, matching the deterministic
-    // owner's `document_nodes_from_parsed` bound.
+    // owner's `document_nodes_from_parts` bound.
     let mut frames: Vec<(&crate::subtree::Subtree, Vec<crate::parser_v4::ParseNode>)> =
         vec![(subtree, Vec::with_capacity(subtree.children.len()))];
     loop {
@@ -2752,10 +2762,11 @@ fn convert_parse_node_v4_to_pure(
 }
 
 #[cfg(feature = "pure-rust")]
-fn document_nodes_from_parsed<'a>(
-    root: &crate::pure_parser::ParsedNode,
+fn document_nodes_from_parts<'a>(
+    (root, before, after, nodes): crate::pure_parser::RunParts,
     lang: &'a crate::pure_parser::TSLanguage,
 ) -> crate::document::SourceNodes<'a> {
+    use crate::document::{SourceNode, SourceNodes};
     // Keep the table's own numbering. A field without a readable name has
     // no field name on its nodes either.
     let names: Vec<_> = (0..lang.field_count as u16)
@@ -2764,13 +2775,12 @@ fn document_nodes_from_parsed<'a>(
     let field_names = names.iter().map(|name| name.unwrap_or_default()).collect();
     // A rule of an imported grammar can also require what others skip.
     let exact = lang.is_imported();
-    crate::document::SourceNodes::collect(root, field_names, |node| {
+    let describe = |node: &crate::pure_parser::Subtree| {
         // Preserve error/missing facts (#875) instead of keeping only the
         // recognised grammar symbol and dropping the flag.
         let is_error = node.is_error || node.is_missing;
         let (tag, symbol_id) = document_node_ids(lang, node.symbol, is_error);
-        let mut row =
-            crate::document::SourceNode::new(symbol_id, node.start_byte..node.end_byte, tag.0 == 0);
+        let mut row = SourceNode::new(symbol_id, node.start_byte..node.end_byte, tag.0 == 0);
         row.is_extra = (exact || node.is_extra).then_some(node.is_extra);
         row.field = node
             .field_id
@@ -2780,8 +2790,27 @@ fn document_nodes_from_parsed<'a>(
             .display_alias
             .filter(|_| !is_error)
             .map(|alias| public_symbol_id_for_index(lang, alias.get()));
-        (row, &node.children)
-    })
+        row.with_children(node.children.places())
+    };
+    // The rows keep the order of the parser's table, so a child's row is its
+    // place there. Skipped nodes around the root's own children come after.
+    let below = nodes.all();
+    let around = before.len() + after.len();
+    let mut rows = Vec::with_capacity(below.len() + around + 2);
+    rows.extend(below.iter().chain(&before).chain(&after).map(describe));
+    let mut children = Vec::with_capacity(rows.len() + root.children.places().len() + 1);
+    children.extend(0..rows.len());
+    let mut top = describe(&root);
+    if around > 0 {
+        let first = below.len();
+        let slots = children.len();
+        children.extend(first..first + before.len());
+        children.extend(root.children.places());
+        children.extend(first + before.len()..rows.len());
+        top = top.with_children(slots..children.len());
+    }
+    rows.push(top);
+    SourceNodes::from_rows(rows.len() - 1, rows, children, field_names).without_spares()
 }
 
 #[cfg(feature = "pure-rust")]
@@ -3509,11 +3538,12 @@ mod tests {
             public_symbol_map: public_symbol_map.as_ptr(),
             ..FIELD_LANGUAGE
         };
-        let child = node(2, 1, 2, None, vec![]);
-        let root = node(1, 0, 3, Some(1), vec![child]);
+        let (child, mut root) = crate::pure_parser::work_budget_tests::two_subtrees();
+        root.field_id = Some(1);
 
         // When
-        let converted = document_nodes_from_parsed(&root, &language);
+        let parts = (root, vec![child], Vec::new(), Default::default());
+        let converted = document_nodes_from_parts(parts, &language);
 
         // Then
         let top = converted.root();

@@ -95,6 +95,12 @@ Changes for the release after 0.10.0.
   large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds,
   and need about half the memory on the way. A document takes a quarter less. Apart
   from the exceptions above, trees, messages and ambiguities are the same (#876).
+- Parsers without `glr`, and imported grammars that do not need it, such as CSS,
+  HTML, JSON, Lua and Ruby, take about 30 % less time in optimized builds and a
+  fifth to a third less memory on the way. Trees and messages are the same (#876).
+- Files with syntax errors in an ambiguous imported grammar parse faster. Large C
+  files full of macros take less than half the time, some an eighth. Results are
+  the same (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share

@@ -2,6 +2,7 @@
 //!
 //! These are free functions that don't depend on `Parser`'s private state.
 
+use super::types::Nodes;
 use super::{ParsedNode, Point, Subtree, TSLanguage};
 
 /// Advance a source position point by the bytes in `text`.
@@ -33,27 +34,28 @@ pub(super) fn append_sentinel(source: &[u8]) -> Vec<u8> {
 
 /// Convert an internal [`Subtree`] to a public [`ParsedNode`].
 #[cfg(test)]
-pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLanguage>) -> ParsedNode {
-    subtree_to_node_with(subtree, language, &mut [])
+pub(super) fn leaf_to_node(subtree: Subtree, language: Option<*const TSLanguage>) -> ParsedNode {
+    subtree_to_node_with(subtree, &mut Nodes::default(), language, &mut [])
 }
 
 /// Convert a [`Subtree`], moving in the nodes it takes from an earlier tree.
 pub(super) fn subtree_to_node_with(
     subtree: Subtree,
+    nodes: &mut Nodes,
     language: Option<*const TSLanguage>,
     kept: &mut [Option<ParsedNode>],
 ) -> ParsedNode {
     struct Frame {
         subtree: Subtree,
-        remaining: std::vec::IntoIter<Subtree>,
+        remaining: std::ops::Range<usize>,
         children: Vec<ParsedNode>,
     }
-    let frame = |mut subtree: Subtree| {
-        let children = std::mem::take(&mut subtree.children);
+    let frame = |subtree: Subtree| {
+        let remaining = subtree.children.places();
         Frame {
             subtree,
-            children: Vec::with_capacity(children.len()),
-            remaining: children.into_iter(),
+            children: Vec::with_capacity(remaining.len()),
+            remaining,
         }
     };
     if let Some(node) = take_kept(&subtree, kept) {
@@ -66,7 +68,7 @@ pub(super) fn subtree_to_node_with(
             .expect("root frame exists")
             .remaining
             .next();
-        if let Some(child) = next {
+        if let Some(child) = next.and_then(|place| nodes.take(place)) {
             let node = if let Some(node) = take_kept(&child, kept) {
                 node
             } else if child.children.is_empty() {
@@ -200,7 +202,7 @@ mod tests {
         for symbol in [0, u16::MAX] {
             let subtree = super::Subtree {
                 symbol,
-                children: Vec::new(),
+                children: crate::pure_parser::Children::NONE,
                 start_byte: 0,
                 end_byte: 1,
                 start_point: super::Point { row: 0, column: 0 },
@@ -213,7 +215,7 @@ mod tests {
                 promoted_from: None,
                 reuse: None,
             };
-            let node = super::subtree_to_node(subtree, Some(&language));
+            let node = super::leaf_to_node(subtree, Some(&language));
             assert!(
                 node.is_named(),
                 "valid ABI symbol {symbol} retains named metadata"
@@ -243,7 +245,7 @@ mod tests {
             let language = metadata_language(&flags);
             let subtree = super::Subtree {
                 symbol: 0,
-                children: Vec::new(),
+                children: crate::pure_parser::Children::NONE,
                 start_byte: 0,
                 end_byte: 1,
                 start_point: super::Point { row: 0, column: 0 },
@@ -256,7 +258,7 @@ mod tests {
                 promoted_from: None,
                 reuse: None,
             };
-            let parsed = super::subtree_to_node(subtree, Some(&language));
+            let parsed = super::leaf_to_node(subtree, Some(&language));
             assert_eq!(
                 parsed.is_named(),
                 expected_named,

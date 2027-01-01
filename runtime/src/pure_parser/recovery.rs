@@ -8,6 +8,7 @@
 #[cfg(feature = "glr")]
 use super::Lexer;
 use super::helpers::{advance_point, append_sentinel};
+use super::types::{Children, Nodes};
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 use crate::lex::native_callback::Adjacency;
 use adze_glr_core::driver::{FREE_WORDS, after_lone_quote, free_text_sample};
@@ -103,8 +104,8 @@ pub(super) enum Repair {
 }
 
 /// Whether the first leaf of `node` covers no text, as a scanner's token can.
-fn starts_empty(mut node: &Subtree) -> bool {
-    while let Some(first) = node.children.first() {
+fn starts_empty<'a>(nodes: &'a Nodes, mut node: &'a Subtree) -> bool {
+    while let Some(first) = nodes.children(node.children).first() {
         node = first;
     }
     node.start_byte == node.end_byte
@@ -724,7 +725,9 @@ impl Parser {
             };
             let first = (node.start_byte, node.start_point);
             // An empty token can change the scanner's state at this very place.
-            if first.0 < recovery.settled || first.0 == recovery.settled && starts_empty(node) {
+            if first.0 < recovery.settled
+                || first.0 == recovery.settled && starts_empty(&self.nodes, node)
+            {
                 break;
             }
             if first.0 >= start {
@@ -1426,7 +1429,7 @@ impl Parser {
                 0,
                 Subtree {
                     is_missing: false,
-                    children,
+                    children: self.nodes.add(children),
                     ..node
                 },
             );
@@ -1469,7 +1472,7 @@ pub(super) fn error_node(
 ) -> Subtree {
     Subtree {
         symbol,
-        children: Vec::new(),
+        children: Children::NONE,
         start_byte: bytes.start,
         end_byte: bytes.end,
         start_point: points.start,

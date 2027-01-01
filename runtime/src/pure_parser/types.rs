@@ -9,7 +9,7 @@ use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
 use crate::lex::native_callback::InvalidToken;
 
 /// Stack entry for LR parsing
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct StackEntry {
     pub(super) state: TSStateId,
     pub(super) subtree: Option<Subtree>,
@@ -17,13 +17,16 @@ pub(super) struct StackEntry {
     pub(super) position: usize,
     pub(super) point: Point,
     /// Non-RHS nodes encountered after this semantic stack entry.
-    pub(super) pending: Vec<Subtree>,
+    pub(super) pending: Pending,
     /// One past the last byte that decided this entry and what was skipped
     /// after it. `usize::MAX` when the lexer did not say.
     pub(super) settled: usize,
     /// An error was recorded here, so a later parse must meet it again.
     pub(super) dirty: bool,
 }
+
+/// Skipped nodes after a stack entry. There is rarely more than one.
+pub(super) type Pending = smallvec::SmallVec<[Subtree; 1]>;
 
 impl StackEntry {
     /// The state a parse starts from.
@@ -33,7 +36,7 @@ impl StackEntry {
             subtree: None,
             position,
             point,
-            pending: Vec::new(),
+            pending: Pending::new(),
             settled: 0,
             dirty: false,
         }
@@ -145,11 +148,80 @@ impl ExternalState {
     }
 }
 
+/// Where the children of a [`Subtree`] lie in its [`Nodes`], side by side.
+/// A parse with more nodes than this can count would take 270 GB for them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Children {
+    first: u32,
+    count: u32,
+}
+
+impl Children {
+    pub(crate) const NONE: Self = Self { first: 0, count: 0 };
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.count == 0
+    }
+
+    pub(crate) fn places(self) -> std::ops::Range<usize> {
+        let first = self.first as usize;
+        first..first + self.count as usize
+    }
+}
+
+/// Every node of a parse that has a parent. Nodes that the parser gives up
+/// stay here until the next parse.
+#[derive(Debug, Default)]
+pub(crate) struct Nodes(Vec<Subtree>);
+
+impl Nodes {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn all(&self) -> &[Subtree] {
+        &self.0
+    }
+
+    pub(super) fn children(&self, children: Children) -> &[Subtree] {
+        self.0.get(children.places()).unwrap_or_default()
+    }
+
+    /// Store the children of one node.
+    pub(super) fn add(&mut self, children: impl IntoIterator<Item = Subtree>) -> Children {
+        let first = self.0.len();
+        self.0.extend(children);
+        let short = |place| u32::try_from(place).unwrap_or(u32::MAX);
+        Children {
+            first: short(first),
+            count: short(self.0.len() - first),
+        }
+    }
+
+    /// Add `after` behind the children of `node`.
+    pub(super) fn extend(&mut self, node: &mut Subtree, after: impl IntoIterator<Item = Subtree>) {
+        let mut children: Vec<_> = (node.children.places())
+            .filter_map(|place| self.take(place))
+            .collect();
+        children.extend(after);
+        node.children = self.add(children);
+    }
+
+    /// The node at `place`, which nothing else reads afterwards.
+    pub(crate) fn take(&mut self, place: usize) -> Option<Subtree> {
+        self.0.get_mut(place).map(|node| Subtree {
+            reuse: node.reuse.take(),
+            ..*node
+        })
+    }
+}
+
 /// Internal node representation during parsing
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Subtree {
     pub(crate) symbol: TSSymbol,
-    pub(crate) children: Vec<Subtree>,
+    pub(crate) children: Children,
     pub(crate) start_byte: usize,
     pub(crate) end_byte: usize,
     pub(crate) start_point: Point,
@@ -171,13 +243,13 @@ pub(crate) struct Subtree {
 impl Subtree {
     /// Bring the node of a hidden rule back around the only child that had
     /// replaced it. Returns whether there was one.
-    pub(crate) fn restore_hidden(&mut self) -> bool {
+    pub(crate) fn restore_hidden(&mut self, nodes: &mut Nodes) -> bool {
         let Some(symbol) = self.promoted_from.take() else {
             return false;
         };
         let wrapper = Self {
             symbol,
-            children: Vec::with_capacity(1),
+            children: Children::NONE,
             start_byte: self.start_byte,
             end_byte: self.end_byte,
             start_point: self.start_point,
@@ -192,7 +264,7 @@ impl Subtree {
             reuse: None,
         };
         let only = std::mem::replace(self, wrapper);
-        self.children.push(only);
+        self.children = nodes.add([only]);
         true
     }
 }

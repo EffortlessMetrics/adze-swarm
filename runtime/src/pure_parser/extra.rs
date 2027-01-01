@@ -8,7 +8,9 @@
 use super::helpers::advance_point;
 use super::progress::ProgressBudget;
 use super::timeout::ParseTimeout;
-use super::types::{StackEntry, Subtree};
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+use super::types::Nodes;
+use super::types::{Children, StackEntry, Subtree};
 use super::{Action, Parser, Point, TSLanguage, TSStateId, TSSymbol, Token};
 #[cfg(all(feature = "query", feature = "pure-rust"))]
 use crate::__private::public_symbol_id_for_index;
@@ -70,6 +72,24 @@ impl Parser {
         })
     }
 
+    /// [`Self::extra_start`], which looks through many gotos, once for each symbol.
+    pub(super) fn known_extra_start(
+        &self,
+        known: &mut Vec<(TSSymbol, Option<TSStateId>)>,
+        language: &TSLanguage,
+        symbol: TSSymbol,
+    ) -> Option<TSStateId> {
+        if !self.is_extra_symbol(language, symbol) {
+            return None;
+        }
+        if let Some((_, start)) = known.iter().find(|known| known.0 == symbol) {
+            return *start;
+        }
+        let start = self.extra_start(language, symbol);
+        known.push((symbol, start));
+        start
+    }
+
     /// Parse one extra from `state`. `opening` is the token that was found at
     /// `position`. Returns `None`, and leaves the parser as it was, if the
     /// text is no such extra.
@@ -90,7 +110,7 @@ impl Parser {
         let committed = external.and_then(|external| external.committed.clone());
         self.stack.push(StackEntry::base(state, position, point));
         let found = self.run_extra(language, source, opening, timeout);
-        self.discard_stack_iteratively();
+        self.stack.clear();
         self.stack = outer;
         if found.is_none()
             && let Some(external) = self
@@ -162,8 +182,11 @@ impl Parser {
                 let top = self.stack.pop()?;
                 let mut tree = top.subtree?;
                 // What came last is part of it, see `nested`.
-                tree.children.extend(top.pending);
-                Self::include_child_bounds(&mut tree);
+                if !top.pending.is_empty() {
+                    self.nodes.extend(&mut tree, top.pending);
+                }
+                let children = self.nodes.children(tree.children);
+                Self::include_child_bounds(&mut tree, children);
                 self.stack.pop()?;
                 begins.pop()?;
                 let tree = Subtree {
@@ -220,7 +243,7 @@ impl Parser {
             let (start_byte, start_point) = opened.unwrap_or(start);
             let leaf = Subtree {
                 symbol: token.symbol,
-                children: Vec::new(),
+                children: Children::NONE,
                 start_byte,
                 end_byte: end,
                 start_point,
@@ -344,13 +367,14 @@ impl ExtraParser {
 
     /// Parse the extra that `opening` begins. `scanner` is the state of the
     /// external scanner after that token, and becomes its state after the
-    /// extra. Returns `None` if the text is no such extra.
+    /// extra. Returns `None` if the text is no such extra, else its root and
+    /// the nodes below it.
     pub(crate) fn parse(
         &mut self,
         input: &str,
         opening: &Opening,
         scanner: &mut Option<Vec<u8>>,
-    ) -> Option<Subtree> {
+    ) -> Option<(Subtree, Nodes)> {
         let start = opening.range.start;
         let inside = self.parser.extra_start(self.language, opening.symbol)?;
         if !self.loaded {
@@ -360,6 +384,7 @@ impl ExtraParser {
             self.loaded = true;
         }
         self.parser.invalid_lexer_result = None;
+        self.parser.nodes.clear();
         let lexer = self.parser.lexer.as_mut()?;
         lexer.adjacency.restart(start, false);
         if let Some(external) = &mut lexer.external {
@@ -383,6 +408,6 @@ impl ExtraParser {
         )?;
         let external = self.parser.lexer.as_ref()?.external.as_ref();
         *scanner = external.and_then(|external| external.committed.clone());
-        Some(extra.tree)
+        Some((extra.tree, std::mem::take(&mut self.parser.nodes)))
     }
 }

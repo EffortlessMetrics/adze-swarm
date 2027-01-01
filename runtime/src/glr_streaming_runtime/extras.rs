@@ -510,20 +510,20 @@ impl ExtraReader {
     }
 
     fn read(&self, input: &str, opening: &Opening, scanner: &mut Option<Vec<u8>>) -> Option<usize> {
-        let tree = self.parser.borrow_mut().parse(input, opening, scanner)?;
+        let (tree, nodes) = self.parser.borrow_mut().parse(input, opening, scanner)?;
         let end = tree.end_byte;
-        self.skipped.borrow_mut().insert(converted(tree));
+        self.skipped.borrow_mut().insert(converted(tree, nodes));
         Some(end)
     }
 }
 
 /// Convert a finished node of the LR engine. Its depth follows the input, so
 /// this keeps its own stack.
-fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
+fn converted(root: pure_parser::Subtree, mut nodes: pure_parser::Nodes) -> Arc<Subtree> {
     struct Frame {
         edge: (u16, EdgeAlias, bool),
         node: SubtreeNode,
-        ahead: std::vec::IntoIter<pure_parser::Subtree>,
+        ahead: Range<usize>,
         done: Vec<ChildEdge>,
     }
     let open = |tree: pure_parser::Subtree| {
@@ -539,14 +539,14 @@ fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
                 is_error: tree.is_error,
                 byte_range: tree.start_byte..tree.end_byte,
             },
-            done: Vec::with_capacity(tree.children.len()),
-            ahead: tree.children.into_iter(),
+            done: Vec::with_capacity(tree.children.places().len()),
+            ahead: tree.children.places(),
         }
     };
     let mut parents = Vec::new();
     let mut frame = open(root);
     loop {
-        if let Some(child) = frame.ahead.next() {
+        if let Some(child) = frame.ahead.next().and_then(|place| nodes.take(place)) {
             parents.push(std::mem::replace(&mut frame, open(child)));
             continue;
         }
