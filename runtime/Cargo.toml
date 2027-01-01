@@ -4,13 +4,13 @@ version = "0.10.0"
 edition = "2024"
 rust-version = "1.95.0"
 authors = ["Steven Zimmerman, CPA"]
-description = "Define tree-sitter grammars alongside Rust logic with AST-first parsing"
+description = "Write a grammar as Rust types and get a parser that returns those types"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze"
 readme = "README.md"
 publish = true
-keywords = ["parsing", "codegen", "grammar", "tree-sitter", "glr"]
+keywords = ["parser", "grammar", "tree-sitter", "glr", "ast"]
 categories = ["development-tools", "parsing"]
 include = [
     "Cargo.toml", "LICENSE*", "README*", "src/**", "build.rs", "benches/**", "examples/**",

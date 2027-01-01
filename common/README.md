@@ -1,5 +1,8 @@
 # adze-common
 
+This crate is an internal part of [Adze](https://crates.io/crates/adze). To write
+a parser, start with the `adze` crate.
+
 Shared grammar expansion logic for the Adze macro and tool crates.
 
 This crate is part of the [Adze](https://github.com/effortlessmetrics/adze)

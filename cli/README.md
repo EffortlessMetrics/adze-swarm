@@ -8,7 +8,8 @@ CLI version. It is a user-facing companion to the `adze` runtime and
 `adze-tool` build-time code generation crate.
 
 This crate is part of the [Adze](https://github.com/effortlessmetrics/adze)
-workspace, an AST-first grammar toolchain for Rust.
+workspace, an AST-first grammar toolchain for Rust. To write a grammar, see the
+[`adze`](https://crates.io/crates/adze) crate.
 
 For usage and options, run `adze --help` or `adze <command> --help`.
 The binary shares its name with the runtime library. To build its Rustdoc
