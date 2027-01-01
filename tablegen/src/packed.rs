@@ -72,8 +72,12 @@ pub(crate) fn lex_mode_array(modes: &[adze_glr_core::LexMode]) -> TokenStream {
     let word_count = words.len();
     let words = u16_array(&words);
     quote! {
-        // SAFETY: `TSLexState` is `repr(C)` with two `u16` fields in this order.
-        unsafe { ::core::mem::transmute::<[u16; #word_count], [TSLexState; #count]>(#words) }
+        {
+            // The table is outside the block below, which it would nest in.
+            let words = #words;
+            // SAFETY: `TSLexState` is `repr(C)` with two `u16` fields in this order.
+            unsafe { ::core::mem::transmute::<[u16; #word_count], [TSLexState; #count]>(words) }
+        }
     }
 }
 
