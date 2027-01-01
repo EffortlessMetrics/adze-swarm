@@ -538,9 +538,8 @@ The crate [`adze-engine`](../../engine/README.md) exports the functions of
 [`engine/parity`](../../engine/parity/tests/same_results.rs) compares it with the C
 library 0.27.3 for the JSON grammar: each node, its state and its flags, the
 neighbours of a node, changed ranges after edits, and the matches and mistakes of
-queries. Grammars with a scanner, keywords or conflicts are not covered there. Some
-broken Python and Scala files are known to get another tree, or other parse states
-after an edit. The functions for Wasm and for dot graphs do nothing.
+queries. Grammars with a scanner, keywords or conflicts are not covered there. The
+functions for Wasm and for dot graphs do nothing.
 
 ```bash
 cargo test --locked --manifest-path engine/parity/Cargo.toml

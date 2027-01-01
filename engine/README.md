@@ -80,8 +80,7 @@ cargo test --locked --manifest-path engine/parity/Cargo.toml
 ```
 
 JSON has no scanner of its own, no keywords and no ambiguity, so this says
-little about grammars that do. Some broken Python and Scala files are known to
-get another tree, or other parse states after an edit.
+little about grammars that do.
 
 ## License
 
