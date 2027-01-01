@@ -36,11 +36,6 @@ imported!(
     forked_breaks,
     "/grammar_forked_breaks/parser_forked_breaks.rs"
 );
-imported!(blocks, "/grammar_blocks/parser_blocks.rs");
-imported!(
-    forked_blocks,
-    "/grammar_forked_blocks/parser_forked_blocks.rs"
-);
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
@@ -50,6 +45,11 @@ imported!(notes, "/grammar_notes/parser_notes.rs");
 imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
+imported!(blocks, "/grammar_blocks/parser_blocks.rs");
+imported!(
+    forked_blocks,
+    "/grammar_forked_blocks/parser_forked_blocks.rs"
+);
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(reserved, "/grammar_reserved/parser_reserved.rs");
 imported!(queried, "/grammar_queried/parser_queried.rs");

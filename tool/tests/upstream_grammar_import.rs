@@ -54,11 +54,11 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
+    std::fs::create_dir(path.join("blocks"))?;
     std::fs::create_dir(path.join("parts"))?;
     std::fs::create_dir(path.join("calls"))?;
     std::fs::create_dir(path.join("stars"))?;
     std::fs::create_dir(path.join("breaks"))?;
-    std::fs::create_dir(path.join("blocks"))?;
     let go_dependency = if go {
         "tree-sitter-go = { version = \"=0.25.0\", optional = true }"
     } else {
@@ -138,14 +138,6 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/orders.js"),
         ),
         (
-            "blocks/grammar.js",
-            include_str!("fixtures/upstream_grammar_import/blocks.js"),
-        ),
-        (
-            "blocks/scanner.c",
-            include_str!("fixtures/upstream_grammar_import/blocks_scanner.c"),
-        ),
-        (
             "breaks/grammar.js",
             include_str!("fixtures/upstream_grammar_import/breaks.js"),
         ),
@@ -184,6 +176,14 @@ opt-level = 2
         (
             "parts/scanner.c",
             include_str!("fixtures/upstream_grammar_import/parts_scanner.c"),
+        ),
+        (
+            "blocks/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/blocks.js"),
+        ),
+        (
+            "blocks/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/blocks_scanner.c"),
         ),
         (
             "ties.js",

@@ -207,10 +207,6 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
-- Unfinished text in imported Python and TypeScript grammars, such as
-  `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
-  parse failed with the internal error "too many zero-width tokens" and kept no
-  tree (#875).
 - A query pattern with a field finds its nodes in imported grammars where
   several forms of a rule fit the same children, or where a field holds a
   supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
@@ -275,6 +271,10 @@ Changes for the release after 0.10.0.
   `unsafe` block" and "should have a snake case name" (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
+- Unfinished text in imported Python and TypeScript grammars, such as
+  `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
+  parse failed with the internal error "too many zero-width tokens" and kept no
+  tree (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
   its siblings. The parser could refuse valid input when they were merged
   (#876).
