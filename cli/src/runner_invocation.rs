@@ -1,8 +1,9 @@
 //! Explicit subprocess inputs for the static runner and its dormant cache.
 //!
-//! These four call sites inherit the CLI's cwd and environment and apply only
-//! ordered environment sets. This is deliberately narrower than `Command`:
-//! there is no `env_clear`, removal, raw argument or arbitrary creation option.
+//! A call site either inherits the CLI's cwd and environment and applies ordered
+//! environment sets, or starts in a named directory with only the variables it
+//! lists. This is deliberately narrower than `Command`: there is no single
+//! removal, raw argument or arbitrary creation option.
 //! Linux and Windows use bounded capture and require positive descendant
 //! evidence before reporting a successful runner result. Other platforms
 //! retain the existing output path without claiming those bounds.
@@ -11,7 +12,6 @@ use crate::runner_custody::CapturedOutput;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::fmt;
-#[cfg(any(target_os = "linux", windows))]
 use std::path::PathBuf;
 
 /// Reserved authority boundary for a platform-proved empty execution owner.
@@ -51,6 +51,9 @@ pub(crate) struct RunnerInvocation {
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
     pub(crate) environment: Vec<(OsString, OsString)>,
+    /// Start in this directory with only `environment`. `None` inherits the
+    /// CLI's cwd and environment, including Cargo's configuration discovery.
+    pub(crate) isolated_in: Option<PathBuf>,
 }
 
 /// Choose custody once, before any cache or build operation.
@@ -74,14 +77,16 @@ impl ProcessRunner {
             let request = RunnerRequest {
                 program: invocation.program.clone(),
                 args: invocation.args.clone(),
-                environment: EnvironmentPolicy::Inherit,
+                environment: match invocation.isolated_in {
+                    Some(_) => EnvironmentPolicy::Clear,
+                    None => EnvironmentPolicy::Inherit,
+                },
                 changes: invocation
                     .environment
                     .iter()
                     .map(|(key, value)| EnvironmentChange::Set(key.clone(), value.clone()))
                     .collect(),
-                // Preserve Cargo's inherited cwd/config discovery.
-                cwd: None,
+                cwd: invocation.isolated_in.clone(),
             };
             let captured = crate::runner_windows::capture_with_custody(
                 &request,
@@ -95,11 +100,19 @@ impl ProcessRunner {
             use crate::runner_process::CARGO_RUN_POLICY;
             use crate::runner_warden::WardenRequest;
 
+            // A warden request can only remove variables by name.
+            let withheld = std::env::vars_os()
+                .filter(|_| invocation.isolated_in.is_some())
+                .map(|(name, _)| (name, None));
+            let listed = invocation
+                .environment
+                .iter()
+                .map(|(name, value)| (name.clone(), Some(value.clone())));
             let request = WardenRequest {
                 program: invocation.program.clone(),
                 args: invocation.args.clone(),
-                env: invocation.environment.clone(),
-                cwd: None,
+                env: withheld.chain(listed).collect::<Vec<_>>(),
+                cwd: invocation.isolated_in.clone(),
             };
             capture_warden(&request, CARGO_RUN_POLICY, &self.bootstrap)
                 .map(CapturedOutput::from_warden)
@@ -108,6 +121,9 @@ impl ProcessRunner {
         {
             let mut command = std::process::Command::new(&invocation.program);
             command.args(&invocation.args);
+            if let Some(directory) = &invocation.isolated_in {
+                command.env_clear().current_dir(directory);
+            }
             for (key, value) in &invocation.environment {
                 command.env(key, value);
             }

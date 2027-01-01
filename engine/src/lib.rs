@@ -26,6 +26,7 @@ pub mod language_api;
 pub mod length;
 pub mod node;
 pub mod parser;
+pub mod query;
 pub mod sexp;
 pub mod subtree;
 pub mod tree;

@@ -17,6 +17,7 @@ impl StaticGrammar {
         let content = fs::read_to_string(grammar).map_err(|e| {
             anyhow::anyhow!("Could not read grammar file {}: {}", grammar.display(), e)
         })?;
+        crate::grammar_source::refuse_tree_sitter_grammar(grammar)?;
         let (module, public) = single_top_level_grammar_module(grammar, &content)?;
 
         // A shared CARGO_TARGET_DIR also shares root-package fingerprints,

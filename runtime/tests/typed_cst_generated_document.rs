@@ -181,7 +181,7 @@ fn generated_parse_document_bad_token_message_names_offending_byte() {
 
     let rendered = diagnostic.display_with_source(source).to_string();
     assert!(
-        rendered.contains("@; expected one of: number"),
+        rendered.contains(r#"unexpected token "@", expected one of: number"#),
         "rendered document diagnostic should name the offending byte: {rendered}"
     );
     assert!(
