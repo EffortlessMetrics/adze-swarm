@@ -54,6 +54,12 @@ pub mod flag {
     pub const UNBALANCED: u16 = 1 << 12;
     /// The children are others than those that the facts are about.
     pub const STALE: u16 = 1 << 13;
+    /// A part of a repetition that is fragile for no other reason. Its parse
+    /// state is there, which C does not keep.
+    pub const LIST: u16 = 1 << 14;
+    /// The parser shifted its first token while there were other versions, so
+    /// what is fragile in it depends on the text before it.
+    pub const RIVAL: u16 = 1 << 15;
 }
 use flag::*;
 
@@ -333,10 +339,144 @@ impl Subtree {
     #[must_use]
     pub fn parse_state(self) -> TSStateId {
         if self.is_inline() {
-            (self.0 >> 16) as u16
+            return (self.0 >> 16) as u16;
+        }
+        let header = self.header();
+        if header.flags & LIST != 0 {
+            STATE_NONE
+        } else {
+            header.parse_state
+        }
+    }
+
+    /// The parse state before a node, also if it is a part of a repetition.
+    #[inline]
+    pub(crate) fn list_state(self) -> TSStateId {
+        if self.is_inline() {
+            self.parse_state()
         } else {
             self.header().parse_state
         }
+    }
+
+    /// Whether another tree, which begins at a byte of this one with its
+    /// padding, looks the same as the nodes there. Parse states and the shape of
+    /// repetitions do not count.
+    pub(crate) fn contains_like(self, start: u32, other: Self) -> bool {
+        let mut tree = self;
+        let mut position = 0u32;
+        loop {
+            let is_place = position == start && tree.symbol() == other.symbol();
+            if is_place && tree.total_bytes() == other.total_bytes() && tree.is_like(other) {
+                return true;
+            }
+            let mut next = None;
+            for &child in tree.children() {
+                let end = position.wrapping_add(child.total_bytes());
+                if start < end {
+                    next = Some(child);
+                    break;
+                }
+                position = end;
+            }
+            let Some(child) = next else { return false };
+            tree = child;
+        }
+    }
+
+    /// Whether two trees look the same. See [`Self::contains_like`].
+    pub(crate) fn is_like(self, other: Self) -> bool {
+        // What is left of both, last first, and how many nodes are above it.
+        let (mut left, mut right) = (vec![(self, 0u32)], vec![(other, 0u32)]);
+        let push = |stack: &mut Vec<(Self, u32)>, tree: Self, depth: u32| {
+            stack.extend(tree.children().iter().rev().map(|&child| (child, depth)));
+        };
+        loop {
+            let (Some(&(a, depth)), Some(&(b, other_depth))) = (left.last(), right.last()) else {
+                return left.is_empty() && right.is_empty();
+            };
+            if a == b && depth == other_depth {
+                left.pop();
+                right.pop();
+                continue;
+            }
+            let is_hidden = |tree: Self| !tree.is_visible() && tree.child_count() > 0;
+            if is_hidden(a) || is_hidden(b) {
+                // Here the production only matters for aliases and fields, and
+                // the elements of repetitions have those.
+                // The larger one may contain the other.
+                let sizes = (a.total_bytes(), b.total_bytes());
+                if is_hidden(a) && (!is_hidden(b) || sizes.0 >= sizes.1) {
+                    left.pop();
+                    push(&mut left, a, depth);
+                }
+                if is_hidden(b) && (!is_hidden(a) || sizes.1 >= sizes.0) {
+                    right.pop();
+                    push(&mut right, b, other_depth);
+                }
+                continue;
+            }
+            let facts = |tree: Self| {
+                let flags = tree.flags() & (VISIBLE | NAMED | EXTRA | MISSING);
+                let sizes = (tree.padding(), tree.size());
+                (
+                    tree.symbol(),
+                    flags,
+                    sizes,
+                    tree.production_id(),
+                    tree.error_cost(),
+                )
+            };
+            if depth != other_depth || facts(a) != facts(b) {
+                return false;
+            }
+            left.pop();
+            right.pop();
+            push(&mut left, a, depth + 1);
+            push(&mut right, b, depth + 1);
+        }
+    }
+
+    /// The same tree, but its first token has this parse state.
+    pub(crate) fn with_leaf_state(mut self, state: TSStateId, arena: &mut Arena) -> Self {
+        if self.leaf_parse_state() == state {
+            return self;
+        }
+        let mut place = &raw mut self;
+        // SAFETY: `make_mut` gives the only reference to each node on the way,
+        // and a node that it copies keeps its children.
+        unsafe {
+            loop {
+                let tree = (*place).make_mut(arena);
+                *place = tree;
+                if tree.is_inline() {
+                    (*place).0 = tree.0 & !(0xffff << 16) | u64::from(state) << 16;
+                    break;
+                }
+                let header = tree.header_mut();
+                if header.child_count == 0 {
+                    header.parse_state = state;
+                    break;
+                }
+                header.detail.parent.first_leaf_state = state;
+                place = &raw mut tree.children_mut()[0];
+            }
+        }
+        self
+    }
+
+    /// Whether the parser shifted the first token while there were other
+    /// versions. For a token alone it does not matter.
+    #[inline]
+    pub(crate) fn is_rival(self) -> bool {
+        !self.is_inline() && self.header().flags & RIVAL != 0
+    }
+
+    /// Whether this is a part of a repetition that is fragile for no other
+    /// reason.
+    #[inline]
+    pub(crate) fn is_list(self) -> bool {
+        !self.is_inline() && self.header().flags & LIST != 0
     }
 
     /// `ts_subtree_padding`.
