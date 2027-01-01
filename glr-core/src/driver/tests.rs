@@ -454,6 +454,46 @@ fn recovery_bounds_the_bytes_of_failed_reads() {
     assert!(total < 100_000_000, "{total} bytes");
 }
 
+/// All of the unusable text is pending until some token can be read. Copying it
+/// at every step took minutes here.
+#[test]
+fn recovery_takes_linear_time_on_a_long_run_of_unusable_tokens() {
+    let input = format!("a{}", "c".repeat(200_000));
+    let started = std::time::Instant::now();
+    let parsed = recover(&input).unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(parsed.errors.len(), 1);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// Both readings of `o` stay open to the end, on two stacks that share only the
+/// bottom. Every trial there walked down all of the second one.
+#[test]
+fn recovery_closes_deep_nesting_with_two_readings() {
+    let grammar = GrammarBuilder::new("two_readings")
+        .token("o", "o")
+        .token("c", "c")
+        .token("d", "d")
+        .token("a", "a")
+        .rule("S", vec!["X"])
+        .rule("S", vec!["Y"])
+        .rule("X", vec!["P", "X", "c"])
+        .rule("X", vec!["a", "c"])
+        .rule("Y", vec!["Q", "Y", "d"])
+        .rule("Y", vec!["a", "d"])
+        .rule("P", vec!["o"])
+        .rule("Q", vec!["o"])
+        .start("S");
+    let input = "o".repeat(100_000);
+    let started = std::time::Instant::now();
+    let parsed = recover_in(grammar, &input, |at| at + 1);
+    let errors = match parsed {
+        Ok(parsed) => parsed.errors.len(),
+        Err(failure) => failure.mistakes.len() + 1,
+    };
+    assert_eq!(errors, 1);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
 /// Every token follows many stack links here, so a trial costs far more than
 /// one step for each token.
 #[test]

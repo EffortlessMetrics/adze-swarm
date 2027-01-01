@@ -16,6 +16,9 @@ fn test_block_forms_exact_values() {
         body("{ 1_000 }"),
         Some(Body::Value(Box::new(Expr::Number(1000))))
     );
+    for source in ["{ 1_ }", "{ 1__2 }"] {
+        assert!(parse(source).is_err(), "{source}");
+    }
     for (source, count, value) in [
         ("{ let a = 1; }", 1, None),
         ("{ 1; 2; }", 2, None),

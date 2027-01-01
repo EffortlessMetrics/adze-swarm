@@ -49,7 +49,7 @@ pub mod grammar {
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
         Decimal(#[adze::leaf(pattern = r"\d+\.\d+")] f64),
         Number(
-            #[adze::leaf(pattern = r"\d[\d_]*", try_transform = |s| s.replace('_', "").parse::<i64>())]
+            #[adze::leaf(pattern = r"\d(?:_?\d)*", try_transform = |s| s.replace('_', "").parse::<i64>())]
              i64,
         ),
         Text(#[adze::leaf(pattern = r#""[^"\n]*""#)] String),

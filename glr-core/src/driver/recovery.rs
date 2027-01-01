@@ -10,7 +10,7 @@ use super::graph::{Arrival, Head, HeadShapes, Mark, Shapes};
 use super::nodes::NodeId;
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, Scan, leaf_actions, some_mode_reads_text,
+    Parked, Scan, Skipped, leaf_actions, some_mode_reads_text,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -116,7 +116,7 @@ struct Rejected {
     found: Option<(SymbolId, usize)>,
     start: usize,
     heads: Vec<Head>,
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
 }
 
 /// Stacks beside those in [`GlrState::heads`]. A stack can read a shorter
@@ -214,7 +214,7 @@ struct Undo {
     repeats: usize,
     roots: usize,
     rejected_accept: Option<String>,
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
 }
 
 impl Undo {
@@ -838,7 +838,7 @@ impl Driver<'_> {
         }
         if let Some((pos, parked)) = frontier.ahead.pop_first() {
             state.heads = parked.heads;
-            state.skipped.clear();
+            state.skipped = Skipped::default();
             return Ok(Step::Moved { pos, read });
         }
         let stopped = frontier
@@ -1601,11 +1601,11 @@ impl Driver<'_> {
         steps: &mut usize,
     ) -> Option<Vec<SymbolId>> {
         let undo = Undo::new(state);
-        let depths: FxHashMap<usize, usize> = below
+        let mut depths: FxHashMap<usize, Option<usize>> = below
             .iter()
             .rev()
             .enumerate()
-            .map(|(depth, entry)| (entry.vertex, depth))
+            .map(|(depth, entry)| (entry.vertex, Some(depth)))
             .collect();
         let mut shapes = Shapes::new(&state.graph);
         // The fewest symbols that led to each stack. More of them for the same
@@ -1657,7 +1657,7 @@ impl Driver<'_> {
                 let open = state
                     .heads
                     .first()
-                    .and_then(|head| self.untouched(state, head, &depths))
+                    .and_then(|head| untouched(state, head, &mut depths))
                     .unwrap_or(0)
                     * per_open_entry;
                 let mut symbols = symbols.clone();
@@ -1668,24 +1668,6 @@ impl Driver<'_> {
         }
         undo.restore(state);
         found
-    }
-
-    /// How many entries of the original stack lie below `head`.
-    fn untouched(
-        &self,
-        state: &GlrState,
-        head: &Head,
-        depths: &FxHashMap<usize, usize>,
-    ) -> Option<usize> {
-        let mut at = head.vertex();
-        // Only entries added at this error can come before the original ones.
-        for _ in 0..=CLOSING_STEPS {
-            if let Some(&depth) = depths.get(&at) {
-                return Some(depth);
-            }
-            at = state.graph.first_link(at)?.0;
-        }
-        None
     }
 
     /// The smallest loss, starting with `from` entries, after which the input
@@ -2001,11 +1983,13 @@ impl Driver<'_> {
     ) -> Result<(), GlrError> {
         let chunk = skipped.map(|span| state.nodes.push_skipped(span));
         if lost.is_empty() {
-            state.skipped.extend(chunk);
+            if let Some(chunk) = chunk {
+                state.skipped.push(chunk);
+            }
             return Ok(());
         }
         let mut children: Vec<NodeId> = lost.iter().rev().copied().collect();
-        children.append(&mut state.skipped);
+        children.extend(std::mem::take(&mut state.skipped).into_nodes());
         children.extend(chunk);
         state.heads = vec![Head::new(keep, state.scanner_state())];
         let node = match children.as_slice() {
@@ -2060,6 +2044,33 @@ pub fn after_lone_quote(source: &[u8], start: usize) -> Option<usize> {
 /// Words that only a token for free text reads as one.
 #[doc(hidden)]
 pub const FREE_WORDS: &[u8] = b"x x";
+
+/// How many entries of the original stack lie below `head`. `depths` holds the
+/// answer for each vertex that is known. Another stack of the parse can share
+/// only the bottom with the original one, so a walk notes what it finds.
+/// Otherwise every trial would go down all of a deep input again.
+fn untouched(
+    state: &GlrState,
+    head: &Head,
+    depths: &mut FxHashMap<usize, Option<usize>>,
+) -> Option<usize> {
+    let mut at = head.vertex();
+    let mut passed = Vec::new();
+    let found = loop {
+        if let Some(&known) = depths.get(&at) {
+            break known;
+        }
+        // Repeated empty symbols can put a vertex below itself.
+        depths.insert(at, None);
+        passed.push(at);
+        match state.graph.first_link(at) {
+            Some((below, _)) => at = below,
+            None => break None,
+        }
+    };
+    depths.extend(passed.into_iter().map(|vertex| (vertex, found)));
+    found
+}
 
 /// Text that starts like `token` and that only a token without an end of its
 /// own reads to the last byte. After a closing bracket, or without any

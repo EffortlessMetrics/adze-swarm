@@ -1294,7 +1294,8 @@ fn run_static_parse_runner(
         // No runner started. The ordinary build decides whether the grammar is
         // at fault, and its errors name the user's files, not a private copy.
         Err(error)
-            if error.is::<runner_cache::CargoFailed>()
+            if (error.is::<runner_cache::CargoFailed>()
+                || error.is::<runner_cache::RunnerUnusable>())
                 && !error.is::<runner_cache_store::StoreError>() =>
         {
             log::debug!("runner cache build failed: {error:#}");
@@ -1347,25 +1348,38 @@ fn run_leased_runner(
     grammar: &Path,
 ) -> Result<runner_output::RunnerOutput> {
     let active = lease.start()?;
-    let outcome = (|| {
+    let captured = (|| {
         let executable = active.executable()?;
-        run_runner_executable(process, &executable, input, output_format, grammar)
+        run_runner_executable(
+            process,
+            &executable,
+            active.binding(),
+            input,
+            output_format,
+            grammar,
+        )
     })();
-    // Generic Output has no qualified empty-owner authority. Keep the durable
-    // execution token and propagate failure without attempting a fresh parse.
-    // build_key remains None until this and the immutable envelope are proved.
-    runner_cache::finalize_execution(active, outcome, None)
+    // Without a receipt the entry stays reserved, and no fresh parse hides it.
+    let (outcome, receipt) = match captured {
+        Ok((output, receipt)) => (admit_runner_output(grammar, output_format, output), receipt),
+        Err(error) => (Err(error), None),
+    };
+    runner_cache::finalize_execution(active, outcome, receipt)
 }
 
-/// Execute an already-built runner with the same explicit argv/environment and
-/// completed-output admission as fresh Cargo execution. Reuse stays disabled.
+/// Execute an already-built runner for one cache owner, with the same explicit
+/// argv/environment as fresh Cargo execution. Reuse stays disabled.
 fn run_runner_executable(
     process: &runner_invocation::ProcessRunner,
     executable: &Path,
+    owner: [u8; 32],
     input: &Path,
     output_format: &str,
     grammar: &Path,
-) -> Result<runner_output::RunnerOutput> {
+) -> Result<(
+    runner_custody::CapturedOutput,
+    Option<runner_invocation::OwnedCleanupReceipt>,
+)> {
     let invocation = runner_invocation::RunnerInvocation {
         program: executable.as_os_str().to_owned(),
         args: vec![
@@ -1376,10 +1390,9 @@ fn run_runner_executable(
         environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
         isolated_in: None,
     };
-    let output = process
-        .capture(&invocation)
-        .with_context(|| format!("static runner process for {}", grammar.display()))?;
-    admit_runner_output(grammar, output_format, output)
+    process
+        .capture_owned(&invocation, owner)
+        .with_context(|| format!("static runner process for {}", grammar.display()))
 }
 
 /// Build and execute a temporary runner with the inherited Cargo cwd/config.
@@ -2400,6 +2413,26 @@ mod tests {
         let executable = temp.path().join("runner");
         let input = temp.path().join("input λ.txt");
         std::fs::write(&input, "x").unwrap();
+        // Every one of these runs leaves nothing behind, so each one proves it
+        // for its own owner, also when the runner fails.
+        let run = || {
+            let (output, receipt) = super::run_runner_executable(
+                &process,
+                &executable,
+                [7; 32],
+                &input,
+                "ambiguity-json",
+                &input,
+            )
+            .unwrap();
+            if cfg!(target_os = "linux") {
+                let receipt = receipt.expect("cleanup receipt");
+                assert!(receipt.is_for(&[7; 32]) && !receipt.is_for(&[8; 32]));
+            } else {
+                assert!(receipt.is_none(), "this platform proves no cleanup");
+            }
+            super::admit_runner_output(&input, "ambiguity-json", output)
+        };
         let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;
         let header = format!(
             "{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}\n",
@@ -2412,19 +2445,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let output =
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .unwrap();
+        let output = run().unwrap();
         assert_eq!(output.text(), payload);
         std::fs::write(
             &executable,
             format!("#!/bin/sh\n[ \"$#\" -eq 3 ] || exit 9\n[ \"$3\" = \"--adze-static-runner-protocol=2\" ] || exit 9\nprintf '%s' 'noise{framed}'\n"),
         )
         .unwrap();
-        assert!(
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .is_err()
-        );
+        assert!(run().is_err());
         std::fs::write(
             &executable,
             format!(
@@ -2432,10 +2460,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let error =
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .err()
-                .unwrap();
+        let error = run().err().unwrap();
         assert!(error.to_string().contains("owned failure"));
         assert!(error.to_string().contains("exit status: 7"));
     }
