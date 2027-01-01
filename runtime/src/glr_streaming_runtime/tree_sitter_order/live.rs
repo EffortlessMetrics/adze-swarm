@@ -49,8 +49,8 @@ struct Live<'a> {
     keywords: Vec<SymbolId>,
     /// What [`Live::lexes_elsewhere`] found.
     elsewhere: RefCell<HashMap<u32, (bool, bool)>>,
-    /// What [`Live::later`] found.
-    later: RefCell<HashMap<StateId, Rc<[bool]>>>,
+    /// What [`Live::later`] found, by primary state.
+    later: RefCell<Vec<Option<Rc<[bool]>>>>,
     /// The last place where the lexer found nothing, behind white space.
     stalled: Cell<usize>,
     /// Where the lexer or the scanner did what they must not do. No tree can be
@@ -181,7 +181,15 @@ impl Live<'_> {
             }
             asked.into()
         };
-        Rc::clone(self.later.borrow_mut().entry(state).or_insert_with(find))
+        let mut known = self.later.borrow_mut();
+        let first = usize::from(states.primary(state));
+        if known.len() <= first {
+            known.resize(first + 1, None);
+        }
+        let known = known.get_mut(first);
+        known.map_or_else(Rc::default, |known| {
+            Rc::clone(known.get_or_insert_with(find))
+        })
     }
 
     /// Whether the line goes on for more than 2,000 bytes behind `at`.

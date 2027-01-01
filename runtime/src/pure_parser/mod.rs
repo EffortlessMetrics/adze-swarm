@@ -45,7 +45,6 @@ pub(crate) use types::Subtree;
 use types::{ExternalState, Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
-use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -669,7 +668,7 @@ impl Parser {
                     scanner,
                     pending: None,
                     declined: None,
-                    later: HashMap::new(),
+                    later: Vec::new(),
                 }
             }),
         });
@@ -1275,7 +1274,6 @@ impl Parser {
 
     /// Lex a token at the current position
     fn lex_token(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
-        self.find_later(language, state);
         let token = self.lex_first(language, state, position);
         // Tree-sitter takes an empty token before white space, and before the
         // end of the input. The scanner tokens behind it come next.
@@ -1283,11 +1281,20 @@ impl Parser {
         if token.is_external || token.is_invalid || !behind {
             return token;
         }
-        let later = |external: &mut ExternalState, source: &[u8]| {
+        self.scan_behind(language, state, position).unwrap_or(token)
+    }
+
+    /// A scanner token that the state takes behind an empty token.
+    fn scan_behind(
+        &mut self,
+        language: &TSLanguage,
+        state: TSStateId,
+        position: usize,
+    ) -> Option<Token> {
+        self.find_later(language, state);
+        self.scan_external(language, position, |external, source| {
             external.scan_later(source, position, state)
-        };
-        self.scan_external(language, position, later)
-            .unwrap_or(token)
+        })
     }
 
     /// The token of a `scan`. One that cannot stand ends the parse.
@@ -1340,7 +1347,8 @@ impl Parser {
         let Some(external) = external.filter(|_| language.is_imported()) else {
             return;
         };
-        if external.later.contains_key(&state) || language.lex_modes.is_null() {
+        let known = external.later.get(usize::from(state));
+        if known.is_some_and(Option::is_some) || language.lex_modes.is_null() {
             return;
         }
         // SAFETY: `lex_modes` holds one entry for each of `state_count` states.
@@ -1362,7 +1370,13 @@ impl Parser {
             .as_mut()
             .and_then(|lexer| lexer.external.as_mut());
         if let Some(external) = external {
-            external.later.insert(state, later);
+            let known = &mut external.later;
+            if known.len() <= usize::from(state) {
+                known.resize(usize::from(state) + 1, None);
+            }
+            if let Some(known) = known.get_mut(usize::from(state)) {
+                *known = Some(later);
+            }
         }
     }
 
@@ -1434,10 +1448,7 @@ impl Parser {
                 lexer.adjacency.mode(lex_mode, position),
             ) else {
                 let invalid = Token::invalid(language.eof_symbol, &source[position..]);
-                let later = |external: &mut ExternalState, source: &[u8]| {
-                    external.scan_later(source, position, state)
-                };
-                if let Some(token) = self.scan_external(language, position, later) {
+                if let Some(token) = self.scan_behind(language, state, position) {
                     return token;
                 }
                 let found = self.lexer.as_mut().and_then(|lexer| {

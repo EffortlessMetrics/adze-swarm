@@ -7,7 +7,6 @@ use super::reuse::NodeReuse;
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
 use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
 use crate::lex::native_callback::InvalidToken;
-use std::collections::HashMap;
 
 /// Stack entry for LR parsing
 #[derive(Debug, Clone)]
@@ -68,8 +67,8 @@ pub(super) struct ExternalState {
     pub(super) declined: Option<usize>,
     /// The slots that a state asks for once the lexer has found nothing, as far
     /// as known. They follow a token that can match nothing, so the lex mode
-    /// does not mark them. Empty if there are none.
-    pub(super) later: HashMap<u16, Vec<bool>>,
+    /// does not mark them. By state. Empty if there are none.
+    pub(super) later: Vec<Option<Vec<bool>>>,
 }
 
 impl ExternalState {
@@ -137,7 +136,8 @@ impl ExternalState {
         position: usize,
         state: u16,
     ) -> Result<Option<ScannedToken>, InvalidToken> {
-        let later = self.later.get(&state).filter(|later| !later.is_empty());
+        let later = self.later.get(usize::from(state)).and_then(Option::as_ref);
+        let later = later.filter(|later| !later.is_empty());
         match later.filter(|_| self.declined != Some(position)).cloned() {
             Some(later) => self.scan(source, position, &later),
             None => Ok(None),
