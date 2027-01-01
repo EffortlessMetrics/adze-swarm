@@ -13,20 +13,45 @@
 //!   caller owns the tree.
 //! - The last owner of an arena drops it as a whole. Nobody has to walk the
 //!   nodes then. See [`SharedArena::is_last`].
-//! - Some memory stays in the process for the next document, at most
-//!   [`MAX_SPARE_CHUNKS`] chunks of 1 MB. New memory from the system costs more
-//!   than a tenth of a parse, for the system clears it page by page.
+//! - At most 32 MB stay in the process for the next document, as with `free` of
+//!   the C library. New memory from the system costs more than a tenth of a
+//!   parse, for the system clears it page by page. [`free_spare_memory`] gives
+//!   it back. After `ts_set_allocator` the nodes come from that allocator, and
+//!   nothing stays.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::ptr::{NonNull, null_mut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The allocator that the caller may have set.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+mod custom {
+    pub(super) use crate::alloc_c::{allocate, has_custom_allocator as is_set, release};
+}
+
+/// This target has no C library, and so no caller that sets an allocator. The
+/// functions must not ask for one.
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+mod custom {
+    use std::ffi::c_void;
+
+    pub(super) fn is_set() -> bool {
+        false
+    }
+
+    pub(super) fn allocate(_size: usize) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    pub(super) unsafe fn release(_block: *mut c_void) {}
+}
 
 /// Blocks of up to this many words have a free list for each size.
 const SMALL_WORDS: usize = 64;
 const FIRST_CHUNK_WORDS: usize = 256;
 const MAX_CHUNK_WORDS: usize = 1 << 17;
 /// How many chunks of the largest size [`SPARE`] keeps.
-pub const MAX_SPARE_CHUNKS: usize = 32;
+const MAX_SPARE_CHUNKS: usize = 32;
 
 /// Chunks with [`MAX_CHUNK_WORDS`] that no arena uses. The last one is the next
 /// one to use, as it is most likely still in the cache of the processor.
@@ -36,6 +61,13 @@ struct SpareChunks(Vec<NonNull<u64>>);
 
 // SAFETY: nobody else has a pointer to these chunks.
 unsafe impl Send for SpareChunks {}
+
+/// Memory of an arena.
+struct Chunk {
+    start: NonNull<u64>,
+    words: usize,
+    is_custom: bool,
+}
 
 /// An arena that several trees can share.
 #[derive(Clone, Default)]
@@ -70,7 +102,11 @@ pub struct Arena {
     free: [*mut u64; SMALL_WORDS + 1],
     /// Larger free blocks, with their sizes.
     free_large: Vec<(usize, NonNull<u64>)>,
-    chunks: Vec<(NonNull<u64>, usize)>,
+    chunks: Vec<Chunk>,
+    /// Whether the external scanner knew more than it had saved when the parser
+    /// read a document of this arena. Then a part of the text that did not
+    /// change can get other tokens, so an edit needs a parse from the start.
+    pub(crate) has_forgetful_scanner: bool,
     /// Scratch space for `Subtree::release`, kept to save the allocation.
     pub(crate) pending: Vec<crate::subtree::Subtree>,
 }
@@ -86,6 +122,7 @@ impl Default for Arena {
             free: [null_mut(); SMALL_WORDS + 1],
             free_large: Vec::new(),
             chunks: Vec::new(),
+            has_forgetful_scanner: false,
             pending: Vec::new(),
         }
     }
@@ -131,23 +168,25 @@ impl Arena {
             unsafe { self.free(rest, left) };
             self.next = self.end;
         }
-        let last = self.chunks.last().map_or(0, |(_, size)| *size);
+        let last = self.chunks.last().map_or(0, |chunk| chunk.words);
         let size = (last * 2).clamp(FIRST_CHUNK_WORDS, MAX_CHUNK_WORDS);
         if words > size / 4 {
             // One of its own, so that the current chunk stays in use.
             let chunk = new_chunk(words);
             let place = self.chunks.len().saturating_sub(1);
-            self.chunks.insert(place, (chunk, words));
-            return chunk.as_ptr();
+            let start = chunk.start.as_ptr();
+            self.chunks.insert(place, chunk);
+            return start;
         }
         let chunk = new_chunk(size);
-        self.chunks.push((chunk, size));
+        let start = chunk.start.as_ptr();
+        self.chunks.push(chunk);
         // SAFETY: the new chunk has `size` words, and `words` is less.
         unsafe {
-            self.end = chunk.as_ptr().add(size);
-            self.next = chunk.as_ptr().add(words);
+            self.end = start.add(size);
+            self.next = start.add(words);
         }
-        chunk.as_ptr()
+        start
     }
 
     /// Give a block back.
@@ -175,7 +214,7 @@ impl Arena {
     /// Bytes that the arena has from the system.
     #[must_use]
     pub fn size(&self) -> usize {
-        let words: usize = self.chunks.iter().map(|(_, size)| size).sum();
+        let words: usize = self.chunks.iter().map(|chunk| chunk.words).sum();
         words * size_of::<u64>()
     }
 }
@@ -189,36 +228,82 @@ fn spare_chunks() -> MutexGuard<'static, SpareChunks> {
     SPARE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn new_chunk(words: usize) -> NonNull<u64> {
-    if words == MAX_CHUNK_WORDS
-        && let Some(chunk) = spare_chunks().0.pop()
-    {
-        return chunk;
+/// Give back the memory that is kept for the next document: at most 32 MB. The
+/// memory of trees in use is not affected.
+pub fn free_spare_memory() {
+    let chunks = std::mem::take(&mut spare_chunks().0);
+    for chunk in chunks {
+        // SAFETY: `new_chunk` made it with the same layout.
+        unsafe { dealloc(chunk.as_ptr().cast(), layout(MAX_CHUNK_WORDS)) };
     }
-    // SAFETY: `words` is not zero.
-    let chunk = unsafe { alloc(layout(words)) };
-    NonNull::new(chunk.cast()).unwrap_or_else(|| handle_alloc_error(layout(words)))
+}
+
+/// Not in Tree-sitter: see [`free_spare_memory`].
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub extern "C" fn ts_free_spare_memory() {
+    free_spare_memory();
+}
+
+/// Memory with this many words, and whether it is from the allocator that the
+/// caller has set.
+fn new_chunk(words: usize) -> Chunk {
+    let layout = layout(words);
+    let is_custom = custom::is_set();
+    let start: *mut u8 = if is_custom {
+        custom::allocate(layout.size()).cast()
+    } else {
+        if words == MAX_CHUNK_WORDS
+            && let Some(start) = spare_chunks().0.pop()
+        {
+            return Chunk {
+                start,
+                words,
+                is_custom,
+            };
+        }
+        // SAFETY: `words` is not zero.
+        unsafe { alloc(layout) }
+    };
+    Chunk {
+        start: NonNull::new(start.cast()).unwrap_or_else(|| handle_alloc_error(layout)),
+        words,
+        is_custom,
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        if self.is_custom {
+            // SAFETY: it comes from `allocate`, and nobody uses it any more.
+            unsafe { custom::release(self.start.as_ptr().cast()) };
+            return;
+        }
+        if self.words == MAX_CHUNK_WORDS && !custom::is_set() {
+            let mut spare = spare_chunks();
+            if spare.0.len() < MAX_SPARE_CHUNKS {
+                spare.0.push(self.start);
+                return;
+            }
+        }
+        // SAFETY: `new_chunk` made it with the same layout.
+        unsafe { dealloc(self.start.as_ptr().cast(), layout(self.words)) };
+    }
 }
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        for (chunk, words) in self.chunks.iter().rev() {
-            if *words == MAX_CHUNK_WORDS {
-                let mut spare = spare_chunks();
-                if spare.0.len() < MAX_SPARE_CHUNKS {
-                    spare.0.push(*chunk);
-                    continue;
-                }
-            }
-            // SAFETY: `new_chunk` made it with the same layout.
-            unsafe { dealloc(chunk.as_ptr().cast(), layout(*words)) };
+        // The first ones are the next ones to use.
+        while let Some(chunk) = self.chunks.pop() {
+            drop(chunk);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, SMALL_WORDS, spare_chunks};
+    use super::{
+        Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, SMALL_WORDS, free_spare_memory, spare_chunks,
+    };
 
     #[test]
     fn the_memory_kept_for_the_next_document_has_a_limit() {
@@ -232,5 +317,8 @@ mod tests {
             drop(arena);
             assert!(spare_chunks().0.len() <= MAX_SPARE_CHUNKS);
         }
+        // Other tests can add one at any time.
+        free_spare_memory();
+        assert!(spare_chunks().0.len() < MAX_SPARE_CHUNKS);
     }
 }

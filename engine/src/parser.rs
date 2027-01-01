@@ -168,6 +168,8 @@ pub struct TSParser {
     parts: Vec<Entry>,
     /// See [`ts_parser_set_exact_reuse`].
     exact_reuse: bool,
+    /// Whether the external scanner ran after it read the state of a token.
+    did_scan: bool,
     /// The lexer and the one for keywords as tables, if the language has them.
     lex_tables: (Option<&'static LexTable>, Option<&'static LexTable>),
 
@@ -348,6 +350,7 @@ impl TSParser {
             edge: Vec::new(),
             parts: Vec::new(),
             exact_reuse: false,
+            did_scan: false,
             lex_tables: (None, None),
 
             scanner: None,
@@ -556,6 +559,46 @@ impl TSParser {
         let (data, length) = bytes.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         // SAFETY: the bytes come from `serialize` of the same scanner.
         unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+        self.did_scan = false;
+        if !self.exact_reuse && !self.has_pure_scanner() {
+            self.check_scanner(language, token);
+            // That of XML drops what it saves.
+            // SAFETY: as above.
+            unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+        }
+    }
+
+    /// See whether the scanner knows more than it has read from this token. For
+    /// instance, that of Bash finds the heredocs again that it had before.
+    fn check_scanner(&mut self, language: &Tables, token: Subtree) {
+        let length = self.serialize_scanner(language);
+        let saved = token.scanner_state().map(ScannerState::bytes);
+        if saved == Some(&self.scanner_buffer[..length]) {
+            return;
+        }
+        // Not each scanner saves the same again. What does a new one do?
+        let functions = language.external_scanner();
+        let (Some(create), Some(destroy)) = (functions.create, functions.destroy) else {
+            return;
+        };
+        let (Some(serialize), Some(deserialize)) = (functions.serialize, functions.deserialize)
+        else {
+            return;
+        };
+        let (data, size) = saved.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
+        let mut buffer = [0u8; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+        // SAFETY: the scanner is new, the bytes come from `serialize`, and the
+        // buffer has the size that the interface promises.
+        let new_length = unsafe {
+            let scanner = create();
+            deserialize(scanner, data.cast(), size as u32);
+            let length = serialize(scanner, buffer.as_mut_ptr().cast());
+            destroy(scanner);
+            length as usize
+        };
+        if buffer.get(..new_length) != self.scanner_buffer.get(..length) {
+            self.lexer.hold.get().has_forgetful_scanner = true;
+        }
     }
 
     /// `ts_parser__external_scanner_scan`.
@@ -563,6 +606,7 @@ impl TSParser {
         let Some(scan) = language.external_scanner().scan else {
             return false;
         };
+        self.did_scan = true;
         let valid = language.enabled_external_tokens(external_lex_state);
         let payload = self.scanner_payload();
         let lexer = (&raw mut self.lexer).cast::<TSLexer>();
@@ -1377,6 +1421,10 @@ impl TSParser {
                 self.reusable_node.advance_past_leaf();
                 return Subtree::NULL;
             };
+            if self.did_scan && !self.exact_reuse {
+                // A parse from the start would begin to read this node now.
+                self.deserialize_scanner(language, last_external_token);
+            }
             log!(self, "reuse_node symbol:{}", name());
             tree.retain(self.lexer.hold.get());
             if self.exact_reuse {
@@ -2592,7 +2640,11 @@ impl TSParser {
         } else {
             self.begin(language, old_tree);
         }
-        let result = self.run(language);
+        let mut result = self.run(language);
+        if result.is_ok() && !self.old_tree.is_null() && self.must_start_again() {
+            self.start_again(language, input);
+            result = self.run(language);
+        }
         self.lexer.clear_input();
         self.lexer.hold.unlock();
         let Ok(()) = result else {
@@ -2622,6 +2674,12 @@ impl TSParser {
         std::mem::take(&mut self.old_tree).release(arena);
         self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
         self.lexer.hold.replace(old_tree.arena.clone());
+        if self.must_start_again() {
+            self.lexer.hold.replace(SharedArena::default());
+            self.reusable_node.clear();
+            log!(self, "new_parse");
+            return;
+        }
         old_tree.root.retain(self.lexer.hold.get());
         self.old_tree = old_tree.root;
         self.included_range_differences =
@@ -2639,6 +2697,23 @@ impl TSParser {
                 log!(self, "different_included_range {start} - {end}");
             }
         }
+    }
+
+    /// Whether the old tree does not tell what the scanner would do.
+    fn must_start_again(&mut self) -> bool {
+        !self.exact_reuse && self.lexer.hold.get().has_forgetful_scanner
+    }
+
+    /// Drop the new tree, and parse without the old one.
+    fn start_again(&mut self, language: &Tables, input: TSInput) {
+        let options = std::mem::replace(&mut self.options, NO_OPTIONS);
+        let payload = self.parse_state.payload;
+        self.reset();
+        self.options = options;
+        self.parse_state.payload = payload;
+        self.included_range_differences.clear();
+        self.lexer.set_input(input);
+        self.begin(language, None);
     }
 
     /// The main loop of `ts_parser_parse`.

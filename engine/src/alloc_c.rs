@@ -51,6 +51,7 @@ pub unsafe extern "C" fn ts_set_allocator(
     new_realloc: Option<ReallocFn>,
     new_free: Option<FreeFn>,
 ) {
+    crate::arena::free_spare_memory();
     let set = |place: &AtomicPtr<c_void>, function| place.store(function, Ordering::Release);
     set(
         &ts_current_malloc,
@@ -65,6 +66,12 @@ pub unsafe extern "C" fn ts_set_allocator(
         new_realloc.unwrap_or(realloc) as *mut c_void,
     );
     set(&ts_current_free, new_free.unwrap_or(free) as *mut c_void);
+}
+
+/// Whether the caller has set an allocator.
+#[must_use]
+pub fn has_custom_allocator() -> bool {
+    ts_current_malloc.load(Ordering::Acquire) != malloc as MallocFn as *mut c_void
 }
 
 /// Memory for a caller that frees it.
