@@ -6,7 +6,7 @@
 //! choice among finished trees repeats that. So here the stacks of
 //! [`Replay`] read the text themselves.
 
-use super::{Empties, Next, Replay, Source, States, Token, TreeSitterOrder};
+use super::{After, Empties, Next, Replay, Source, States, Token, TreeSitterOrder};
 use crate::glr_streaming_external_scanner::GeneratedExternalStreamingScanner;
 use crate::glr_streaming_internal_lexer::{
     CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate,
@@ -28,8 +28,8 @@ use std::collections::{BTreeSet, HashMap};
 /// Position, scanner state and parser state of a read.
 type Place = (u32, u32, u16);
 
-/// Start, token and the scanner state behind it.
-type Read = (u32, Token, Option<u32>);
+/// Start, token, the scanner state behind it, and whether the scanner gave it.
+type Read = (u32, Token, Option<u32>, bool);
 
 /// Tokens as the stacks ask for them.
 struct Live<'a> {
@@ -42,7 +42,6 @@ struct Live<'a> {
     states: RefCell<Vec<ExternalScannerSnapshot>>,
     numbers: RefCell<HashMap<ExternalScannerSnapshot, u32>>,
     known: RefCell<HashMap<Place, Option<Read>>>,
-    given: RefCell<HashMap<super::NodeKey, u32>>,
     /// The modes of the lexer, each one once.
     modes: Vec<LexMode>,
     /// Fixed texts that begin like a word.
@@ -223,11 +222,7 @@ impl Live<'_> {
             }
         }
         let (token, after) = match scanned {
-            Some((token, after)) => {
-                let key = (token.kind, token.start, token.end);
-                self.given.borrow_mut().insert(key, after);
-                (token, Some(after))
-            }
+            Some((token, after)) => (token, Some(after)),
             None => (lexed?, before),
         };
         if self.broken.borrow().is_some() {
@@ -257,7 +252,7 @@ impl Live<'_> {
             end: token.end,
             extra,
         };
-        Some((token.start, read, after))
+        Some((token.start, read, after, scanned.is_some()))
     }
 }
 
@@ -271,12 +266,17 @@ impl Source for Live<'_> {
     ) -> Option<Next> {
         let place = (end, scanner.unwrap_or(0), state.0);
         let known = self.known.borrow().get(&place).copied();
-        let (start, token, after) = known.unwrap_or_else(|| {
+        let (start, token, scanner, scanned) = known.unwrap_or_else(|| {
             let found = self.read(states, state, end, scanner);
             self.known.borrow_mut().insert(place, found);
             found
         })?;
-        Some((start, token, (Empties::default(), after)))
+        let after = After {
+            read: Empties::default(),
+            scanner,
+            scanned,
+        };
+        Some((start, token, after))
     }
 
     fn word(
@@ -287,17 +287,12 @@ impl Source for Live<'_> {
         token: Token,
     ) -> Option<SymbolId> {
         let name = u32::from(self.language.keyword_capture_token);
-        if name == 0 || token.symbol == name || self.given(start, token).is_some() {
+        if name == 0 || token.symbol == name {
             return None;
         }
         let word = self.lex(states, state, start)?;
         let same = (word.start, word.end, word.kind) == (start, token.end, name);
         same.then(|| u16::try_from(word.kind).ok().map(SymbolId))?
-    }
-
-    fn given(&self, start: u32, token: Token) -> Option<u32> {
-        let key = (token.symbol, start, token.end);
-        self.given.borrow().get(&key).copied()
     }
 
     fn same(&self, left: Option<u32>, right: Option<u32>) -> bool {
@@ -354,7 +349,6 @@ pub(in super::super) fn follow(
         states: RefCell::new(vec![first.clone()]),
         numbers: RefCell::new(HashMap::from([(first, 0)])),
         known: RefCell::default(),
-        given: RefCell::default(),
         modes: modes.into_iter().map(mode).collect(),
         keywords: keywords.collect(),
         elsewhere: RefCell::default(),

@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.876.fields-from-parser-labels.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "In a parser generated with field program revision 4 or later, a checked query uses the field labels that the parser wrote when no single alternative explains the children of a node, and in a recovered document. Fields behind a helper that the tree shows keep the earlier rule. A quoted token also matches an anonymous token by its name."
+non_goals = ["No change to typed field projection, strict validation, document trees or support tiers."]
+return_conditions = ["Rerun the imported grammar comparison, the field projection tests and the native dense action tests when field projection or token names change."]
+owned_seams = [
+    "tool/tests/fixtures/upstream_grammar_import/queried.js",
+]
+shared_seams = [
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "docs/reference/query-compatibility.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
