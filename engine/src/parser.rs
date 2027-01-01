@@ -13,6 +13,7 @@ use crate::reuse::ReusableNode;
 use crate::stack::{ERROR_STATE, Entry, Slice, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
+use crate::tree::Edits;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
@@ -218,6 +219,8 @@ pub struct TSParser {
     is_lost: bool,
     /// The end of the text that the versions looked at while there were several.
     fork_reach: u32,
+    /// What changed in the text since the old tree.
+    edits: Edits,
     /// The lowest place to which a reduction went down the stack while there are
     /// several versions.
     fork_low: u32,
@@ -236,8 +239,9 @@ pub struct TSParser {
     included_range_difference_index: usize,
     pub(crate) options: TSParseOptions,
     parse_state: TSParseState,
-    /// The nodes that are still to balance.
-    balance_stack: Vec<Subtree>,
+    /// The nodes that are still to balance, and whether each is a part of a list
+    /// that was set up as after a parse from the start, see [`linearize`].
+    balance_stack: Vec<(Subtree, bool)>,
     /// Scratch space for a reduction.
     entries: Vec<Entry>,
     canceled_balancing: bool,
@@ -263,11 +267,19 @@ fn hash_of(hash: u64, bytes: &[u8]) -> u64 {
         let hash = (hash ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         hash ^ hash >> 32
     };
-    let (words, rest) = bytes.as_chunks::<8>();
-    let hash = (words.iter()).fold(hash, |hash, word| mix(hash, u64::from_le_bytes(*word)));
-    let rest = rest
-        .iter()
-        .fold(0, |rest, &byte| rest << 8 | u64::from(byte));
+    // The last word can have some bytes of the one before it.
+    let rest = if let Some(rest) = bytes.last_chunk() {
+        u64::from_le_bytes(*rest)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        u64::from(u32::from_le_bytes(*first)) | u64::from(u32::from_le_bytes(*last)) << 32
+    } else if let [first, .., last] = bytes {
+        let middle = bytes.get(1).unwrap_or(last);
+        u64::from(u32::from_le_bytes([*first, *middle, *last, 0]))
+    } else {
+        bytes.first().copied().unwrap_or_default().into()
+    };
+    let words = bytes.as_chunks::<8>().0.iter();
+    let hash = words.fold(hash, |hash, word| mix(hash, u64::from_le_bytes(*word)));
     mix(hash ^ (bytes.len() as u64) << 56, rest)
 }
 
@@ -520,9 +532,6 @@ impl TSParser {
     /// of a parse from the start.
     pub fn set_exact_reuse(&mut self, exact: bool) {
         self.exact_reuse = exact;
-        self.lexer.has_whole_lookahead = !exact;
-        // Its tokens tell how far they looked ahead.
-        self.memo.clear();
     }
 
     /// `ts_parser_new`.
@@ -559,6 +568,7 @@ impl TSParser {
 
             is_lost: false,
             fork_reach: 0,
+            edits: Edits::default(),
             fork_low: u32::MAX,
             stopped_at: None,
             paused: None,
@@ -812,6 +822,7 @@ impl TSParser {
             return;
         }
         // Not each scanner saves the same again. What does a new one do?
+        // Zeros, to notice a scanner that does not write all that it counts.
         let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
         let Some(other) = with_new_scanner(language, token, &mut buffer, |_| true) else {
             return;
@@ -894,6 +905,7 @@ impl TSParser {
         lexer.set_column(place.1);
         lexer.start();
         let valid = language.enabled_external_tokens(mode.external_lex_state);
+        // Zeros, to notice a scanner that does not write all that it counts.
         let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
         let other = with_new_scanner(language, last, &mut buffer, |payload| {
             // SAFETY: as in `scan`.
@@ -1375,10 +1387,24 @@ impl TSParser {
         }
     }
 
+    /// Whether an edit changed text that this node of the old tree, which begins
+    /// at `start`, depends on.
+    fn has_changes(&self, tree: Subtree, start: u32) -> bool {
+        // The lexer counts only the first byte of the character behind a token,
+        // and an edit can begin inside of that.
+        const REST_OF_CHARACTER: u32 = 3;
+        let reach = || {
+            let end = start.saturating_add(tree.total_bytes());
+            end.saturating_add(tree.reach())
+                .saturating_add(REST_OF_CHARACTER)
+        };
+        tree.has_changes() || !self.exact_reuse && self.edits.touch(start, reach())
+    }
+
     /// Whether to take over the next node of the old tree, a part of a
     /// repetition, as a whole.
-    fn can_reuse_list(language: &Tables, tree: Subtree) -> bool {
-        !tree.has_changes()
+    fn can_reuse_list(&self, language: &Tables, tree: Subtree, start: u32) -> bool {
+        !self.has_changes(tree, start)
             && !tree.is_rival()
             && tree.error_cost() == 0
             && tree.repeat_depth() <= MAX_LIST_DEPTH
@@ -1468,7 +1494,7 @@ impl TSParser {
                 tree.size(),
                 tree.is_keyword(),
                 // What a later edit changes.
-                tree.lookahead_bytes(),
+                (tree.lookahead_bytes(), tree.reach()),
                 tree.depends_on_column(),
                 tree.has_scanner_state_change(),
             )
@@ -1721,7 +1747,7 @@ impl TSParser {
         while let Some(&child) = (!tree.is_null()).then(|| tree.children().first()).flatten() {
             tree = child;
         }
-        !tree.is_null() && tree.has_changes()
+        !tree.is_null() && self.has_changes(tree, 0)
     }
 
     /// `ts_parser__reuse_node`.
@@ -1769,12 +1795,14 @@ impl TSParser {
             let range_end = if tree.is_eof() {
                 end_byte_offset
             } else {
-                end_byte_offset.wrapping_add(tree.lookahead_bytes())
+                end_byte_offset.wrapping_add(tree.reach())
             };
-            let is_list = self.is_list_on && tree.is_list() && Self::can_reuse_list(language, tree);
+            let is_list = self.is_list_on
+                && tree.is_list()
+                && self.can_reuse_list(language, tree, byte_offset);
             let reason = if is_list {
                 ""
-            } else if tree.has_changes() {
+            } else if self.has_changes(tree, byte_offset) {
                 "has_changes"
             } else if tree.is_error() {
                 "is_error"
@@ -2727,7 +2755,7 @@ impl TSParser {
             }
             if self.stack.version_count() > 1 && !self.exact_reuse && !lookahead.is_null() {
                 let end = position.wrapping_add(lookahead.total_bytes());
-                let reach = end.saturating_add(lookahead.lookahead_bytes());
+                let reach = end.saturating_add(lookahead.reach());
                 self.fork_reach = self.fork_reach.max(reach);
             }
             if has_old_nodes && !lookahead.is_null() {
@@ -3041,9 +3069,9 @@ impl TSParser {
         if !self.canceled_balancing {
             self.balance_rest = None;
             self.balance_stack.clear();
-            self.push_to_balance(self.finished_tree);
+            push_to_balance(&mut self.balance_stack, self.finished_tree, false);
         }
-        while let Some(&tree) = self.balance_stack.last() {
+        while let Some(&(tree, is_linear)) = self.balance_stack.last() {
             self.check_progress(None, 1)?;
             if tree.repeat_depth() > 0
                 && let (Some(first), Some(last)) = (tree.children().first(), tree.children().last())
@@ -3056,7 +3084,7 @@ impl TSParser {
                 }
                 while count > 0 {
                     self.lexer.hold.get();
-                    compress(tree, count, language, only_lists);
+                    compress(tree, count, language, only_lists && !is_linear);
                     let result = self.check_progress(None, (count >> 4).max(1));
                     count /= 2;
                     if count == 0 || result.is_err() {
@@ -3074,19 +3102,31 @@ impl TSParser {
                 }
             }
             self.balance_stack.pop();
-            for &child in tree.children() {
-                if must_count || child.flags() & flag::UNBALANCED != 0 {
-                    self.push_to_balance(child);
+            // A part that is balanced already can begin with an element.
+            let is_part = is_linear || tree.is_part_of(tree.symbol());
+            let arena = self.lexer.hold.get();
+            // SAFETY: only nodes with one reference are in `balance_stack`, and
+            // the lock is held.
+            for child in unsafe { tree.children_mut() } {
+                let is_inner = is_part && child.symbol() == tree.symbol();
+                let is_particular = only_lists
+                    && child.child_count() > 0
+                    && child.flags() & flag::PARTICULAR != 0
+                    && child.has_one_reference();
+                let mut is_linear = is_linear && is_inner;
+                if is_particular && !is_inner && child.symbol() == SYM_ERROR_REPEAT {
+                    // Nothing in it comes from a node of the old tree.
+                    is_linear = true;
+                } else if is_particular && !is_inner && child.is_part_of(child.symbol()) {
+                    linearize(child, language, arena);
+                    is_linear = true;
+                }
+                if must_count || is_particular || child.flags() & flag::UNBALANCED != 0 {
+                    push_to_balance(&mut self.balance_stack, *child, is_linear);
                 }
             }
         }
         Ok(())
-    }
-
-    fn push_to_balance(&mut self, tree: Subtree) {
-        if tree.child_count() > 0 && tree.has_one_reference() {
-            self.balance_stack.push(tree);
-        }
     }
 
     /// `ts_parser_has_outstanding_parse`.
@@ -3158,6 +3198,7 @@ impl TSParser {
         self.forget_place();
         self.is_lost = false;
         self.fork_reach = 0;
+        self.edits.clear();
         self.fork_low = u32::MAX;
         self.checked_state = Subtree::NULL;
         self.scan_count = 0;
@@ -3243,8 +3284,11 @@ impl TSParser {
             log!(self, "new_parse");
             return;
         }
-        old_tree.root.retain(self.lexer.hold.get());
+        let arena = self.lexer.hold.get();
+        arena.expect_edits();
+        old_tree.root.retain(arena);
         self.old_tree = old_tree.root;
+        self.edits.clone_from(&old_tree.edits);
         self.included_range_differences =
             included_range_differences(&old_tree.included_ranges, &self.lexer.ranges);
         self.reusable_node.reset(old_tree.root);
@@ -3403,6 +3447,100 @@ fn escape(name: &str) -> String {
         }
     }
     text
+}
+
+fn push_to_balance(stack: &mut Vec<(Subtree, bool)>, tree: Subtree, is_linear: bool) {
+    if tree.child_count() > 0 && tree.has_one_reference() {
+        stack.push((tree, is_linear));
+    }
+}
+
+/// Put the parts of a repetition together as they are right after a parse from
+/// the start: each one has all that is before it as its first child. So the
+/// balanced list does not depend on the edits before. `root` is in a node that
+/// has one reference, as it has itself.
+fn linearize(root: &mut Subtree, language: &Tables, arena: &mut Arena) {
+    enum Step {
+        Visit(Subtree),
+        Pass(Subtree),
+    }
+    let symbol = root.symbol();
+    let (mut parts, mut elements) = (Vec::new(), Vec::new());
+    let mut steps = vec![Step::Visit(*root)];
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Visit(tree) if tree.is_part_of(symbol) => {
+                let tree = tree.make_mut(arena);
+                if let (Some(&first), Some(&last)) =
+                    (tree.children().first(), tree.children().last())
+                {
+                    steps.extend([Step::Visit(last), Step::Pass(tree), Step::Visit(first)]);
+                }
+            }
+            Step::Visit(tree) => elements.push(tree),
+            Step::Pass(tree) => parts.push(tree),
+        }
+    }
+    // The root comes last. What is in the middle of a part stays at its place.
+    if let (Some(place), Some(&last)) = (parts.iter().position(|part| *part == *root), parts.last())
+        && last != *root
+    {
+        let (new_root, new_part) = swap_middles(*root, last, arena);
+        *root = new_root;
+        if let Some(part) = parts.get_mut(place) {
+            *part = new_part;
+        }
+        if let Some(part) = parts.last_mut() {
+            *part = new_root;
+        }
+    }
+    let Some(&start) = parts.first() else {
+        return;
+    };
+    let (state, is_rival) = if start.is_list() {
+        (start.list_state(), start.is_rival())
+    } else {
+        (STATE_NONE, true)
+    };
+    let mut elements = elements.into_iter();
+    let mut before = elements.next().unwrap_or_default();
+    for (part, element) in parts.into_iter().zip(elements) {
+        // SAFETY: each part has one reference, and the caller has the lock.
+        unsafe {
+            if let [first, .., last] = part.children_mut() {
+                (*first, *last) = (before, element);
+            }
+            let header = part.header_mut();
+            if header.flags & flag::LIST != 0 {
+                header.parse_state = state;
+                header.flags &= !flag::RIVAL;
+                header.flags |= flag::RIVAL * u16::from(is_rival);
+            }
+            part.summarize_children(language.lang());
+        }
+        before = part;
+    }
+}
+
+/// Two parts of a list which have changed places, without the children in
+/// their middle. Takes over the only references to them. Their first and last
+/// children are not right.
+fn swap_middles(one: Subtree, other: Subtree, arena: &mut Arena) -> (Subtree, Subtree) {
+    // SAFETY: nobody else uses the parts, and the caller has the lock.
+    unsafe {
+        let (children, others) = (one.children_mut(), other.children_mut());
+        if children.len() == others.len() {
+            children.swap_with_slice(others);
+            return (one, other);
+        }
+        let (new_one, new_other) = (
+            one.with_children(others, arena),
+            other.with_children(children, arena),
+        );
+        one.free_alone(arena);
+        other.free_alone(arena);
+        (new_one, new_other)
+    }
 }
 
 /// `ts_subtree_compress`: make a list that leans to the left less deep.
@@ -3666,18 +3804,20 @@ fn right_edge(
 /// Compute the facts of all nodes that [`compress`] changed, from below. C does
 /// that after each step for some of them, but only the last result counts. Each
 /// changed node is the first or the last child of another one or of `tree`.
-fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<Subtree>) {
+fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<(Subtree, bool)>) {
     let initial_size = stack.len();
     let is_stale = |tree: &&Subtree| !tree.is_inline() && tree.header().flags & flag::STALE != 0;
     if is_stale(&&tree) {
-        stack.push(tree);
+        stack.push((tree, false));
     }
     while stack.len() > initial_size {
-        let Some(&tree) = stack.last() else { break };
+        let Some(&(tree, _)) = stack.last() else {
+            break;
+        };
         let children = tree.children();
         let first = children.first().filter(is_stale);
         if let Some(&child) = first.or_else(|| children.last().filter(is_stale)) {
-            stack.push(child);
+            stack.push((child, false));
             continue;
         }
         stack.pop();

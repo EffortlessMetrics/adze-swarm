@@ -31,6 +31,7 @@ impl TSTree {
             root,
             language: language.as_ptr(),
             included_ranges,
+            edits: Edits::default(),
             arena,
             is_from_start: true,
             is_exact: false,
@@ -57,6 +58,7 @@ impl TSTree {
             root: self.root,
             language: self.language,
             included_ranges: self.included_ranges.clone(),
+            edits: self.edits.clone(),
             arena: self.arena.clone(),
             is_from_start: self.is_from_start,
             is_exact: self.is_exact,
@@ -68,6 +70,8 @@ impl TSTree {
         for range in &mut self.included_ranges {
             edit_range(range, edit);
         }
+        self.edits
+            .add(edit.start_byte, edit.old_end_byte, edit.new_end_byte);
         subtree_edit(&mut self.root, edit, &mut self.arena.lock());
     }
 }
@@ -78,6 +82,56 @@ impl Drop for TSTree {
         if !self.arena.is_last() {
             self.root.release(&mut self.arena.lock());
         }
+    }
+}
+
+/// Parts of a text that edits made, in order. They neither overlap nor touch.
+#[derive(Clone, Default)]
+pub(crate) struct Edits(Vec<(u32, u32)>);
+
+impl Edits {
+    /// Above this, two neighbours count as one.
+    const MAX: usize = 256;
+
+    /// The text from `start` to `old_end` gave way to one that ends at
+    /// `new_end`.
+    fn add(&mut self, start: u32, old_end: u32, new_end: u32) {
+        let old_end = old_end.max(start);
+        let new_end = new_end.max(start);
+        let moved = |at: u32| at.saturating_sub(old_end).saturating_add(new_end);
+        let first = self.0.partition_point(|&(_, end)| end < start);
+        let last = self.0.partition_point(|&(begin, _)| begin <= old_end);
+        let mut all = (start, new_end);
+        for &(begin, end) in self.0.get(first..last).unwrap_or_default() {
+            all.0 = all.0.min(begin);
+            if end > old_end {
+                all.1 = all.1.max(moved(end));
+            }
+        }
+        for (begin, end) in self.0.iter_mut().skip(last) {
+            (*begin, *end) = (moved(*begin), moved(*end));
+        }
+        self.0.splice(first..last.max(first), [all]);
+        if self.0.len() > Self::MAX {
+            let place = first.min(Self::MAX - 1);
+            if let Some(&(_, end)) = self.0.get(place + 1)
+                && let Some(one) = self.0.get_mut(place)
+            {
+                one.1 = end;
+                self.0.remove(place + 1);
+            }
+        }
+    }
+
+    /// Whether there is one behind `start`, and not behind `end`.
+    #[inline]
+    pub(crate) fn touch(&self, start: u32, end: u32) -> bool {
+        let index = self.0.partition_point(|&(_, edit_end)| edit_end <= start);
+        (self.0.get(index)).is_some_and(|&(edit_start, _)| edit_start <= end)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 

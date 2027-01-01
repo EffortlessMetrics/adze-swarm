@@ -6,6 +6,7 @@
     reason = "the names are those of the C headers, which document them"
 )]
 
+use crate::tree::Edits;
 use std::ffi::{c_char, c_int, c_void};
 
 pub type TSSymbol = u16;
@@ -120,6 +121,13 @@ pub struct TSTree {
     pub(crate) root: crate::subtree::Subtree,
     pub(crate) language: *const TSLanguage,
     pub(crate) included_ranges: Vec<TSRange>,
+    /// Where the text is another one than that of the parse, in order. A node
+    /// can depend on a place that is not in its [`lookahead_bytes`], which
+    /// decide where [`ts_tree_edit`] marks nodes.
+    ///
+    /// [`lookahead_bytes`]: crate::subtree::Subtree::lookahead_bytes
+    /// [`ts_tree_edit`]: crate::tree::ts_tree_edit
+    pub(crate) edits: Edits,
     /// Where the nodes of this tree live.
     pub(crate) arena: crate::arena::SharedArena,
     /// Whether this is the tree of a parse from the start without a stop. The

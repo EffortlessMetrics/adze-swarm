@@ -219,6 +219,10 @@ enum Step {
     PopAndStop,
 }
 
+/// How many empty vectors a stack keeps, and how many nodes each can hold.
+const MAX_SPARE_LISTS: usize = 64;
+const MAX_SPARE_TREES: usize = 1 << 12;
+
 /// `Stack`.
 pub(crate) struct Stack {
     heads: List<Head>,
@@ -485,10 +489,12 @@ impl Stack {
         self.spare.pop().unwrap_or_default()
     }
 
-    /// Keep the memory of a vector.
+    /// Keep the memory of a vector, unless there is enough.
     pub(crate) fn recycle(&mut self, mut list: Vec<Subtree>) {
-        list.clear();
-        self.spare.push(list);
+        if self.spare.len() < MAX_SPARE_LISTS && (1..=MAX_SPARE_TREES).contains(&list.capacity()) {
+            list.clear();
+            self.spare.push(list);
+        }
     }
 
     /// Keep the memory of the result of a pop.

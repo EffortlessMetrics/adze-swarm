@@ -52,6 +52,8 @@ const FIRST_CHUNK_WORDS: usize = 256;
 const MAX_CHUNK_WORDS: usize = 1 << 17;
 /// How many chunks of the largest size [`SPARE`] keeps.
 const MAX_SPARE_CHUNKS: usize = 32;
+/// An arena with less than this does not merge its free blocks.
+const MIN_MERGE_WORDS: usize = 1 << 13;
 
 /// Chunks with [`MAX_CHUNK_WORDS`] that no arena uses. The last one is the next
 /// one to use, as it is most likely still in the cache of the processor.
@@ -87,7 +89,7 @@ impl SharedArena {
 }
 
 /// Memory in words of eight bytes. A released block is used again for the next
-/// one of its size.
+/// one of its size, or put together with its neighbors when memory runs out.
 pub struct Arena {
     next: *mut u64,
     end: *mut u64,
@@ -96,6 +98,10 @@ pub struct Arena {
     free: [*mut u64; SMALL_WORDS + 1],
     /// Larger free blocks, with their sizes.
     free_large: Vec<(usize, NonNull<u64>)>,
+    /// The size in words from which on it is worth while to merge free blocks.
+    next_merge: usize,
+    /// Whether a parse after an edit uses this arena.
+    is_edited: bool,
     chunks: Vec<Chunk>,
     /// Whether the external scanner knew more than it had saved when the parser
     /// read a document of this arena. Then a part of the text that did not
@@ -115,6 +121,8 @@ impl Default for Arena {
             end: null_mut(),
             free: [null_mut(); SMALL_WORDS + 1],
             free_large: Vec::new(),
+            next_merge: MIN_MERGE_WORDS,
+            is_edited: false,
             chunks: Vec::new(),
             has_forgetful_scanner: false,
             pending: Vec::new(),
@@ -147,20 +155,14 @@ impl Arena {
 
     #[cold]
     fn alloc_slow(&mut self, words: usize) -> *mut u64 {
-        if words > SMALL_WORDS {
-            let fits = self.free_large.iter().position(|(size, _)| *size == words);
-            if let Some(index) = fits {
-                return self.free_large.swap_remove(index).1.as_ptr();
-            }
+        if let Some(block) = self.take_large(words) {
+            return block;
         }
-        // Keep the rest of the chunk for a small node.
-        let left = (self.end as usize - self.next as usize) / size_of::<u64>();
-        if (1..=SMALL_WORDS).contains(&left) {
-            let rest = self.next;
-            // SAFETY: the chunk has `left` words from `next` on, and no one
-            // else uses them.
-            unsafe { self.free(rest, left) };
-            self.next = self.end;
+        if self.chunks.iter().map(|chunk| chunk.words).sum::<usize>() >= self.next_merge {
+            self.merge_free();
+            if let Some(block) = self.take_large(words) {
+                return block;
+            }
         }
         let last = self.chunks.last().map_or(0, |chunk| chunk.words);
         let size = (last * 2).clamp(FIRST_CHUNK_WORDS, MAX_CHUNK_WORDS);
@@ -172,6 +174,7 @@ impl Arena {
             self.chunks.insert(place, chunk);
             return start;
         }
+        self.free_rest();
         let chunk = new_chunk(size);
         let start = chunk.start.as_ptr();
         self.chunks.push(chunk);
@@ -181,6 +184,118 @@ impl Arena {
             self.next = start.add(words);
         }
         start
+    }
+
+    /// Memory from a large free block. A small node takes the first part of one,
+    /// and the next nodes the rest.
+    fn take_large(&mut self, words: usize) -> Option<*mut u64> {
+        if words <= SMALL_WORDS {
+            let (size, start) = self.free_large.pop()?;
+            self.free_rest();
+            // SAFETY: the block has `size` words, which is more than `words`.
+            unsafe {
+                self.next = start.as_ptr().add(words);
+                self.end = start.as_ptr().add(size);
+            }
+            return Some(start.as_ptr());
+        }
+        let sizes = self.free_large.iter().map(|(size, _)| *size).enumerate();
+        let (index, size) = (sizes.filter(|(_, size)| *size >= words)).min_by_key(|(_, s)| *s)?;
+        let (_, start) = self.free_large.swap_remove(index);
+        if size > words {
+            // SAFETY: the rest of the block is not in use.
+            unsafe { self.put_back(start.as_ptr().add(words), size - words) };
+        }
+        Some(start.as_ptr())
+    }
+
+    /// Give back what is left of the current chunk.
+    fn free_rest(&mut self) {
+        let left = (self.end as usize - self.next as usize) / size_of::<u64>();
+        if left > 0 {
+            let rest = self.next;
+            self.next = self.end;
+            // SAFETY: the chunk has `left` words from there on, and no one else
+            // uses them.
+            unsafe { self.put_back(rest, left) };
+        }
+    }
+
+    /// Expect nodes that replace those of an old tree. That leaves more gaps
+    /// than a parse from the start.
+    pub(crate) fn expect_edits(&mut self) {
+        self.is_edited = true;
+        self.next_merge = MIN_MERGE_WORDS;
+    }
+
+    /// Put free blocks together that are next to each other.
+    ///
+    /// The nodes of an edited document have other sizes than the ones that they
+    /// replace. Without this an arena would grow with each edit.
+    #[cold]
+    fn merge_free(&mut self) {
+        self.free_rest();
+        // For each chunk with free blocks, a bit for each word at which one
+        // begins. The block holds its size then.
+        let mut places: Vec<(usize, NonNull<u64>, Vec<u64>)> = (self.chunks.iter())
+            .map(|chunk| (chunk.words, chunk.start, Vec::new()))
+            .collect();
+        places.sort_unstable_by_key(|(_, start, _)| *start);
+        let mut add = |block: *mut u64, words: usize| {
+            let index = places.partition_point(|(_, start, _)| start.as_ptr() <= block);
+            let place = index.checked_sub(1).and_then(|i| places.get_mut(i));
+            if let Some((size, start, bits)) = place {
+                if bits.is_empty() {
+                    bits.resize(size.div_ceil(64), 0);
+                }
+                let offset = (block as usize - start.as_ptr() as usize) / size_of::<u64>();
+                if let Some(bits) = bits.get_mut(offset / 64) {
+                    *bits |= 1 << (offset % 64);
+                }
+            }
+            // SAFETY: a free block has at least one word, and nobody uses it.
+            unsafe { block.write(words as u64) };
+        };
+        for (words, list) in self.free.iter_mut().enumerate() {
+            let mut block = std::mem::replace(list, null_mut());
+            while !block.is_null() {
+                // SAFETY: a block in this list holds a pointer to the next one.
+                let next = unsafe { block.cast::<*mut u64>().read() };
+                add(block, words);
+                block = next;
+            }
+        }
+        for (words, block) in self.free_large.drain(..) {
+            add(block.as_ptr(), words);
+        }
+        for (_, start, bits) in places {
+            let mut give = |from: usize, to: usize| {
+                if from < to {
+                    // SAFETY: this part of the chunk consists of free blocks.
+                    unsafe { self.put_back(start.as_ptr().add(from), to - from) };
+                }
+            };
+            let (mut from, mut to) = (0, 0);
+            for (index, mut bits) in bits.into_iter().enumerate() {
+                while bits != 0 {
+                    let offset = index * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    // SAFETY: a free block begins here, and holds its size.
+                    let words = unsafe { start.as_ptr().add(offset).read() } as usize;
+                    if offset != to {
+                        give(from, to);
+                        from = offset;
+                    }
+                    to = offset + words;
+                }
+            }
+            give(from, to);
+        }
+        // Wait for more if that was not worth the time.
+        let size: usize = self.chunks.iter().map(|chunk| chunk.words).sum();
+        let found: usize = self.free_large.iter().map(|(words, _)| words).sum();
+        let wait = if self.is_edited { size / 4 } else { size };
+        self.next_merge = size + if found < size / 8 { wait } else { 0 };
     }
 
     /// Give a block back.
@@ -196,6 +311,17 @@ impl Arena {
             unsafe { block.write_bytes(0xee, words) };
             return;
         }
+        // SAFETY: as above.
+        unsafe { self.put_back(block, words) };
+    }
+
+    /// The same, always for another use.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::free`].
+    #[inline]
+    unsafe fn put_back(&mut self, block: *mut u64, words: usize) {
         if let Some(list) = self.free.get_mut(words) {
             // SAFETY: the block has at least one word, and nobody uses it.
             unsafe { block.cast::<*mut u64>().write(*list) };
@@ -297,6 +423,41 @@ mod tests {
     use super::{
         Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, SMALL_WORDS, free_spare_memory, spare_chunks,
     };
+
+    #[test]
+    fn an_arena_merges_free_blocks() {
+        let mut arena = Arena::default();
+        let mut used = Vec::new();
+        let (mut seed, mut peak) = (1_u64, 0);
+        for round in 0..40_u64 {
+            // Each round has other sizes, and fills as much memory.
+            let mut words_left = 40_000;
+            while words_left > 0 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                let words = 1 + (seed >> 40) as usize % (20 + round as usize * 3);
+                let block = arena.alloc(words);
+                // SAFETY: the block has that many words.
+                unsafe { block.write_bytes(round as u8, words) };
+                used.push((block, words, round as u8));
+                words_left -= words.min(words_left);
+            }
+            used.retain(|&(block, words, value)| {
+                // SAFETY: the block is in use, and goes back once.
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(block.cast::<u8>(), words * 8);
+                    assert!(bytes.iter().all(|byte| *byte == value));
+                    if u64::from(value) < round {
+                        arena.put_back(block, words);
+                    }
+                }
+                u64::from(value) == round
+            });
+            if round == 2 {
+                peak = arena.size();
+            }
+        }
+        assert!(arena.size() <= peak * 3 / 2, "{} {peak}", arena.size());
+    }
 
     #[test]
     fn the_memory_kept_for_the_next_document_has_a_limit() {

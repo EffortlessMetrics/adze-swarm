@@ -91,10 +91,6 @@ pub(crate) struct Lexer {
     /// Whether `ranges` is just [`DEFAULT_RANGE`].
     has_default_range: bool,
     pub(crate) did_get_column: bool,
-    /// Whether a token depends on all bytes of the character behind it. In C it
-    /// is only the first one, so C takes over a token that changes with a later
-    /// byte.
-    pub(crate) has_whole_lookahead: bool,
     /// Whether `column_base` is known.
     column_valid: bool,
     /// The address at which the number of characters in the line would be zero
@@ -166,7 +162,6 @@ impl Lexer {
             lookahead_size: 0,
             has_default_range: true,
             did_get_column: false,
-            has_whole_lookahead: true,
             column_valid: false,
             column_base: 0,
             base: 0,
@@ -696,12 +691,8 @@ impl Lexer {
         {
             self.start = self.end;
         }
-        let size = if self.has_whole_lookahead {
-            self.lookahead_size.max(1)
-        } else {
-            1
-        };
-        let mut end = self.byte().wrapping_add(size);
+        // See `TSParser::has_changes` for the other bytes of a character.
+        let mut end = self.byte().wrapping_add(1);
         if self.data.lookahead == DECODE_ERROR {
             end = end.wrapping_add(4);
         }

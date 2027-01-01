@@ -39,6 +39,10 @@ pub mod flag {
     pub const MISSING: u16 = 1 << 5;
     /// It was read as the word token first.
     pub const KEYWORD: u16 = 1 << 6;
+    /// For a node with children: this node, or one below it, is a repetition in
+    /// which an edit can mark other nodes if the parts are put together in
+    /// another way. That is so if an element depends on its column or is empty.
+    pub const PARTICULAR: u16 = KEYWORD;
     /// The lexer asked for the column.
     pub const DEPENDS_ON_COLUMN: u16 = 1 << 7;
     /// Its left edge depends on more than its first token.
@@ -107,8 +111,8 @@ pub struct Header {
     pub padding: Length,
     /// The node itself.
     pub size: Length,
-    /// Bytes behind the node that a token in it depends on.
-    pub lookahead_bytes: u32,
+    /// Bytes behind the node that a token in it depends on, see [`Reach`].
+    reach: Reach,
     /// Cost of all mistakes inside.
     pub error_cost: u32,
     /// The symbol.
@@ -121,6 +125,99 @@ pub struct Header {
     pub production_id: u16,
     /// What only some nodes have.
     pub detail: Detail,
+}
+
+/// How far behind a node the text goes that it depends on.
+///
+/// C counts what its tokens looked at. That is a fact for the callers, as it
+/// decides which nodes an edit marks. But a node can also depend on text that
+/// only versions looked at that the parser gave up. Both lie in one number: what
+/// C counts, or, if bit 31 is set, that in bits 0 to 21 and what there is more in
+/// bits 22 to 30.
+#[derive(Clone, Copy, Default)]
+#[repr(transparent)]
+struct Reach(u32);
+
+impl Reach {
+    const HAS_MORE: u32 = 1 << 31;
+    /// From here on there is no room for more, so nobody knows whether there is.
+    const LIMIT: u32 = 1 << 22;
+
+    #[inline]
+    fn new(lookahead_bytes: u32) -> Self {
+        Self(lookahead_bytes.min(Self::HAS_MORE - 1))
+    }
+
+    /// Both count from the end of the node.
+    #[cold]
+    fn with_more(lookahead_bytes: u32, reach: u32) -> Self {
+        let more = reach.saturating_sub(lookahead_bytes);
+        if more == 0 || lookahead_bytes >= Self::LIMIT {
+            return Self::new(lookahead_bytes);
+        }
+        // Four bits, and the place of the first one. Rounded up.
+        let shift = (32 - more.leading_zeros()).saturating_sub(5);
+        let rounded = (u64::from(more) + (1 << shift) - 1) >> shift;
+        let (shift, rounded) = if rounded == 32 {
+            (shift + 1, 16)
+        } else {
+            (shift, rounded as u32)
+        };
+        let code = if rounded < 16 {
+            rounded
+        } else {
+            (shift + 1) << 4 | rounded & 0xf
+        };
+        Self(Self::HAS_MORE | code << 22 | lookahead_bytes)
+    }
+
+    #[inline]
+    fn lookahead_bytes(self) -> u32 {
+        if self.0 & Self::HAS_MORE == 0 {
+            self.0
+        } else {
+            self.0 & (Self::LIMIT - 1)
+        }
+    }
+
+    /// The one for a node with these children.
+    #[cold]
+    fn of_children(children: &[Subtree]) -> Self {
+        let (mut end, mut lookahead_end, mut reach_end) = (0u32, 0u32, 0u32);
+        for child in children {
+            end = end.wrapping_add(child.total_bytes());
+            lookahead_end = lookahead_end.max(end.wrapping_add(child.lookahead_bytes()));
+            reach_end = reach_end.max(end.saturating_add(child.reach()));
+        }
+        Self::with_more(
+            lookahead_end.wrapping_sub(end),
+            reach_end.saturating_sub(end),
+        )
+    }
+
+    /// Everything that the node depends on, or a little more.
+    #[inline]
+    fn all(self) -> u32 {
+        if self.0 < Self::LIMIT {
+            self.0
+        } else {
+            self.all_rarely()
+        }
+    }
+
+    #[cold]
+    fn all_rarely(self) -> u32 {
+        if self.0 & Self::HAS_MORE == 0 {
+            return u32::MAX;
+        }
+        let code = self.0 >> 22 & 0x1ff;
+        let more = if code < 16 {
+            u64::from(code)
+        } else {
+            u64::from(16 | code & 0xf) << ((code >> 4) - 1)
+        };
+        u32::try_from(more + u64::from(self.lookahead_bytes())).unwrap_or(u32::MAX)
+    }
 }
 
 /// The part of a [`Header`] that depends on the kind of node.
@@ -462,7 +559,29 @@ impl Subtree {
         if self.is_inline() {
             (self.0 >> 44) as u32 & 0xf
         } else {
-            self.header().lookahead_bytes
+            self.header().reach.lookahead_bytes()
+        }
+    }
+
+    /// The number in the [`Reach`], which is the lookahead itself as long as it is
+    /// below its limit.
+    #[inline]
+    fn raw_reach(self) -> u32 {
+        if self.is_inline() {
+            (self.0 >> 44) as u32 & 0xf
+        } else {
+            self.header().reach.0
+        }
+    }
+
+    /// As [`Self::lookahead_bytes`], with the text that only versions looked at
+    /// that are gone.
+    #[inline]
+    pub(crate) fn reach(self) -> u32 {
+        if self.is_inline() {
+            self.lookahead_bytes()
+        } else {
+            self.header().reach.all()
         }
     }
 
@@ -564,7 +683,7 @@ impl Subtree {
     #[inline]
     #[must_use]
     pub fn is_keyword(self) -> bool {
-        self.has(KEYWORD)
+        self.has(KEYWORD) && self.child_count() == 0
     }
 
     /// `ts_subtree_depends_on_column`.
@@ -650,6 +769,33 @@ impl Subtree {
             Some(parent) => parent.repeat_depth,
             None => self.scanner_state().map_or(0, ScannerState::repeat_depth),
         }
+    }
+
+    /// Whether an edit marks this element of a repetition depending on how the
+    /// parts are put together, see [`PARTICULAR`].
+    fn is_particular(self) -> bool {
+        self.has(DEPENDS_ON_COLUMN) || self.total_bytes() == 0
+    }
+
+    /// The same for the first two elements. They are in one node, which has no
+    /// [`Self::repeat_depth`].
+    fn has_particular_children(self) -> bool {
+        self.children().iter().any(|child| child.is_particular())
+    }
+
+    #[cold]
+    fn is_particular_list(first: Self, mut children: impl Iterator<Item = Self>) -> bool {
+        children.any(Self::is_particular)
+            || first.repeat_depth() == 0 && first.has_particular_children()
+    }
+
+    /// Whether this is a part of a repetition of this symbol, and no element.
+    pub(crate) fn is_part_of(self, symbol: TSSymbol) -> bool {
+        let first = self.children().first();
+        self.symbol() == symbol
+            && self.is_repetition()
+            && self.child_count() >= 2
+            && (self.is_list() || first.is_some_and(|child| child.symbol() == symbol))
     }
 
     /// `ts_subtree_is_repetition`.
@@ -842,30 +988,20 @@ impl Subtree {
         (lookahead < 16).then_some(Self(self.0 ^ (mine ^ lookahead) << 44))
     }
 
-    /// This node, which ends at `end`, with a lookahead that goes to `reach` at
-    /// least. Takes over a reference, and returns one.
+    /// This node, which ends at `end`, with a [`Self::reach`] that goes to
+    /// `reach` at least. Takes over a reference, and returns one.
     pub(crate) fn reaching(self, reach: u32, end: u32, arena: &mut Arena) -> Self {
-        let lookahead_bytes = reach.saturating_sub(end);
-        if self.is_null() || lookahead_bytes <= self.lookahead_bytes() {
+        let reach = reach.saturating_sub(end);
+        if self.is_null() || reach <= self.reach() {
             return self;
         }
-        if self.is_inline() {
-            if lookahead_bytes < 16 {
-                return Self(self.0 & !(0xf << 44) | u64::from(lookahead_bytes) << 44);
-            }
-            let leaf = Leaf {
-                symbol: self.symbol(),
-                padding: self.padding(),
-                size: self.size(),
-                lookahead_bytes,
-                parse_state: self.parse_state(),
-                flags: 0,
-            };
-            return Self::new_heap_leaf(arena, self.flags(), &leaf);
-        }
-        let tree = self.make_mut(arena);
-        // SAFETY: `make_mut` gives the only reference, and the lock is held.
-        unsafe { tree.header_mut() }.lookahead_bytes = lookahead_bytes;
+        let tree = if self.is_inline() {
+            self.outlined(arena, self.padding(), self.size())
+        } else {
+            self.make_mut(arena)
+        };
+        // SAFETY: the node has no other user, and the lock is held.
+        unsafe { tree.header_mut() }.reach = Reach::with_more(self.lookahead_bytes(), reach);
         tree
     }
 
@@ -884,7 +1020,7 @@ impl Subtree {
                 child_count: 0,
                 padding: leaf.padding,
                 size: leaf.size,
-                lookahead_bytes: leaf.lookahead_bytes,
+                reach: Reach::new(leaf.lookahead_bytes),
                 error_cost: 0,
                 symbol: leaf.symbol,
                 parse_state: leaf.parse_state,
@@ -945,7 +1081,7 @@ impl Subtree {
                 child_count: children.len() as u32,
                 padding: Length::ZERO,
                 size: Length::ZERO,
-                lookahead_bytes: 0,
+                reach: Reach::new(0),
                 error_cost: 0,
                 symbol,
                 parse_state: 0,
@@ -1019,7 +1155,7 @@ impl Subtree {
                 child_count: 1,
                 padding: child.padding(),
                 size: child.size(),
-                lookahead_bytes: child.lookahead_bytes(),
+                reach: Reach::new(child.lookahead_bytes()),
                 error_cost: 0,
                 symbol: rule.symbol,
                 parse_state: 0,
@@ -1062,11 +1198,11 @@ impl Subtree {
                 child_count: 1,
                 padding: below.padding,
                 size: below.size,
-                lookahead_bytes: below.lookahead_bytes,
+                reach: below.reach,
                 error_cost: 0,
                 symbol: rule.symbol,
                 parse_state: 0,
-                flags: rule.flags | child_flags & SHARED,
+                flags: rule.flags | child_flags & (SHARED | PARTICULAR),
                 production_id: rule.production_id,
                 detail: Detail { parent },
             };
@@ -1109,7 +1245,7 @@ impl Subtree {
         let mut child_flags = 0;
         let mut flags = 0;
         let mut error_cost = 0;
-        let mut lookahead_end = 0;
+        let mut lookahead_end = 0u32;
         let mut structural_index = 0;
         let mut depends_on_column = first.tree.flags() & DEPENDS_ON_COLUMN;
         let mut row = content_start.extent.row;
@@ -1127,12 +1263,12 @@ impl Subtree {
             }
             let lookahead_bytes;
             if child.is_inline() {
-                flags = child.inline_flags();
+                flags = child.inline_flags() & !KEYWORD;
                 lookahead_bytes = (child.0 >> 44) as u32 & 0xf;
             } else {
                 let header = child.header();
                 flags = header.flags;
-                lookahead_bytes = header.lookahead_bytes;
+                lookahead_bytes = header.reach.0;
                 error_cost |= header.error_cost;
                 if header.child_count > 0 {
                     // SAFETY: a node with children has this part.
@@ -1162,12 +1298,13 @@ impl Subtree {
             }
             row = entry.end.extent.row;
             child_flags |= flags;
-            lookahead_end = lookahead_end.max(entry.end.bytes.wrapping_add(lookahead_bytes));
+            lookahead_end = lookahead_end.max(entry.end.bytes.saturating_add(lookahead_bytes));
         }
+        let lookahead_bytes = lookahead_end.wrapping_sub(last.end.bytes);
         // Here `flags` are those of the last child.
         let mut flags = rule.flags
             | depends_on_column
-            | child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED)
+            | child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED | PARTICULAR)
             | flags & FRAGILE_RIGHT
             | first.tree.flags() & FRAGILE_LEFT;
         let mut repeat_depth = 0;
@@ -1180,6 +1317,14 @@ impl Subtree {
             if depths.0.saturating_sub(depths.1) >= 2 {
                 flags |= UNBALANCED;
             }
+            let is_plain = depths.0 != 0
+                && child_flags & DEPENDS_ON_COLUMN == 0
+                && matches!(entries, [one, other] if one.end.bytes != other.end.bytes);
+            if !is_plain
+                && Self::is_particular_list(first.tree, entries.iter().map(|entry| entry.tree))
+            {
+                flags |= PARTICULAR;
+            }
         }
         let (first_leaf_symbol, first_leaf_state) = first.tree.first_leaf();
         // SAFETY: the block has room for the header, and nobody else has it.
@@ -1189,7 +1334,7 @@ impl Subtree {
                 child_count: entries.len() as u32,
                 padding,
                 size: last.end.minus(content_start),
-                lookahead_bytes: lookahead_end.wrapping_sub(last.end.bytes),
+                reach: Reach(lookahead_bytes),
                 error_cost: 0,
                 symbol: rule.symbol,
                 parse_state: 0,
@@ -1208,8 +1353,12 @@ impl Subtree {
                 },
             });
             let tree = Self::from_header(block.cast());
-            if error_cost != 0 || child_flags & MISSING != 0 {
-                // Mistakes are rare. Count them in the ordinary way.
+            let is_rare = error_cost
+                | u32::from(child_flags & MISSING)
+                | lookahead_bytes >> Reach::LIMIT.trailing_zeros();
+            if is_rare != 0 {
+                // Mistakes and long reaches are rare. Count them in the ordinary
+                // way.
                 tree.summarize_children(language);
             }
             tree
@@ -1227,11 +1376,16 @@ impl Subtree {
         let (header, children) = unsafe { (self.header_mut(), self.children()) };
         let mut parent = Parent::default();
         let mut flags = header.flags
-            & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE | UNBALANCED | STALE);
+            & !(EXTERNAL_TOKENS
+                | DEPENDS_ON_COLUMN
+                | SCANNER_STATE_CHANGE
+                | UNBALANCED
+                | STALE
+                | PARTICULAR);
         let is_error = header.symbol == SYM_ERROR || header.symbol == SYM_ERROR_REPEAT;
         let aliases = language.alias_sequence(header.production_id);
         let (mut padding, mut size) = (Length::ZERO, Length::ZERO);
-        let (mut error_cost, mut lookahead_end) = (0u32, 0u32);
+        let (mut error_cost, mut lookahead_end) = (0u32, 0u64);
         let mut structural_index = 0;
         for (index, &child) in children.iter().enumerate() {
             let child_flags = child.flags();
@@ -1244,12 +1398,14 @@ impl Subtree {
             } else {
                 size = size.plus(child.total_size());
             }
-            let end =
-                (padding.bytes.wrapping_add(size.bytes)).wrapping_add(child.lookahead_bytes());
-            lookahead_end = lookahead_end.max(end);
+            let end = padding.bytes.wrapping_add(size.bytes);
+            lookahead_end = lookahead_end.max(u64::from(end) + u64::from(child.raw_reach()));
 
             let symbol = child.symbol();
             let below = child.parent();
+            if below.is_some() {
+                flags |= child_flags & PARTICULAR;
+            }
             let cost = child.error_cost();
             if symbol == SYM_ERROR_REPEAT {
                 // The extent of this node counts below, so it must not count
@@ -1313,13 +1469,24 @@ impl Subtree {
                 if depths.0.saturating_sub(depths.1) >= 2 {
                     flags |= UNBALANCED;
                 }
+                let is_plain = depths.0 != 0
+                    && (first.flags() | last.flags()) & DEPENDS_ON_COLUMN == 0
+                    && children.len() == 2
+                    && last.total_bytes() != 0;
+                if !is_plain && Self::is_particular_list(first, children.iter().copied()) {
+                    flags |= PARTICULAR;
+                }
             }
         }
         header.padding = padding;
         header.size = size;
-        header.lookahead_bytes = lookahead_end
-            .wrapping_sub(size.bytes)
-            .wrapping_sub(padding.bytes);
+        let end = padding.bytes.wrapping_add(size.bytes);
+        let lookahead_bytes = lookahead_end.wrapping_sub(u64::from(end));
+        header.reach = if lookahead_bytes < u64::from(Reach::LIMIT) {
+            Reach(lookahead_bytes as u32)
+        } else {
+            Reach::of_children(children)
+        };
         header.error_cost = error_cost;
         header.flags = flags;
         header.detail = Detail { parent };
@@ -1467,6 +1634,22 @@ impl Subtree {
         }
     }
 
+    /// A node with other children and apart from that the same header. Takes over
+    /// the references to them.
+    pub(crate) fn with_children(self, children: &[Self], arena: &mut Arena) -> Self {
+        let block = arena.alloc(HEADER_WORDS + children.len());
+        // SAFETY: the block has room for the header and the children, and nobody
+        // else has it.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.0 as *const u64, block, HEADER_WORDS);
+            let target = block.add(HEADER_WORDS).cast::<Self>();
+            std::ptr::copy_nonoverlapping(children.as_ptr(), target, children.len());
+            let tree = Self::from_header(block.cast());
+            tree.header_mut().child_count = children.len() as u32;
+            tree
+        }
+    }
+
     /// `ts_subtree_make_mut`: takes over a reference, and returns the only one
     /// to an equal node.
     pub fn make_mut(self, arena: &mut Arena) -> Self {
@@ -1510,4 +1693,28 @@ pub fn error_extent_cost(size: Length) -> u32 {
     ERROR_COST_PER_RECOVERY
         + ERROR_COST_PER_SKIPPED_CHAR * size.bytes
         + ERROR_COST_PER_SKIPPED_LINE * size.extent.row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reach_keeps_the_lookahead_and_is_not_too_short() {
+        for lookahead in [0, 1, 15, 16, 1000, Reach::LIMIT - 1] {
+            let more =
+                (0..32).flat_map(|shift| [1u32 << shift, (1 << shift) + 1, 31 << shift >> 3]);
+            for more in more.chain([0, 31, 32, 33, u32::MAX]) {
+                let end = lookahead.saturating_add(more);
+                let reach = Reach::with_more(lookahead, end);
+                assert_eq!(reach.lookahead_bytes(), lookahead);
+                assert!(reach.all() >= end);
+                assert!(u64::from(reach.all()) <= u64::from(end) + u64::from(more / 16));
+            }
+        }
+        // There is no room for more.
+        let reach = Reach::with_more(Reach::LIMIT, Reach::LIMIT + 1);
+        assert_eq!(reach.lookahead_bytes(), Reach::LIMIT);
+        assert_eq!(reach.all(), u32::MAX);
+    }
 }
