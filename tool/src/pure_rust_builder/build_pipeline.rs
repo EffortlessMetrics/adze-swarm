@@ -317,7 +317,9 @@ impl BuildPipeline {
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
-        self.write_formatted_language_code(&mut source, &language_code)?;
+        let parser_code = language_code.to_string();
+        // The tokens of a large grammar take much memory. Give them away.
+        self.write_formatted_language_code(&mut source, language_code)?;
         let clashes = super::conflicts::find(&self.grammar, parse_table);
         let (grouping_warning, covered) =
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
@@ -335,7 +337,7 @@ impl BuildPipeline {
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
-            parser_code: language_code.to_string(),
+            parser_code,
             node_types_json,
             build_stats: compute_build_stats(
                 parse_table,
@@ -1036,9 +1038,9 @@ impl BuildPipeline {
     fn write_formatted_language_code(
         &self,
         parser_file: &mut impl Write,
-        language_code: &TokenStream,
+        language_code: TokenStream,
     ) -> Result<()> {
-        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name

@@ -13,7 +13,8 @@ use super::dfa::DfaPattern;
 use super::interference::{band, token_automaton};
 use super::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, matched_pattern, word_terminal};
 use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId, TokenPattern};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rustc_hash::FxHashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Pairs of automaton states to visit for one pair of tokens. Beyond that, the
 /// pattern stays without a boundary.
@@ -259,8 +260,9 @@ fn relation(first: (SymbolId, &Lexeme), second: (SymbolId, &Lexeme)) -> Option<R
     };
     let mut relation = Relation::default();
     let start = (first.automaton.start(), second.automaton.start());
-    let mut seen = HashSet::from([start]);
+    let mut seen = FxHashSet::from_iter([start]);
     let mut pending = vec![start];
+    let bytes = first.automaton.runs_with(&second.automaton);
     while let Some((left, right)) = pending.pop() {
         if seen.len() > MAX_PAIR_STATES {
             return None;
@@ -279,7 +281,7 @@ fn relation(first: (SymbolId, &Lexeme), second: (SymbolId, &Lexeme)) -> Option<R
         relation.matches_same_string |= left_ends && right_ends && wins_tie;
         // The token that ends here, or the preferred one if both do.
         let left_completed = left_ends && (!right_ends || wins_tie);
-        for byte in 0..=u8::MAX {
+        for &byte in &bytes {
             let next = (
                 first.automaton.next(left, byte),
                 second.automaton.next(right, byte),

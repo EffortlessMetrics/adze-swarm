@@ -232,7 +232,12 @@ impl<'g> CanonicalCollection<'g> {
             }
             position += 1;
         }
-        let shapes = builder.shapes;
+        let mut shapes = builder.shapes;
+        // Only the search for new states needs these.
+        for shape in &mut shapes {
+            shape.states = FxHashMap::default();
+            shape.entries = Vec::new();
+        }
         Ok(Self {
             rules,
             lookaheads,
@@ -292,6 +297,14 @@ impl<'g> CanonicalCollection<'g> {
         self.states
             .get(state)
             .map_or(&[], |state| self.slot(state, slot))
+    }
+
+    /// Free the lookaheads, which take most of the memory. They read as empty
+    /// sets from then on.
+    pub(crate) fn forget_lookaheads(&mut self) {
+        for state in &mut self.states {
+            state.lookaheads = Bits::default();
+        }
     }
 
     pub(crate) fn members<'a>(&'a self, set: &'a [u64]) -> impl Iterator<Item = SymbolId> + 'a {
