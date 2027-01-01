@@ -1603,7 +1603,10 @@ impl<'t> Driver<'t> {
                     let _ = ext.restore(&s);
                 }
                 checkpoint = None;
-                inserts_at_pos = 0; // Reset counter on successful real token
+                // A scanner can answer each insertion with another empty token.
+                if token_end > pos {
+                    inserts_at_pos = 0;
+                }
             }
 
             // Check for EOF acceptance

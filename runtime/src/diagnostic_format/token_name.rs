@@ -86,8 +86,27 @@ fn is_quoted(part: &str) -> bool {
     ['"', '\''].into_iter().any(|quote| {
         part.strip_prefix(quote)
             .and_then(|rest| rest.strip_suffix(quote))
-            .is_some_and(|inner| inner.contains(['*', '+']))
+            .is_some_and(|inner| inner.contains(['*', '+']) && !has_bare(inner, quote))
     })
+}
+
+/// Whether a quote stands outside classes and escapes. Then the text has
+/// several parts, such as `"key":"value"`.
+fn has_bare(inner: &str, quote: char) -> bool {
+    let mut in_class = false;
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            _ if c == quote && !in_class => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A class with letters of both cases, then one that adds digits. A pattern
@@ -168,6 +187,7 @@ fn number_form(part: &str) -> Option<NumberForm> {
                 }
                 continue;
             }
+            '|' if is_unfinished(previous) => return None,
             '?' | '*' | '+' | '|' => continue,
             _ => return None,
         };
@@ -197,12 +217,7 @@ fn number_form(part: &str) -> Option<NumberForm> {
         has_digits |= item == Item::Digits;
         previous = Some(item);
     }
-    // `1_`, `1e` and `0x` are the start of a number, not all of it.
-    let unfinished = matches!(
-        previous,
-        Some(Item::Separator | Item::Exponent | Item::Prefix)
-    );
-    (has_digits && !unfinished && points <= 1).then_some(form)
+    (has_digits && !is_unfinished(previous) && points <= 1).then_some(form)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,6 +230,11 @@ enum Item {
     Prefix,
 }
 
+/// `1_`, `1e` and `0x` are the start of a number, not all of it.
+fn is_unfinished(last: Option<Item>) -> bool {
+    matches!(last, Some(Item::Separator | Item::Exponent | Item::Prefix))
+}
+
 /// Skip `-?`, `[+-]?` and their variants.
 fn skip_sign(chars: &mut Peekable<Chars<'_>>) {
     let mut ahead = chars.clone();
@@ -222,7 +242,10 @@ fn skip_sign(chars: &mut Peekable<Chars<'_>>) {
         Some('-') => true,
         Some('[') => {
             let class: String = ahead.by_ref().take_while(|c| *c != ']').collect();
-            !class.is_empty() && class.chars().all(|c| matches!(c, '+' | '-' | '\\'))
+            matches!(
+                class.as_str(),
+                "+-" | "-+" | r"+\-" | r"\-+" | r"\+\-" | "-" | "+"
+            )
         }
         _ => false,
     };
@@ -248,22 +271,27 @@ fn class_item(chars: &mut Peekable<Chars<'_>>) -> Option<Item> {
     if class == "_" {
         return Some(Item::Separator);
     }
-    if class.is_empty() {
-        None
-    } else if class
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '-' | '_'))
-    {
-        class
-            .contains(|c: char| c.is_ascii_digit())
-            .then_some(Item::Digits)
-    } else if class
-        .chars()
-        .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | '_'))
-    {
+    // A `-` belongs to a range. In `[0-9-]` the second one is text.
+    let mut hex = false;
+    let mut digits = false;
+    let mut members = class.chars().peekable();
+    while let Some(first) = members.next() {
+        let last = if members.next_if_eq(&'-').is_some() {
+            members.next()?
+        } else {
+            first
+        };
+        match (first, last) {
+            ('_', '_') => {}
+            ('0'..='9', '0'..='9') => digits = true,
+            ('a'..='f', 'a'..='f') | ('A'..='F', 'A'..='F') => hex = true,
+            _ => return None,
+        }
+    }
+    if hex {
         Some(Item::HexDigits)
     } else {
-        None
+        digits.then_some(Item::Digits)
     }
 }
 
@@ -291,7 +319,13 @@ mod tests {
         );
         check(
             None,
-            &[r#""abc""#, r#""[^"]*"|[a-z]+x"#, "'[^']'", r#""[^"]*"x"#],
+            &[
+                r#""abc""#,
+                r#""[^"]*"|[a-z]+x"#,
+                r#""[^"]*":"[^"]*""#,
+                "'[^']'",
+                r#""[^"]*"x"#,
+            ],
         );
     }
 
@@ -360,6 +394,10 @@ mod tests {
                 r"\d+e_",
                 r"\d+_",
                 r"\d+|0x",
+                r"(?:\d+e|\d+)",
+                "[0-9-]+",
+                "[0-_]+",
+                r"[\\]\d+",
                 r"-?",
                 "_+",
                 ".*",

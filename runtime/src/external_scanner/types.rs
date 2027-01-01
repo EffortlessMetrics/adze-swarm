@@ -62,10 +62,13 @@ pub trait Lexer {
         self.advance(n);
     }
 
-    /// Mark the end of the current token
+    /// Mark the end of the current token. In a generated parser,
+    /// [`ScanResult::length`] alone sets the end of a Rust scanner's token.
     fn mark_end(&mut self);
 
-    /// Get the current column position
+    /// Column of the current position. In a generated parser it counts bytes
+    /// from the start of the line, where Tree-sitter's `get_column` counts
+    /// characters.
     fn column(&self) -> usize;
 
     /// Byte offset from the line start for Adze's byte-oriented C interface.

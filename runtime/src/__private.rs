@@ -1023,6 +1023,7 @@ fn parse_document_as_tree_sitter(
         },
         Vec::new(),
     );
+    let document = document.with_hidden_rules();
     Some(document.with_later_ambiguities(LaterAmbiguities { language, decoded }))
 }
 
@@ -1322,6 +1323,7 @@ fn adze_document_from_streaming_parse_with_schema(
         diagnostics,
         ambiguities,
     )
+    .with_hidden_rules()
 }
 
 /// Keep one failure fact per frontier (#1030/#875).

@@ -9,7 +9,7 @@
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
 use crate::external_scanner::ExternalScannerRuntime;
-use crate::glr_forest::GLRParserState;
+use crate::glr_forest::GLRStats;
 use crate::lexer::{GrammarLexer, Token as LexerToken};
 use crate::pure_parser::timeout::ParseTimeout;
 use crate::scanner_registry::DynExternalScanner;
@@ -207,6 +207,15 @@ impl<'arena> Tree<'arena> {
     }
 }
 
+fn initial_glr_stats() -> GLRStats {
+    // The state that every parse starts from.
+    GLRStats {
+        total_nodes_created: 1,
+        max_active_heads: 1,
+        ..GLRStats::default()
+    }
+}
+
 /// Enhanced parser with external scanner support
 pub struct Parser {
     /// Arena allocator for parse tree nodes
@@ -215,8 +224,9 @@ pub struct Parser {
     grammar: Grammar,
     /// Parse table for the grammar
     parse_table: ParseTable,
-    /// GLR parser state (replaces simple stacks)
-    glr_state: GLRParserState,
+    /// Counts of a parser that never forks. The forest state itself is not
+    /// kept, because its `Rc` nodes would tie the parser to one thread.
+    glr_stats: GLRStats,
     /// Input being parsed
     input: Vec<u8>,
     /// Current position in the input
@@ -259,7 +269,7 @@ impl Parser {
             arena: TreeArena::new(), // Default capacity (1024 nodes)
             grammar,
             parse_table,
-            glr_state: GLRParserState::new(),
+            glr_stats: initial_glr_stats(),
             input: Vec::new(),
             position: 0,
             external_scanner,
@@ -304,7 +314,7 @@ impl Parser {
             arena: TreeArena::new(), // Default capacity (1024 nodes)
             grammar,
             parse_table,
-            glr_state: GLRParserState::new(),
+            glr_stats: initial_glr_stats(),
             input: Vec::new(),
             position: 0,
             external_scanner,
@@ -360,7 +370,7 @@ impl Parser {
             arena: TreeArena::with_capacity(capacity),
             grammar,
             parse_table,
-            glr_state: GLRParserState::new(),
+            glr_stats: initial_glr_stats(),
             input: Vec::new(),
             position: 0,
             external_scanner,
@@ -1394,7 +1404,7 @@ impl Parser {
     ///
     /// This clears any internal state and prepares the parser for a fresh parse
     pub fn reset(&mut self) {
-        self.glr_state = GLRParserState::new();
+        self.glr_stats = initial_glr_stats();
         self.input.clear();
         self.position = 0;
         // Reset external scanner state if present
@@ -1408,7 +1418,7 @@ impl Parser {
     /// This parser refuses tables with conflicts and follows one action at a
     /// time, so it never forks or merges and every count stays zero.
     pub fn get_glr_stats(&self) -> &crate::glr_forest::GLRStats {
-        self.glr_state.get_stats()
+        &self.glr_stats
     }
 }
 
