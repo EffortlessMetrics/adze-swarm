@@ -24,7 +24,9 @@ mod lexer;
 mod modules;
 mod syntax;
 
-use syntax::{Binding, Body, Expr, ExprKind, Function, Item, Kind, Pattern, Property, Statement};
+use syntax::{
+    Binding, Body, Expr, ExprKind, Function, Import, Item, Kind, Pattern, Property, Statement,
+};
 
 /// The grammar stopped itself, or used up a limit. Reading its source in
 /// another way would only hide that.
@@ -92,11 +94,11 @@ pub struct EvaluatedGrammar {
 /// The document is the one [`evaluate_grammar_js`] describes. A grammar that
 /// extends another one also has an `inherits` member with the base's name.
 ///
-/// `require` finds a relative module from the file that requires it. Any other
+/// `require` and `import` find a relative module from the file that loads it. Any other
 /// name is looked up in the `node_modules` directory of each ancestor, and then
 /// beside the package that contains the file. The exact path, `.js` and
-/// `/index.js` are tried in this order. Only `.js` files are read, each of them
-/// once, and `package.json` is not consulted.
+/// `/index.js` are tried in this order. Only `.js` and `.mjs` files are
+/// read, each of them once, and `package.json` is not consulted.
 ///
 /// # Errors
 ///
@@ -117,10 +119,11 @@ pub(super) fn evaluate(source: &str, path: Option<&Path>) -> Result<EvaluatedGra
         steps: 0,
         depth: 0,
         declared: None,
+        held: Vec::new(),
     };
     let exports = match machine.load(source, path)? {
         // Tree-sitter imports the file and prefers its default export.
-        Value::Record(record) => record.members.get("default").cloned(),
+        Value::Record(record) => record.get("default"),
         other => Some(other),
     };
     match exports.map(|value| machine.settle(value)).transpose()? {
@@ -256,12 +259,111 @@ impl Node {
         })
     }
 
+    /// Every property, for an object that copies this rule.
+    fn members(&self) -> Result<Members> {
+        let own = self.attributes.iter().map(|(name, _)| *name);
+        let nested = match &self.children {
+            Children::None => None,
+            Children::Content(_) => Some("content"),
+            Children::Members(_) => Some("members"),
+        };
+        let names = std::iter::once("type").chain(own).chain(nested);
+        let member = |name| Ok((Rc::from(name), self.member(name)?));
+        names.map(member).collect()
+    }
+
+    /// Read a rule that the grammar wrote as an object, such as
+    /// `{ ...original, members: [...] }`.
+    fn from_record(record: &Record) -> Result<Value> {
+        let mut members = record.members();
+        let Some(Value::Str(kind)) = members.shift_remove("type") else {
+            bail!("expected a rule, but this object has no `type`");
+        };
+        let shape = SHAPES.iter().find(|(name, ..)| **name == *kind);
+        let (kind, names, nested) =
+            *shape.with_context(|| format!("unknown rule type `{kind:.64}`"))?;
+        // Tree-sitter does not turn a string in such an object into a rule.
+        let part = |value: &Value| match value {
+            Value::Rule(_) | Value::Record(_) => rule(value),
+            other => bail!("a {kind} object contains {}, not a rule", other.describe()),
+        };
+        let mut attributes = Vec::new();
+        for name in names {
+            let value = match (*name, members.shift_remove(*name)) {
+                ("flags", None | Some(Value::Undefined)) => continue,
+                ("named", Some(Value::Bool(value))) => Attribute::Flag(value),
+                ("value", Some(value)) if kind.starts_with("PREC") => {
+                    level(&value, kind == "PREC_DYNAMIC")
+                        .with_context(|| format!("invalid `value` in a {kind} object"))?
+                }
+                ("name" | "value" | "flags" | "context_name", Some(Value::Str(text))) => {
+                    Attribute::Text(text)
+                }
+                _ => bail!("a {kind} object needs a valid `{name}`"),
+            };
+            attributes.push((*name, value));
+        }
+        let children = match nested {
+            None => Children::None,
+            Some(name) => match (name, members.shift_remove(name)) {
+                ("content", Some(value)) => Children::Content(part(&value)?),
+                (_, Some(Value::List(list))) => {
+                    Children::Members(list.items().iter().map(part).collect::<Result<_>>()?)
+                }
+                _ => bail!("a {kind} object needs a valid `{name}`"),
+            },
+        };
+        if let Some(name) = members.keys().next() {
+            bail!("a {kind} object has an unknown member `{name:.64}`");
+        }
+        Self::rule(kind, attributes, children)
+    }
+
     fn symbol_name(&self) -> Option<&Rc<str>> {
         match self.attributes.first() {
             Some(("name", Attribute::Text(name))) if self.kind == "SYMBOL" => Some(name),
             _ => None,
         }
     }
+}
+
+/// The attributes of each kind of rule, and the member that holds other rules.
+const SHAPES: &[(&str, &[&str], Option<&str>)] = &[
+    ("BLANK", &[], None),
+    ("STRING", &["value"], None),
+    ("PATTERN", &["value", "flags"], None),
+    ("SYMBOL", &["name"], None),
+    ("SEQ", &[], Some("members")),
+    ("CHOICE", &[], Some("members")),
+    ("REPEAT", &[], Some("content")),
+    ("REPEAT1", &[], Some("content")),
+    ("TOKEN", &[], Some("content")),
+    ("IMMEDIATE_TOKEN", &[], Some("content")),
+    ("PREC", &["value"], Some("content")),
+    ("PREC_LEFT", &["value"], Some("content")),
+    ("PREC_RIGHT", &["value"], Some("content")),
+    ("PREC_DYNAMIC", &["value"], Some("content")),
+    ("FIELD", &["name"], Some("content")),
+    ("ALIAS", &["named", "value"], Some("content")),
+    ("RESERVED", &["context_name"], Some("content")),
+];
+
+/// The level of a rule. Only `prec.dynamic` has no named ones.
+fn level(value: &Value, dynamic: bool) -> Result<Attribute> {
+    Ok(match value {
+        Value::Number(level)
+            if level.fract() == 0.0
+                && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(level) =>
+        {
+            Attribute::Number(*level as i32)
+        }
+        Value::Str(label) if !dynamic => Attribute::Text(label.clone()),
+        other => bail!(
+            "expected an integer{} precedence, not {}",
+            if dynamic { "" } else { " or named" },
+            other.describe()
+        ),
+    })
 }
 
 /// An array, which `push` may extend.
@@ -311,9 +413,51 @@ impl List {
     }
 }
 
+type Members = IndexMap<Rc<str>, Value>;
+
+/// An object, which `Object.assign` may extend. Its depth follows the rule
+/// that [`List`] describes.
 struct Record {
-    members: IndexMap<Rc<str>, Value>,
-    depth: usize,
+    members: RefCell<Members>,
+    depth: Cell<usize>,
+    held: Cell<bool>,
+}
+
+impl Record {
+    fn get(&self, name: &str) -> Option<Value> {
+        self.members.borrow().get(name).cloned()
+    }
+
+    /// A copy, so that no borrow is active while a callback runs.
+    fn members(&self) -> Members {
+        self.members.borrow().clone()
+    }
+
+    fn assign(&self, values: Members) -> Result<()> {
+        let depth = Value::nest(values.values())?.max(self.depth.get());
+        if self.held.get() && depth > self.depth.get() {
+            bail!(
+                "cannot assign a nested array or object to an object that another value contains"
+            );
+        }
+        let mut members = self.members.borrow_mut();
+        if members.len().saturating_add(values.len()) > MAX_LENGTH {
+            bail!("an object has more than {MAX_LENGTH} members");
+        }
+        members.extend(values);
+        sort_members(&mut members);
+        self.depth.set(depth);
+        Ok(())
+    }
+}
+
+/// JavaScript lists integer names first, in numeric order.
+fn sort_members(members: &mut Members) {
+    let index = |name: &str| {
+        let index = name.parse::<u32>().ok()?;
+        (index != u32::MAX && index.to_string() == name).then_some(index)
+    };
+    members.sort_by_cached_key(|name, _| index(name).map_or((1, 0), |index| (0, index)));
 }
 
 #[derive(Clone)]
@@ -348,7 +492,7 @@ impl Value {
     fn depth(&self) -> usize {
         match self {
             Self::List(list) => list.depth.get(),
-            Self::Record(record) => record.depth,
+            Self::Record(record) => record.depth.get(),
             _ => 0,
         }
     }
@@ -375,22 +519,23 @@ impl Value {
         Self::list(rules.iter().cloned().map(Self::Rule).collect())
     }
 
-    fn record(mut members: IndexMap<Rc<str>, Value>) -> Result<Self> {
-        // JavaScript lists integer names first, in numeric order.
-        let index = |name: &str| {
-            let index = name.parse::<u32>().ok()?;
-            (index != u32::MAX && index.to_string() == name).then_some(index)
-        };
-        members.sort_by_cached_key(|name, _| index(name).map_or((1, 0), |index| (0, index)));
+    fn record(mut members: Members) -> Result<Self> {
+        sort_members(&mut members);
         let depth = Self::nest(members.values())?;
-        Ok(Self::Record(Rc::new(Record { members, depth })))
+        Ok(Self::Record(Rc::new(Record {
+            members: members.into(),
+            depth: depth.into(),
+            held: false.into(),
+        })))
     }
 
     /// The depth of a container that takes hold of these values.
     fn nest<'a>(values: impl Iterator<Item = &'a Value>) -> Result<usize> {
         let hold = |value: &'a Value| {
-            if let Self::List(list) = value {
-                list.held.set(true);
+            match value {
+                Self::List(list) => list.held.set(true),
+                Self::Record(record) => record.held.set(true),
+                _ => {}
             }
             value.depth()
         };
@@ -526,6 +671,11 @@ struct Module {
     exports: Option<Value>,
     /// Properties set on `module.exports`, such as constants for dialects.
     members: IndexMap<Rc<str>, Value>,
+    /// The statement and the local name behind each name that `export` gives
+    /// away. A variable can be declared later, so they are read at the end.
+    exported: Vec<(usize, Rc<str>, Rc<str>)>,
+    /// The file has `import` or `export` statements.
+    standard: bool,
     /// What `require` returns, once the file has run to its end.
     result: Option<Value>,
 }
@@ -614,6 +764,8 @@ struct Machine {
     depth: usize,
     /// Names that `$` may refer to, once the grammar has declared them.
     declared: Option<std::collections::HashSet<Rc<str>>>,
+    /// The objects of the optional chains that are being evaluated.
+    held: Vec<Value>,
 }
 
 const GLOBALS: &[&str] = &[
@@ -647,6 +799,7 @@ const STATICS: &[(&str, &str, &str)] = &[
     ("Object", "keys", "Object.keys"),
     ("Object", "values", "Object.values"),
     ("Object", "entries", "Object.entries"),
+    ("Object", "assign", "Object.assign"),
     ("Object", "fromEntries", "Object.fromEntries"),
     ("Array", "isArray", "Array.isArray"),
 ];
@@ -680,7 +833,7 @@ impl Machine {
         let length = match value {
             Value::Str(text) => text.len(),
             Value::List(list) => list.len(),
-            Value::Record(record) => record.members.len(),
+            Value::Record(record) => record.members.borrow().len(),
             // Each member can be a new rule, which takes far more memory than
             // an array element.
             Value::Rule(node) => match &node.children {
@@ -733,7 +886,22 @@ impl Machine {
             module,
             ..Scope::default()
         });
-        self.run(&program, self.scopes.len() - 1)?;
+        let scope = self.scopes.len() - 1;
+        self.module(module)?.standard = program.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Import(_) | Statement::ExportDefault(_) | Statement::Export(..)
+            )
+        });
+        self.run(&program, scope)?;
+        for (line, local, name) in std::mem::take(&mut self.module(module)?.exported) {
+            let value = self.variable(scope, &local).with_context(|| {
+                format!("{}: `{local}` is not declared", self.place(line, scope))
+            })?;
+            self.export_name(module, name, value).map_err(|error| {
+                reworded(&error, format!("{}: {error:#}", self.place(line, scope)))
+            })?;
+        }
         let exports = Value::Exports(module);
         let result = match self.settle(exports.clone())? {
             record @ Value::Record(_) => record,
@@ -758,7 +926,7 @@ impl Machine {
         match &module.exports {
             None => Value::record(module.members.clone()),
             Some(Value::Record(record)) if !module.members.is_empty() => {
-                let mut members = record.members.clone();
+                let mut members = record.members();
                 members.extend(module.members.clone());
                 Value::record(members)
             }
@@ -778,6 +946,55 @@ impl Machine {
             bail!("module.exports is assigned twice");
         }
         module.members = members;
+        Ok(())
+    }
+
+    fn export_name(&mut self, module: usize, name: Rc<str>, value: Value) -> Result<()> {
+        let module = self.module(module)?;
+        if module.members.contains_key(&name) {
+            bail!("`{name}` is exported twice");
+        }
+        module.members.insert(name, value);
+        Ok(())
+    }
+
+    fn import(&mut self, import: &Import, scope: usize) -> Result<()> {
+        let from = self.scopes.get(scope).map_or(0, |scope| scope.module);
+        let source = &import.module;
+        let value = self.require(from, &[Value::Str(source.clone())])?;
+        let path = modules::resolve(
+            source,
+            self.module(from)?.path.as_deref().unwrap_or(Path::new("")),
+        )?;
+        let standard = self
+            .modules
+            .iter()
+            .any(|module| module.standard && module.path.as_ref() == Some(&path));
+        // A module that assigns `module.exports` has that as its default.
+        let get = |name: &str| match name {
+            "default" if !standard => Ok(value.clone()),
+            _ => match self.member(&value, name)? {
+                Value::Undefined => bail!("module `{source}` does not export `{name}`"),
+                value => Ok(value),
+            },
+        };
+        let mut names = Vec::new();
+        for (name, local) in &import.names {
+            names.push((local, get(name)?));
+        }
+        if let Some(local) = &import.namespace {
+            let mut members = match self.settle(value.clone())? {
+                Value::Record(record) => record.members(),
+                _ => Members::new(),
+            };
+            if !standard {
+                members.insert("default".into(), value.clone());
+            }
+            names.push((local, Value::record(members)?));
+        }
+        for (local, value) in names {
+            self.declare(scope, local, value, Kind::Const)?;
+        }
         Ok(())
     }
 
@@ -883,6 +1100,8 @@ impl Machine {
             }
         }
         match name {
+            // Node.js does not define these two beside `import` or `export`.
+            "module" | "exports" if self.modules.get(module)?.standard => None,
             "module" => Some(Value::Module(module)),
             "exports" => Some(Value::Exports(module)),
             "require" => Some(Value::Require(module)),
@@ -911,8 +1130,21 @@ impl Machine {
     }
 
     fn run(&mut self, statements: &[Statement], scope: usize) -> Result<Flow> {
-        // Function declarations are usable before the line that writes them.
+        // Imports and function declarations are usable before the line that
+        // writes them.
         for statement in statements {
+            if let Statement::Import(import) = statement {
+                self.import(import, scope).map_err(|error| {
+                    // The failure may already name a line of the other file.
+                    let text = format!("{error:#}");
+                    if text.starts_with("line ") {
+                        error
+                    } else {
+                        let place = self.place(import.line, scope);
+                        reworded(&error, format!("{place}: {text}"))
+                    }
+                })?;
+            }
             if let Statement::Function(name, function) = statement {
                 self.declare(
                     scope,
@@ -932,7 +1164,13 @@ impl Machine {
 
     fn statement(&mut self, statement: &Statement, scope: usize) -> Result<Flow> {
         match statement {
-            Statement::Function(..) => {}
+            Statement::Function(..) | Statement::Import(_) => {}
+            Statement::Export(line, names) => {
+                let module = self.scopes.get(scope).map_or(0, |scope| scope.module);
+                let names = names.iter().cloned();
+                let names = names.map(|(local, name)| (*line, local, name));
+                self.module(module)?.exported.extend(names);
+            }
             Statement::Declare { kind, bindings } => {
                 for binding in bindings {
                     let value = match (&binding.default, &binding.pattern) {
@@ -1006,12 +1244,10 @@ impl Machine {
                 let exports = self.eval(value, scope)?;
                 let module = self.scopes.get(scope).map_or(0, |scope| scope.module);
                 let place = self.place(value.line, scope);
-                if !self.module(module)?.is_empty() {
-                    bail!("{place}: module.exports is assigned twice");
-                }
+                let exports = self.settle(exports)?;
                 // `require` of such a module gives an object with this member.
-                let members = IndexMap::from([(Rc::from("default"), exports)]);
-                self.export(module, Value::record(members)?)?;
+                self.export_name(module, "default".into(), exports)
+                    .map_err(|error| reworded(&error, format!("{place}: {error:#}")))?;
             }
             Statement::Block(statements) => {
                 let inner = self.scope(scope, true);
@@ -1182,6 +1418,16 @@ impl Machine {
                 let index = self.eval(index, scope)?;
                 self.index(&object, &index)?
             }
+            ExprKind::Optional(object, rest) => match self.eval(object, scope)? {
+                Value::Undefined | Value::Null => Value::Undefined,
+                object => {
+                    self.held.push(object);
+                    let value = self.eval(rest, scope);
+                    self.held.pop();
+                    value?
+                }
+            },
+            ExprKind::Held => self.held.last().cloned().context("missing object")?,
             ExprKind::Call(callee, arguments) => {
                 if let ExprKind::Member(object, name) = &callee.kind {
                     let object = self.eval(object, scope)?;
@@ -1301,12 +1547,8 @@ impl Machine {
                     .eval(value, scope)
                     .and_then(|value| self.settle(value))?
                 {
-                    Value::Record(record) => members.extend(
-                        record
-                            .members
-                            .iter()
-                            .map(|(name, value)| (name.clone(), value.clone())),
-                    ),
+                    Value::Record(record) => members.extend(record.members()),
+                    Value::Rule(node) => members.extend(node.members()?),
                     Value::Undefined | Value::Null => {}
                     other => bail!("cannot spread {} into an object", other.describe()),
                 },
@@ -1325,11 +1567,7 @@ impl Machine {
                 }
                 symbol(name)?
             }
-            Value::Record(record) => record
-                .members
-                .get(name)
-                .cloned()
-                .unwrap_or(Value::Undefined),
+            Value::Record(record) => record.get(name).unwrap_or(Value::Undefined),
             Value::List(list) if name == "length" => Value::Number(list.len() as f64),
             Value::Str(text) if name == "length" => {
                 Value::Number(text.encode_utf16().count() as f64)
@@ -1525,7 +1763,9 @@ impl Machine {
         {
             arguments.truncate(1);
         }
-        for argument in &mut arguments {
+        // The first argument of `Object.assign` is changed, not read.
+        let target = usize::from(name == "Object.assign");
+        for argument in arguments.iter_mut().skip(target) {
             if let Value::Exports(_) = argument {
                 *argument = self.settle(argument.clone())?;
             }
@@ -1579,26 +1819,9 @@ impl Machine {
                 let (level, value) = if implied {
                     (Attribute::Number(0), argument(0))
                 } else {
-                    let level = match argument(0) {
-                        Value::Number(level)
-                            if level.fract() == 0.0
-                                && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(level) =>
-                        {
-                            Attribute::Number(*level as i32)
-                        }
-                        Value::Str(label) if name != "prec.dynamic" => {
-                            Attribute::Text(label.clone())
-                        }
-                        other => bail!(
-                            "`{name}` needs an integer{} precedence, not {}",
-                            if name == "prec.dynamic" {
-                                ""
-                            } else {
-                                " or named"
-                            },
-                            other.describe()
-                        ),
-                    };
+                    let dynamic = name == "prec.dynamic";
+                    let level = level(argument(0), dynamic)
+                        .with_context(|| format!("invalid level in `{name}`"))?;
                     (level, argument(1))
                 };
                 let kind = match name {
@@ -1676,7 +1899,8 @@ impl Machine {
                 let Value::Record(record) = argument(0) else {
                     bail!("`{name}` needs an object, not {}", argument(0).describe());
                 };
-                let entries = record.members.iter().map(|(key, value)| {
+                let members = record.members.borrow();
+                let entries = members.iter().map(|(key, value)| {
                     let key = Value::Str(key.clone());
                     match name {
                         "Object.keys" => Ok(key),
@@ -1685,6 +1909,32 @@ impl Machine {
                     }
                 });
                 Value::list(entries.collect::<Result<_>>()?)
+            }
+            "Object.assign" => {
+                let target = argument(0);
+                for source in arguments.iter().skip(1) {
+                    let members = match source {
+                        Value::Record(record) => record.members(),
+                        Value::Undefined | Value::Null => continue,
+                        other => bail!("cannot assign the members of {}", other.describe()),
+                    };
+                    // Each source is copied and sorted, however little the
+                    // target grows.
+                    self.steps = self.steps.saturating_add(members.len());
+                    match target {
+                        Value::Record(record) => record.assign(members)?,
+                        // `settle` sorts these when something reads them.
+                        Value::Exports(module) => {
+                            let exports = &mut self.module(*module)?.members;
+                            if exports.len().saturating_add(members.len()) > MAX_LENGTH {
+                                bail!("an object has more than {MAX_LENGTH} members");
+                            }
+                            exports.extend(members);
+                        }
+                        other => bail!("cannot change the properties of {}", other.describe()),
+                    }
+                }
+                Ok(target.clone())
             }
             "Object.fromEntries" => {
                 let mut result = IndexMap::new();
@@ -1719,11 +1969,11 @@ impl Machine {
     /// function of the rule table and of the list that the base grammar has.
     fn role(
         &mut self,
-        options: &Record,
+        options: &Members,
         name: &str,
         previous: impl FnOnce() -> Result<Value>,
     ) -> Result<Option<Vec<Value>>> {
-        let Some(role) = options.members.get(name) else {
+        let Some(role) = options.get(name) else {
             return Ok(None);
         };
         previous()
@@ -1747,18 +1997,20 @@ impl Machine {
         let Value::Record(options) = options else {
             bail!("`grammar` needs an object, not {}", options.describe());
         };
-        for name in options.members.keys() {
+        let options = options.members();
+        for name in options.keys() {
             if !GRAMMAR_MEMBERS.contains(&&**name) {
                 bail!("unknown grammar member `{name}`");
             }
         }
-        let name = match options.members.get("name") {
+        let name = match options.get("name") {
             Some(Value::Str(name)) if !name.is_empty() => name.clone(),
             _ => bail!("a grammar needs a nonempty string `name`"),
         };
-        let Some(Value::Record(rules)) = options.members.get("rules") else {
+        let Some(Value::Record(rules)) = options.get("rules") else {
             bail!("a grammar needs a `rules` object");
         };
+        let rules = rules.members();
         let root;
         let inherits = base.map(|base| base.name.clone());
         let base = match base {
@@ -1780,16 +2032,16 @@ impl Machine {
             bail!("`grammar` cannot be called by a rule of another grammar");
         }
         self.declared = None;
-        let externals = match self.role(options, "externals", || Value::rules(&base.externals))? {
+        let externals = match self.role(&options, "externals", || Value::rules(&base.externals))? {
             Some(externals) => rule_rows(externals).context("invalid `externals`")?,
             None => base.externals.clone(),
         };
         let external_names = externals.iter().filter_map(|node| node.symbol_name());
-        let rule_names = rules.members.keys().chain(base.rules.keys()).cloned();
+        let rule_names = rules.keys().chain(base.rules.keys()).cloned();
         self.declared = Some(rule_names.chain(external_names.cloned()).collect());
 
         let mut bodies = base.rules.clone();
-        for (rule_name, body) in &rules.members {
+        for (rule_name, body) in &rules {
             // A rule that the base lacks receives `undefined`, as upstream.
             let previous = base.rules.get(rule_name).cloned();
             let previous = previous.map_or(Value::Undefined, Value::Rule);
@@ -1801,10 +2053,10 @@ impl Machine {
         }
 
         let mut reserved = base.reserved.clone();
-        match options.members.get("reserved") {
+        match options.get("reserved") {
             None => {}
             Some(Value::Record(sets)) => {
-                for (set, words) in &sets.members {
+                for (set, words) in &sets.members() {
                     let previous = base.reserved.get(set);
                     let words = previous
                         .map_or(Ok(Value::Undefined), |words| Value::rules(words))
@@ -1818,12 +2070,12 @@ impl Machine {
             Some(other) => bail!("`reserved` must be an object, not {}", other.describe()),
         }
 
-        let extras = match self.role(options, "extras", || Value::rules(&base.extras))? {
+        let extras = match self.role(&options, "extras", || Value::rules(&base.extras))? {
             Some(extras) => rule_rows(extras).context("invalid `extras`")?,
             None => base.extras.clone(),
         };
 
-        let word = match options.members.get("word") {
+        let word = match options.get("word") {
             Some(word) => {
                 let word = self
                     .table_function(word, Value::Undefined)
@@ -1839,7 +2091,7 @@ impl Machine {
             let groups = base.conflicts.iter().map(|group| Value::names(group));
             Value::list(groups.collect::<Result<_>>()?)
         };
-        let conflicts = match self.role(options, "conflicts", previous)? {
+        let conflicts = match self.role(&options, "conflicts", previous)? {
             Some(groups) => {
                 let group = |group| elements(group).and_then(|group| names(&group, "conflicts"));
                 groups.iter().map(group).collect::<Result<_>>()?
@@ -1847,7 +2099,7 @@ impl Machine {
             None => base.conflicts.clone(),
         };
 
-        let inline = match self.role(options, "inline", || Value::names(&base.inline))? {
+        let inline = match self.role(&options, "inline", || Value::names(&base.inline))? {
             Some(mut inline) => {
                 // Upstream warns about a name without a rule and goes on.
                 inline.retain(|value| !matches!(value, Value::Undeclared(_)));
@@ -1857,7 +2109,7 @@ impl Machine {
             None => base.inline.clone(),
         };
         let previous = || Value::names(&base.supertypes);
-        let supertypes = match self.role(options, "supertypes", previous)? {
+        let supertypes = match self.role(&options, "supertypes", previous)? {
             Some(supertypes) => names(&supertypes, "supertypes")?,
             None => base.supertypes.clone(),
         };
@@ -1866,7 +2118,7 @@ impl Machine {
             let lists = base.precedences.iter().map(|list| Value::rules(list));
             Value::list(lists.collect::<Result<_>>()?)
         };
-        let precedences = match self.role(options, "precedences", previous)? {
+        let precedences = match self.role(&options, "precedences", previous)? {
             Some(lists) => {
                 let list = |list| elements(list).and_then(rule_rows);
                 let lists: Vec<_> = lists
@@ -1980,6 +2232,7 @@ fn rule(value: &Value) -> Result<Rc<Node>> {
         Value::Undeclared(name) => {
             bail!("`$.{name}` is not a rule or an external token of this grammar")
         }
+        Value::Record(record) => Node::from_record(record)?,
         other => bail!(
             "expected a rule, a string or a regular expression, not {}",
             other.describe()
