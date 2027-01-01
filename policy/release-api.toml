@@ -81,13 +81,6 @@ owner = "#1059"
 note = "IR structures, builders, validation and normalization. Intended use includes unstable data types."
 
 [[surface]]
-path = "adze_engine"
-class = "intended"
-desired = "intended"
-owner = "#876"
-note = "The engine for imported grammars, with Tree-sitter's C functions and a Rust view of its trees. A support package of the runtime."
-
-[[surface]]
 path = "adze_glr_core"
 class = "intended"
 desired = "intended"

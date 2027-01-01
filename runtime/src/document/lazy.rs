@@ -53,8 +53,8 @@ impl Deref for Syntax {
 #[cfg(test)]
 impl std::ops::DerefMut for Syntax {
     fn deref_mut(&mut self) -> &mut SyntaxTree {
-        let tree = self.deref().clone();
-        *self = tree;
+        let tree = SyntaxTree::clone(self);
+        *self = Self::from(tree);
         self.flat.get_mut().expect("the tables were just set")
     }
 }
