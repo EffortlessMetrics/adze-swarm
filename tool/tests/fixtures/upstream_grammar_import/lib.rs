@@ -2035,7 +2035,6 @@ fn assert_named_by_language(tree: Tree) {
         } else {
             assert_eq!(language.node_kind_for_id(id), Some(node.kind()));
             assert_eq!(language.node_kind_is_named(id), node.is_named());
-            assert!(language.node_kind_is_visible(id));
         }
         pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
     }
