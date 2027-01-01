@@ -2064,6 +2064,23 @@ impl TSParser {
         } else {
             fragile
         };
+        if count == 1
+            && is_only_action
+            && let Some((child, below)) = self.stack.own_top(version)
+        {
+            let place = self.stack.place(below);
+            if has_competitors {
+                self.fork_low = self.fork_low.min(place.0.bytes);
+            }
+            let children = &[child];
+            let is_end = lookahead.is_null();
+            let parent = new_parent(language, arena, action, children, place, fragile, is_end);
+            return if self.stack.change_top(version, parent, arena) {
+                Reduced::Merged
+            } else {
+                Reduced::Done(version, parent.state)
+            };
+        }
         let Some(below) = (self.stack).linear_entries(version, count, entries, arena) else {
             return Reduced::NotLinear;
         };

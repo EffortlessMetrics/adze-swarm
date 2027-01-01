@@ -80,6 +80,18 @@ There is no safe interface yet.
   `TSParser::set_exact_reuse`. It takes longer in long lists.
 - A tree shares its memory with the trees that come from it by edits. The memory
   is freed when the last of them is deleted.
+- After an edit, the tree is the one that a parse of the new text from the start
+  gives, in all properties. C can give another one. After
+  `ts_parser_set_exact_reuse(parser, true)` it is the one of C.
+
+Texts with mistakes can take longer after an edit than in C, because a parse
+from the start would read more again:
+
+- In a mistake, some external scanners read far ahead. That of Julia looks for
+  the end of a string up to the end of the text, about 11,000 characters for each
+  token. What it finds depends on the edited text, so nothing can be taken over.
+- Some external scanners do not save all that they know, for example that of
+  Bash. When the parser notices that, it parses the whole text again.
 
 ## How it is checked
 

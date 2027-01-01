@@ -499,6 +499,45 @@ fn a_list_that_depends_on_columns_has_the_shape_of_a_fresh_one() {
     }
 }
 
+/// A scanner that asks for the column and then leaves the token to the lexer.
+#[test]
+fn a_token_depends_on_a_column_that_a_scan_in_vain_asked_for() {
+    /// Words in an even column are single letters.
+    unsafe extern "C" fn scan(_: *mut c_void, lexer: *mut TSLexer, _: *const bool) -> bool {
+        // SAFETY: the parser gives a valid lexer.
+        unsafe {
+            while (*lexer).lookahead == i32::from(b' ') {
+                ((*lexer).advance)(lexer, true);
+            }
+            let is_letter = ((*lexer).get_column)(lexer).is_multiple_of(2)
+                && u8::try_from((*lexer).lookahead).is_ok_and(|it| it.is_ascii_lowercase());
+            if is_letter {
+                ((*lexer).advance)(lexer, false);
+                (*lexer).result_symbol = 0;
+            }
+            is_letter
+        }
+    }
+    let mut language = language();
+    language.external_token_count = 1;
+    language.external_scanner = external_scanner();
+    language.external_scanner.scan = Some(scan);
+    let lex_mode = TSLexerMode {
+        lex_state: 0,
+        external_lex_state: 1,
+        reserved_word_set_id: 0,
+    };
+    language.lex_modes = leak(vec![lex_mode; 6]).cast();
+    let parser = Parser::with(language);
+    let mut text = " abc de ".repeat(20);
+    let (tree, _) = parser.parse(None, &text);
+    assert!(!nodes(&tree, true).iter().any(|facts| facts.5));
+    replace(&tree, &mut text, 9, 0, "x");
+    let (new_tree, _) = parser.parse(Some(&tree), &text);
+    let (fresh, _) = parser.parse(None, &text);
+    assert!(nodes(&new_tree, true) == nodes(&fresh, true));
+}
+
 #[test]
 fn a_stop_while_it_balances_does_not_change_the_shape() {
     unsafe extern "C" fn stop(_: *mut TSParseState) -> bool {

@@ -146,7 +146,7 @@ pub(crate) fn new_parent(
 }
 
 impl TSParser {
-    /// Whether [`Self::run_flat`] can begin. There is only one version.
+    /// Whether [`Self::run_flat`] can begin: there is only one version.
     pub(crate) fn can_run_flat(&mut self) -> bool {
         self.stack.is_single()
             && self.finished_tree.is_null()
@@ -154,28 +154,37 @@ impl TSParser {
             && self.reusable_node.tree().is_null()
             && self.lexer.logger.log.is_none()
             && self.stack.state(0) != ERROR_STATE
-            && {
-                // While the stack is flat, the number only grows.
-                self.stack.node_count_since_error(0);
-                self.stack.flatten(self.lexer.hold.get())
-            }
     }
 
     /// Parse as long as there is only one thing to do. Returns what is to do
     /// next.
     pub(crate) fn run_flat(&mut self, language: &Tables) -> Result<Pending, Stopped> {
-        let result = self.run_flat_loop(language);
-        self.stack.unflatten(self.lexer.hold.get());
+        // While the stack is flat, the number only grows.
+        self.stack.node_count_since_error(0);
+        let arena = self.lexer.hold.get();
+        if self.stack.flatten(arena) {
+            let result = self.run_flat_loop::<false>(language);
+            self.stack.unflatten(self.lexer.hold.get());
+            return result;
+        }
+        // Somewhere below there are several ways down.
+        self.stack.begin_segment(arena);
+        let result = self.run_flat_loop::<true>(language);
+        self.stack.end_segment();
         result
     }
 
-    fn run_flat_loop(&mut self, language: &Tables) -> Result<Pending, Stopped> {
+    fn run_flat_loop<const IS_SEGMENT: bool>(
+        &mut self,
+        language: &Tables,
+    ) -> Result<Pending, Stopped> {
         let must_count = self.options.progress_callback.is_some();
         let has_pure_scanner = self.has_pure_scanner();
         // After a stop, `last_position` is 0 up to the next token, as in C.
         let mut did_shift = false;
         loop {
-            let top = self.stack.flat.at(self.stack.flat.len() - 1);
+            let entries = self.stack.entries::<IS_SEGMENT>();
+            let top = entries.at(entries.len() - 1);
             let (position, mut state) = (top.end, top.state);
             let last_external_token = self.stack.last_external_token(0);
             let mut lookahead = Subtree::NULL;
@@ -208,7 +217,13 @@ impl TSParser {
             };
             loop {
                 let entry = language.table_entry(state, symbol);
-                let next = action_of(entry.as_slice());
+                let mut next = action_of(entry.as_slice());
+                if IS_SEGMENT
+                    && let Action::Reduce { action, .. } = &next
+                    && !(self.stack).has_in_segment(action.child_count, self.lexer.hold.get())
+                {
+                    next = Action::Other;
+                }
                 if matches!(next, Action::Other) {
                     if did_shift {
                         self.last_position = self.last_position.max(position.bytes);
@@ -249,12 +264,16 @@ impl TSParser {
                             self.set_cached_token(position.bytes, last_external_token, lookahead);
                         }
                         let state = if is_extra { state } else { next };
-                        self.shift_flat(state, lookahead, is_extra, position);
+                        self.shift_flat::<IS_SEGMENT>(state, lookahead, is_extra, position);
                         did_shift = true;
+                        if IS_SEGMENT {
+                            self.stack.note_segment();
+                        }
                         break;
                     }
                     Action::Reduce { action, fragile } => {
-                        state = self.reduce_flat(language, action, fragile, lookahead.is_null());
+                        let is_end = lookahead.is_null();
+                        state = self.reduce_flat::<IS_SEGMENT>(language, action, fragile, is_end);
                         if lookahead.is_null() {
                             break;
                         }
@@ -266,7 +285,7 @@ impl TSParser {
     }
 
     #[inline]
-    fn shift_flat(
+    fn shift_flat<const IS_SEGMENT: bool>(
         &mut self,
         state: TSStateId,
         lookahead: Subtree,
@@ -283,7 +302,7 @@ impl TSParser {
             (self.stack).set_last_external_token(0, tree, self.lexer.hold.get());
         }
         let is_rival = self.is_behind(position.bytes);
-        self.stack.flat.push(Entry {
+        self.stack.entries::<IS_SEGMENT>().push(Entry {
             tree,
             end: position.plus(tree.total_size()),
             state,
@@ -294,7 +313,7 @@ impl TSParser {
     }
 
     #[inline]
-    fn reduce_flat(
+    fn reduce_flat<const IS_SEGMENT: bool>(
         &mut self,
         language: &Tables,
         action: ReduceAction,
@@ -302,7 +321,7 @@ impl TSParser {
         end_of_non_terminal_extra: bool,
     ) -> TSStateId {
         let arena = self.lexer.hold.get();
-        let flat = &mut self.stack.flat;
+        let flat = self.stack.entries::<IS_SEGMENT>();
         let length = flat.len();
         // Extras do not count as children, and those on top stay there.
         let mut start = length;
@@ -314,7 +333,10 @@ impl TSParser {
             left -= u8::from(!entry.is_extra);
             start -= 1;
         }
-        self.stack.lowest = self.stack.lowest.min(start);
+        if !IS_SEGMENT {
+            self.stack.lowest = self.stack.lowest.min(start);
+        }
+        let flat = self.stack.entries::<IS_SEGMENT>();
         let (others, children) = flat.split_at_checked(start).unwrap_or_default();
         let extras = children.iter().rev().take_while(|entry| entry.is_extra);
         let count = children.len() - extras.count();
