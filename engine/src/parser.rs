@@ -1992,9 +1992,14 @@ impl TSParser {
                 let mut count = first.saturating_sub(last) / 2;
                 while count > 0 {
                     self.lexer.hold.get();
-                    compress(tree, count, language, &mut self.balance_stack);
-                    self.check_progress(None, (count >> 4).max(1))?;
+                    compress(tree, count);
+                    let result = self.check_progress(None, (count >> 4).max(1));
                     count /= 2;
+                    if count == 0 || result.is_err() {
+                        self.lexer.hold.get();
+                        summarize_stale(tree, language, &mut self.balance_stack);
+                    }
+                    result?;
                 }
             }
             self.balance_stack.pop();
@@ -2191,8 +2196,7 @@ fn escape(name: &str) -> String {
 }
 
 /// `ts_subtree_compress`: make a list that leans to the left less deep.
-fn compress(tree: Subtree, count: u32, language: &Tables, stack: &mut Vec<Subtree>) {
-    let initial_size = stack.len();
+fn compress(tree: Subtree, count: u32) {
     let symbol = tree.symbol();
     let can_change = |tree: Subtree| {
         tree.child_count() >= 2 && tree.has_one_reference() && tree.symbol() == symbol
@@ -2219,21 +2223,35 @@ fn compress(tree: Subtree, count: u32, language: &Tables, stack: &mut Vec<Subtre
                 *last = child;
             }
         }
-        stack.push(tree);
+        for changed in [tree, child, grandchild] {
+            // SAFETY: as above.
+            unsafe { changed.header_mut() }.flags |= flag::STALE;
+        }
         tree = grandchild;
     }
+}
+
+/// Compute the facts of all nodes that [`compress`] changed, from below. C does
+/// that after each step for some of them, but only the last result counts. Each
+/// changed node is the first or the last child of another one or of `tree`.
+fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<Subtree>) {
+    let initial_size = stack.len();
+    let is_stale = |tree: &&Subtree| !tree.is_inline() && tree.header().flags & flag::STALE != 0;
+    if is_stale(&&tree) {
+        stack.push(tree);
+    }
     while stack.len() > initial_size {
-        let Some(tree) = stack.pop() else { break };
-        let grandchild = tree.children()[0];
-        let Some(&child) = grandchild.children().last() else {
-            break;
-        };
-        // SAFETY: as above.
-        unsafe {
-            child.summarize_children(language.lang());
-            grandchild.summarize_children(language.lang());
-            tree.summarize_children(language.lang());
+        let Some(&tree) = stack.last() else { break };
+        let children = tree.children();
+        let first = children.first().filter(is_stale);
+        if let Some(&child) = first.or_else(|| children.last().filter(is_stale)) {
+            stack.push(child);
+            continue;
         }
+        stack.pop();
+        // SAFETY: `compress` only changes nodes with one reference, and the
+        // caller has the lock.
+        unsafe { tree.summarize_children(language.lang()) };
     }
 }
 

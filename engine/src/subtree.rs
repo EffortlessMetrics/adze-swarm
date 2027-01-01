@@ -52,6 +52,8 @@ pub mod flag {
     /// This node, or one below it, is a repetition whose left side is deeper
     /// than its right side by two or more.
     pub const UNBALANCED: u16 = 1 << 12;
+    /// The children are others than those that the facts are about.
+    pub const STALE: u16 = 1 << 13;
 }
 use flag::*;
 
@@ -961,7 +963,7 @@ impl Subtree {
         let (header, children) = unsafe { (self.header_mut(), self.children()) };
         let mut parent = Parent::default();
         let mut flags = header.flags
-            & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE | UNBALANCED);
+            & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE | UNBALANCED | STALE);
         let is_error = header.symbol == SYM_ERROR || header.symbol == SYM_ERROR_REPEAT;
         let aliases = language.alias_sequence(header.production_id);
         let (mut padding, mut size) = (Length::ZERO, Length::ZERO);
