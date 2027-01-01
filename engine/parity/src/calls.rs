@@ -1,6 +1,6 @@
 // The text of the modules `c` and `engine`. It has the C functions in scope.
 
-use crate::{Answer, Change, Found, Input, Limits, Seen, Stop};
+use crate::{Answer, Change, Found, Grammar, Input, Limits, Seen, Stop};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
@@ -18,7 +18,7 @@ fn point((row, column): (u32, u32)) -> TSPoint {
     TSPoint { row, column }
 }
 
-/// A parser with the JSON grammar.
+/// A parser, with the JSON grammar if there is no other.
 pub struct Parser(*mut TSParser);
 
 /// A tree.
@@ -96,16 +96,30 @@ unsafe extern "C" fn stop(state: *mut TSParseState) -> bool {
 
 impl Default for Parser {
     fn default() -> Self {
-        // SAFETY: the parser is new, and the language is valid.
-        unsafe {
-            let parser = ts_parser_new();
-            assert!(ts_parser_set_language(parser, language()));
-            Self(parser)
-        }
+        // SAFETY: the language is valid.
+        unsafe { Self::new(language()) }
     }
 }
 
 impl Parser {
+    /// A parser for another grammar.
+    pub fn for_grammar(grammar: Grammar) -> Self {
+        // SAFETY: the language is valid.
+        unsafe { Self::new(grammar.language().cast()) }
+    }
+
+    /// # Safety
+    ///
+    /// The language is valid and stays.
+    unsafe fn new(language: *const TSLanguage) -> Self {
+        // SAFETY: the parser is new, and the caller vouches for the language.
+        unsafe {
+            let parser = ts_parser_new();
+            assert!(ts_parser_set_language(parser, language));
+            Self(parser)
+        }
+    }
+
     /// A parser that gives C's own tree after an edit.
     pub fn with_exact_reuse() -> Self {
         let parser = Self::default();

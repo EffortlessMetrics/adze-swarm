@@ -1,6 +1,8 @@
 //! `adze-engine` gives the same results as Tree-sitter 0.27.3 for JSON.
 
-use adze_engine_parity::{Answer, Change, Input, Limits, Random, c, document, engine};
+use adze_engine_parity::{
+    Answer, Change, Grammar, Input, Limits, Random, Seen, c, document, engine,
+};
 
 /// Both parsers, and a way to compare what they say about a text.
 #[derive(Default)]
@@ -305,4 +307,29 @@ fn broken_queries_have_the_same_mistake() {
         valid += u32::from(matches!(answer, Answer::Found(..)));
     }
     assert!((200..3800).contains(&valid), "{valid} queries are valid");
+}
+
+/// Where lines matter, a mistake can take others with it. The import test of
+/// `adze-tool` says how many lines Adze keeps, and refers to this.
+#[test]
+fn an_open_bracket_keeps_the_same_lines() {
+    let rest = "h(b, c)\n".repeat(12);
+    for (grammar, first, lines) in [
+        (Grammar::Blocks, "g(a, k(b)\n", 11),
+        (Grammar::ForkedBlocks, "g(a, k(b)\n", 11),
+        (Grammar::Blocks, "g(a,, b)\n", 12),
+        (Grammar::ForkedBlocks, "g(a,, b)\n", 12),
+        (Grammar::Blocks, "g(a\n", 10),
+        (Grammar::ForkedBlocks, "g(a\n", 0),
+    ] {
+        let text = format!("{first}{rest}");
+        let trees = (
+            c::Parser::for_grammar(grammar).parse(text.as_bytes(), Input::Whole, None),
+            engine::Parser::for_grammar(grammar).parse(text.as_bytes(), Input::Whole, None),
+        );
+        compare(&trees, text.as_bytes());
+        let whole = |node: &&Seen| node.kinds[0] == "line" && !node.flags[4];
+        let kept = trees.0.nodes().iter().filter(whole).count();
+        assert_eq!(kept, lines, "{grammar:?}: {text:?}");
+    }
 }

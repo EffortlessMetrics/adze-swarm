@@ -18,6 +18,10 @@ adze-engine = { path = ".." }
 tree-sitter = "=0.27.3"
 tree-sitter-json = "0.24"
 
+[build-dependencies]
+# For the scanner of a grammar. Tree-sitter needs it as well.
+cc = "1"
+
 # The tests walk many trees. This still checks for overflow.
 [profile.test]
 opt-level = 2

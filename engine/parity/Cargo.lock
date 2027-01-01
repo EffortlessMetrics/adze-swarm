@@ -11,6 +11,7 @@ name = "adze-engine-parity"
 version = "0.0.0"
 dependencies = [
  "adze-engine",
+ "cc",
  "tree-sitter",
  "tree-sitter-json",
 ]

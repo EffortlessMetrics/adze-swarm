@@ -4,6 +4,15 @@
 
 mod texts;
 
+// Tables from Adze's generator. Tree-sitter reads them as its own, and a test of
+// adze-tool keeps them current.
+#[path = "../../../tool/tests/engine_language/blocks.rs"]
+#[expect(unused_imports, reason = "the lexer of this grammar has no long lists")]
+mod blocks;
+#[path = "../../../tool/tests/engine_language/forked_blocks.rs"]
+#[expect(unused_imports, reason = "the lexer of this grammar has no long lists")]
+mod forked_blocks;
+
 pub use texts::{Change, Random, document};
 
 /// Tree-sitter's C library, by way of the `tree-sitter` crate.
@@ -33,6 +42,26 @@ pub mod engine {
     }
 
     include!("calls.rs");
+}
+
+/// A grammar of the import test of `adze-tool`, with its scanner in C. Its blocks
+/// are made by indentation, and its lines end only outside of brackets.
+#[derive(Clone, Copy, Debug)]
+pub enum Grammar {
+    /// `blocks.js`.
+    Blocks,
+    /// The same with one more rule, so that a name and a bracket can be two
+    /// things.
+    ForkedBlocks,
+}
+
+impl Grammar {
+    fn language(self) -> *const adze_engine::abi::TSLanguage {
+        match self {
+            Self::Blocks => blocks::language(),
+            Self::ForkedBlocks => forked_blocks::language(),
+        }
+    }
 }
 
 /// A row and a column.
