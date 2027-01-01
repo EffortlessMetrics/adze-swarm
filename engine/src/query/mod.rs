@@ -250,6 +250,8 @@ pub struct TSQuery {
     wildcard_root_pattern_count: u16,
     /// For each symbol of the language, and the last one for an error.
     symbols: Vec<SymbolInfo>,
+    /// Whether a state can split forever, as with `((a)*)+`.
+    has_endless_splits: bool,
 }
 
 impl TSQuery {
@@ -268,6 +270,7 @@ impl TSQuery {
             repeat_symbols_with_rootless_patterns: Vec::new(),
             wildcard_root_pattern_count: 0,
             symbols: Vec::new(),
+            has_endless_splits: false,
         }
     }
 
@@ -307,6 +310,36 @@ impl TSQuery {
             *flags = (*flags & !flag::FALLIBLE) | (flag::FALLIBLE * u16::from(fallible));
         }
         self.symbols = self.symbol_infos(self.language);
+        self.has_endless_splits = self.find_endless_splits();
+    }
+
+    /// Look for a way from a step back to itself that matches no node.
+    fn find_endless_splits(&self) -> bool {
+        let next = |index: usize| {
+            let step = &self.steps[index];
+            let behind = step.has(flag::PASS_THROUGH).then_some(index + 1);
+            let alternative = (step.alternative != NONE).then(|| step.alternative.into());
+            (behind.into_iter().chain(alternative)).filter(|next| *next < self.steps.len())
+        };
+        // Take away all steps that nothing leads to, again and again.
+        let mut counts = vec![0_u32; self.steps.len()];
+        for index in (0..self.steps.len()).flat_map(next) {
+            counts[index] += 1;
+        }
+        let mut free: Vec<usize> = (0..counts.len())
+            .filter(|index| counts[*index] == 0)
+            .collect();
+        let mut left = counts.len();
+        while let Some(index) = free.pop() {
+            left -= 1;
+            for next in next(index) {
+                counts[next] -= 1;
+                if counts[next] == 0 {
+                    free.push(next);
+                }
+            }
+        }
+        left > 0
     }
 
     /// `ts_query__step_is_fallible`.

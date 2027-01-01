@@ -13,8 +13,9 @@ use crate::subtree::Subtree;
 const WORK_PER_CALLBACK: u32 = 1000;
 /// No list of captures, no match id.
 const NO_ID: u32 = u32::MAX;
-/// A node cannot split a state more often than this, or it would never stop.
-const MAX_SPLITS: usize = 1 << 12;
+/// If a state can split forever, and no limit of captures ends that, a node can
+/// split it this often. Tree-sitter never stops then.
+const MAX_ENDLESS_SPLITS: usize = 64;
 
 const WHOLE: TSRange = TSRange {
     start_point: TSPoint { row: 0, column: 0 },
@@ -1096,6 +1097,13 @@ impl TSQueryCursor {
     /// of new states behind it.
     fn follow_alternatives(&mut self, query: &TSQuery, start: usize, visit: &mut Visit) -> usize {
         let steps = &query.steps;
+        let max_splits = match self.pool.limit {
+            _ if !query.has_endless_splits => usize::MAX,
+            u32::MAX => MAX_ENDLESS_SPLITS,
+            limit => (limit as usize)
+                .saturating_add(1)
+                .clamp(MAX_ENDLESS_SPLITS, 1 << 12),
+        };
         let mut copies = 0;
         let mut index = start;
         while index <= start + copies {
@@ -1127,7 +1135,7 @@ impl TSQueryCursor {
             {
                 continue;
             }
-            if copies >= MAX_SPLITS || !self.copy_state(query, source) {
+            if copies >= max_splits || !self.copy_state(query, source) {
                 continue;
             }
             copies += 1;
