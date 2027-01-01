@@ -513,7 +513,8 @@ fn quick_start_md_builds_runs_and_reports_errors() {
     let repo_root = repo_root();
     let runtime_path = toml_path(repo_root.join("runtime"));
     let tool_path = toml_path(repo_root.join("tool"));
-    let quick_start = include_str!("../../QUICK_START.md");
+    // A checkout on Windows can have `\r\n` line ends.
+    let quick_start = &include_str!("../../QUICK_START.md").replace("\r\n", "\n");
 
     assert!(
         !quick_start.contains("being refreshed"),
@@ -995,7 +996,7 @@ fn first_pages_start_from_the_released_packages() {
     }
 
     // Rustdoc is the page docs.rs shows, so its setup must match too.
-    let rustdoc = include_str!("../../runtime/src/lib.rs");
+    let rustdoc = include_str!("../../runtime/src/lib.rs").replace("\r\n", "\n");
     for dependency in [RELEASE_RUNTIME_DEP, RELEASE_TOOL_DEP] {
         assert!(
             rustdoc.contains(&format!("//! {dependency}\n")),
