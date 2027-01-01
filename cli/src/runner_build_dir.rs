@@ -7,6 +7,10 @@
 //! every time, whatever their timestamps say, and Cargo decides whether each
 //! dependency is current. No executable from an earlier run is ever started.
 //!
+//! The dormant runner cache keeps its dependencies in a directory of its own, so
+//! that they are only ever built in one pinned environment. It holds that
+//! directory alone, because its package name is the same for every grammar.
+//!
 //! Anything that prevents safe use of the directory returns `None`, and the
 //! caller builds in its temporary project as before.
 
@@ -43,7 +47,8 @@ const BUILD_DIRECTORIES: [&str; 6] = [
 pub(crate) struct RunnerBuildDir {
     target: PathBuf,
     package: String,
-    /// Shared while in use. Emptying the directory needs an exclusive lock.
+    /// Shared while in use, or exclusive for a pinned build. Emptying the
+    /// directory needs an exclusive lock.
     lock: File,
 }
 
@@ -76,6 +81,45 @@ impl RunnerBuildDir {
     ) -> Option<Self> {
         // A new CLI version resolves different Adze packages.
         let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
+        let (target, lock) = Self::prepare(&home, None, max_bytes, accepts_files)?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some(Self {
+            target,
+            package: format!("{package}-{:x}-{nanos:x}", std::process::id()),
+            lock,
+        })
+    }
+
+    /// Claim the separate directory for pinned builds, alone. Dependencies built
+    /// in another `context` (compiler, environment, configuration) are removed
+    /// first, because Cargo does not notice every such difference.
+    pub(crate) fn claim_pinned(root: &Path, package: &str, context: &str) -> Option<Self> {
+        let home = root.join(concat!(
+            "runner-deps-",
+            env!("CARGO_PKG_VERSION"),
+            "-pinned"
+        ));
+        let (target, lock) = Self::prepare(&home, Some(context), MAX_BYTES, accepts_files)?;
+        let claimed = Self {
+            target,
+            package: package.to_owned(),
+            lock,
+        };
+        // An interrupted build can have left a runner under the same name.
+        claimed.remove_own_files();
+        Some(claimed)
+    }
+
+    /// Lock the directory and check that a build can use it.
+    fn prepare(
+        home: &Path,
+        pinned: Option<&str>,
+        max_bytes: u64,
+        accepts_files: impl Fn(&Path) -> std::io::Result<()>,
+    ) -> Option<(PathBuf, File)> {
         let target = home.join("target");
         if cfg!(windows)
             && target.to_string_lossy().encode_utf16().count() + BUILD_PATH_UNITS
@@ -85,21 +129,33 @@ impl RunnerBuildDir {
             return None;
         }
         let claimed = (|| -> std::io::Result<Option<File>> {
-            std::fs::create_dir_all(&home)?;
+            std::fs::create_dir_all(home)?;
             refuse_non_directory(&target)?;
             let lock = OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .write(true)
                 .open(home.join("lock"))?;
-            if tree_bytes(&target) > max_bytes && lock.try_lock().is_ok() {
+            if let Some(context) = pinned {
+                if lock.try_lock().is_err() {
+                    return Ok(None);
+                }
+                let record = home.join("context");
+                let same = std::fs::read_to_string(&record).is_ok_and(|found| found == context);
+                if !same || tree_bytes(&target) > max_bytes {
+                    if target.try_exists()? {
+                        std::fs::remove_dir_all(&target)?;
+                    }
+                    std::fs::write(&record, context)?;
+                }
+            } else if tree_bytes(&target) > max_bytes && lock.try_lock().is_ok() {
                 // No other run holds the lock, so nothing here is in use.
                 let removed = std::fs::remove_dir_all(&target);
                 lock.unlock()?;
                 removed?;
             }
             // Another run may be emptying the directory. Do not wait for it.
-            if lock.try_lock_shared().is_err() {
+            if pinned.is_none() && lock.try_lock_shared().is_err() {
                 return Ok(None);
             }
             // A failed Cargo run is never repeated elsewhere, so find out now
@@ -122,26 +178,21 @@ impl RunnerBuildDir {
             }
             Ok(Some(lock))
         })();
-        let lock = match claimed {
-            Ok(Some(lock)) => lock,
+        match claimed {
+            Ok(Some(lock)) => Some((target, lock)),
             Ok(None) => {
-                log::debug!("shared runner dependencies are being cleared by another run");
-                return None;
+                log::debug!("shared runner dependencies are held by another run");
+                None
             }
             Err(error) => {
                 log::debug!("shared runner dependencies are unavailable: {error}");
-                return None;
+                None
             }
-        };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        Some(Self {
-            target,
-            package: format!("{package}-{:x}-{nanos:x}", std::process::id()),
-            lock,
-        })
+        }
+    }
+
+    pub(crate) fn target(&self) -> &Path {
+        &self.target
     }
 
     /// Package name used by this run alone.
@@ -166,10 +217,9 @@ impl RunnerBuildDir {
         }
         environment
     }
-}
 
-impl Drop for RunnerBuildDir {
-    fn drop(&mut self) {
+    /// Remove everything Cargo wrote for this run's own package.
+    fn remove_own_files(&self) {
         // Cargo writes to target/<profile>, or target/<triple>/<profile> when a
         // build target is configured. Crate names replace '-' with '_'.
         let crate_name = self.package.replace('-', "_");
@@ -201,6 +251,12 @@ impl Drop for RunnerBuildDir {
                 }
             }
         }
+    }
+}
+
+impl Drop for RunnerBuildDir {
+    fn drop(&mut self) {
+        self.remove_own_files();
         // Closing the file is not enough: a process another thread is starting
         // can briefly hold a copy of it, and the lock with it.
         if let Err(error) = self.lock.unlock() {
@@ -367,6 +423,37 @@ mod tests {
         drop(first);
         assert!(own.iter().all(|path| !path.exists()));
         assert!(kept.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn test_pinned_directory_is_held_alone_and_keeps_dependencies_of_one_context() {
+        let root = tempfile::tempdir().unwrap();
+        let pinned = |context| RunnerBuildDir::claim_pinned(root.path(), "runner", context);
+        let first = pinned("a").unwrap();
+        assert!(pinned("a").is_none(), "a second build must not share it");
+        // The ordinary directory is another one.
+        let ordinary = claim(root.path(), 1 << 20).unwrap();
+        assert_ne!(ordinary.target, first.target);
+        let dependency = first.target.join("debug/deps/libadze-01.rlib");
+        let runner = first.target.join("debug/runner");
+        write(dependency.clone(), 1);
+        write(runner.clone(), 1);
+        drop(first);
+        assert!(dependency.exists() && !runner.exists());
+
+        // An interrupted build leaves its runner behind.
+        write(runner.clone(), 1);
+        drop(pinned("a").unwrap());
+        assert!(dependency.exists() && !runner.exists());
+        write(runner.clone(), 1);
+        let same = pinned("a").unwrap();
+        assert!(
+            !runner.exists(),
+            "a stale runner was there before the build"
+        );
+        drop(same);
+        drop(pinned("b").unwrap());
+        assert!(!dependency.exists(), "built in another context");
     }
 
     #[test]

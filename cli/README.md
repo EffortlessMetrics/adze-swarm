@@ -453,7 +453,7 @@ A successful `cargo test` in the starter only covers its own dependencies.
 Direct cached-executable reuse is disabled while issue #1067 is open. Every
 parse builds its own runner, whatever the cache directory already holds. A
 stored runner may only be used if its key names everything the build read, and
-the remaining proof on published packages does not exist yet.
+turning reuse on is a separate decision.
 
 ```bash
 adze parse src/grammar.rs input.txt
@@ -475,15 +475,22 @@ in four ways:
   builds use with `--locked`. Path and git dependencies refuse the cache, so a
   CLI built from a checkout never uses it.
 - **Cargo configuration** files that Cargo would find are part of the key. One
-  that includes other files, replaces a dependency with local sources, or
+  that includes other files, sets `[env]`, replaces a dependency with local sources, or
   selects a compiler, a wrapper, a target or a target runner refuses the cache.
-- **Environment:** Cargo and rustc start with a fixed list of variables, all part
+- **Environment:** Cargo and rustc inherit only a fixed list of variables, all part
   of the key, such as `PATH`, `HOME`, `RUSTFLAGS`, `RUSTUP_TOOLCHAIN` and
   `CARGO_PROFILE_*`. `RUSTC`, `RUSTC_WRAPPER` and similar variables refuse the
-  cache. The key also covers the full `rustc -vV` output.
+  cache. The key also covers the full `rustc -vV` output. The cache adds variables
+  that place the target and temporary directories; those are not in the key.
 
 Like Cargo, this trusts the registry sources Cargo has extracted and the
 installed toolchain and linker. Production admission stays off.
+
+A cached build keeps its compiled dependencies in a second directory,
+`runner-deps-<version>-pinned`. They are removed when the compiler, a listed
+variable or the Cargo configuration changes, or above 2 GiB. One build at a time
+can use them; another one compiles its own. The build's scratch project is
+removed afterwards, unless a process of the build may still be running.
 
 This disabled executable cache and the kept dependencies use the same root
 directory, so the checks above cover both on Unix and Windows. Platforms
@@ -506,14 +513,16 @@ exclusive publication copies stream through an 8 KiB buffer. A length reported
 by the filesystem is only an early check; the read loop enforces the limit if
 a file grows. These are refusal thresholds, with no claim that every generated
 runner fits them. The artifact reservation bounds only internally copied
-artifacts; Cargo never receives the store's staging path. Compiler scratch,
-and filesystem latency remain separate unqualified requirements. Scratch is retained when process ownership is unproved.
+artifacts; Cargo never receives the store's staging path. Compiler scratch
+and filesystem latency remain separate unqualified requirements.
 
 A stored executable is exposed through a durable execution lease. Destruction,
 PID, age, timeout, output status and successful decoding never release its
-reservation. The Linux warden and Windows job confirm descendant cleanup.
-Their evidence does not identify a cache owner, so cached
-execution would still retain that capacity and return an error. A
+reservation. Only a cleanup receipt does: the Linux warden or the Windows job
+proves that no process of that run is left, and the receipt names the lease it
+was started for. A runner that fails is released in the same way. A run that is
+interrupted or times out has no receipt and stays reserved, and other platforms
+never use a stored runner. A
 semantic result followed by store-finalization failure cannot trigger another
 parse. Orphan reservations require explicit administrative recovery after old
 owners and descendants are proved absent. None of this enables production

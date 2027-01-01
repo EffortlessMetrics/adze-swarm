@@ -12,9 +12,8 @@
 //! `runner_build_dir`.
 //!
 //! `runner_build_inputs` pins what a cached build reads and refuses what it
-//! cannot pin. A complete key alone never authorizes execution. #1067 remains
-//! open for a cleanup receipt that names the cache owner, for removal of build
-//! scratch, and for the zero-Cargo warm proof on published packages.
+//! cannot pin. A complete key alone never authorizes execution; turning reuse on
+//! is a separate decision under #1067.
 //!
 //! # Artifact ownership and concurrency
 //!
@@ -23,8 +22,8 @@
 //! file locks protect publication, execution leases and retirement. Namespace
 //! changes atomically publish complete bounded records; Drop, PID and age never
 //! clear ownership. Old cache directories and pathname locks are not imported.
-//! Compiler scratch remains separate and unqualified, and is retained whenever
-//! process cleanup is unproved. No Cargo child receives an artifact-store path.
+//! Compiler scratch is separate. It is removed after the build, and retained
+//! whenever process cleanup is unproved. No Cargo child receives an artifact-store path.
 //!
 //! # Protocol dependency (#1066)
 //!
@@ -33,6 +32,7 @@
 //! output. Capture/setup/cancellation refusals are hard errors, never misses.
 //! This transport repair does not authorize reuse. [`RUNNER_PROTOCOL_VERSION`] is the shared protocol authority.
 
+use crate::runner_build_dir::RunnerBuildDir;
 use crate::runner_build_inputs::{BuildInputs, snapshot_path};
 use crate::runner_cache_io;
 use crate::runner_cache_store::{self, ActiveLease, Artifact, Limits, Store, UnstartedLease};
@@ -41,6 +41,7 @@ use crate::runner_invocation::{
 };
 use anyhow::Context;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -111,6 +112,19 @@ impl std::fmt::Display for CargoFailed {
 
 impl std::error::Error for CargoFailed {}
 
+/// Cargo finished, but its result cannot be stored under the key. No runner has
+/// started, so an ordinary build may still answer the parse.
+#[derive(Debug)]
+pub(crate) struct RunnerUnusable(&'static str);
+
+impl std::fmt::Display for RunnerUnusable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RunnerUnusable {}
+
 /// Only marked cache-local storage/serialization failures permit fallback.
 #[derive(Debug)]
 struct CacheStorageFailure;
@@ -162,7 +176,8 @@ pub(crate) fn build_cached(
     spec: &RunnerSpec<'_>,
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
-    if build_key(spec).is_none() {
+    // Other platforms cannot prove that a build or a runner has finished.
+    if build_key(spec).is_none() || !cfg!(any(target_os = "linux", windows)) {
         return Ok(CachedBuild::Unavailable);
     }
     let Some(config) = cache_config() else {
@@ -179,13 +194,10 @@ pub(crate) fn build_cached(
         {
             return Ok(CachedBuild::Ready(lease));
         }
-        let Some(staging) = claim_staging_dir(&config.root) else {
+        let Some(scratch) = Scratch::claim(&config.root) else {
             return Ok(CachedBuild::Unavailable);
         };
-        // The compiler receives only this separate scratch directory. Generic
-        // Output does not prove its descendant owner empty, so never remove
-        // scratch here. Its quota/lifetime gate is still unqualified.
-        build_and_publish(&inputs, &config, &staging, process)
+        build_and_publish(&inputs, &config, &scratch, process)
     })();
     finish_cached_build(outcome)
 }
@@ -334,9 +346,8 @@ fn prepare_private_root(_root: &Path) -> bool {
 
 /// Compute the content-addressed key, or `None` outside the safe envelope.
 fn build_key(spec: &RunnerSpec<'_>) -> Option<String> {
-    // `BuildInputs` pins what a cached build reads. Admission still needs the
-    // cold/warm proof on published packages and a cleanup receipt that names
-    // the cache owner, so no production parse gets a key.
+    // `BuildInputs` pins what a cached build reads. Turning reuse on is a
+    // separate decision (#1067), so no production parse gets a key.
     let _ = spec;
     log::debug!("runner cache skipped: stored runners are not admitted; Cargo rebuild required");
     None
@@ -679,6 +690,10 @@ fn scan_includes(
         ));
     }
     for literal in found.literals {
+        // The private copy would still name the user's own file.
+        if Path::new(&literal).has_root() || Path::new(&literal).is_absolute() {
+            return Err(CacheSkip("an absolute raw include is not copied".into()));
+        }
         let target = base_dir.join(literal);
         let canonical = target
             .canonicalize()
@@ -888,7 +903,9 @@ pub(crate) fn finalize_execution<T>(
     match (outcome, completion) {
         (Ok(value), Ok(())) => Ok(value),
         (Ok(_), Err(error)) => Err(anyhow::Error::new(error)).context(CacheExecutionAttempted),
-        (Err(error), Ok(())) => Err(error).context(CacheExecutionAttempted),
+        // The runner finished and its owner is released: report its error as
+        // an ordinary parse would.
+        (Err(error), Ok(())) => Err(error),
         (Err(error), Err(completion)) => {
             Err(error.context(completion)).context(CacheExecutionAttempted)
         }
@@ -896,7 +913,7 @@ pub(crate) fn finalize_execution<T>(
 }
 
 /// Exclusively claim a staging directory owned by this process.
-pub(crate) fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
+fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     for _ in 0..100 {
@@ -913,23 +930,60 @@ pub(crate) fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A private directory for one generated project. Dropping it removes it, unless
+/// a command may have left a process that still uses it.
+pub(crate) struct Scratch {
+    path: PathBuf,
+    in_use: Cell<bool>,
+}
+
+impl Scratch {
+    pub(crate) fn claim(root: &Path) -> Option<Self> {
+        Some(Self {
+            path: claim_staging_dir(root)?,
+            in_use: Cell::new(false),
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.in_use.get() {
+            log::debug!("runner cache scratch is kept: {}", self.path.display());
+        } else if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            log::debug!("cannot remove {}: {error}", self.path.display());
+        }
+    }
+}
+
 /// Compile the pinned inputs in separate scratch and assemble only bounded,
 /// store-owned copies. The native fixture exercises this mechanism; build_key
 /// still prevents production admission.
 pub(crate) fn build_and_publish(
     inputs: &BuildInputs,
     config: &CacheConfig,
-    staging: &Path,
+    scratch: &Scratch,
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
     let store = open_store(config)?;
+    let staging = scratch.path();
+    // Hold the kept dependencies until the executable has been copied out.
+    let kept = RunnerBuildDir::claim_pinned(&config.root, inputs.package(), &inputs.context_key());
+    let own_target = staging.join("target");
+    let target = kept
+        .as_ref()
+        .map_or(own_target.as_path(), RunnerBuildDir::target);
     inputs.write_project(staging).context(CacheStorageFailure)?;
     let lock = match inputs.recorded_lock(&config.root) {
         Some(lock) => lock,
         None => {
             // Resolving dependencies runs no grammar code. A failure can fall
             // back to the ordinary build, whose errors name the user's files.
-            run_cargo(inputs, staging, &["generate-lockfile"], process)?;
+            run_cargo(inputs, scratch, target, &["generate-lockfile"], process)?;
             let Some(lock) = inputs.record_lock(&config.root, staging) else {
                 return Ok(CachedBuild::Unavailable);
             };
@@ -949,7 +1003,8 @@ pub(crate) fn build_and_publish(
     let assembly = (|| -> anyhow::Result<()> {
         let output = run_cargo(
             inputs,
-            staging,
+            scratch,
+            target,
             &[
                 "build",
                 "--locked",
@@ -958,12 +1013,12 @@ pub(crate) fn build_and_publish(
             process,
         )?;
         let built = cargo_executable(&output.stdout, inputs.package())
-            .ok_or_else(|| anyhow::anyhow!("Cargo did not report one runner executable"))?;
+            .ok_or(RunnerUnusable("Cargo did not report one runner executable"))?;
         // The compiler read private copies, so an edit to the user's files
         // cannot matter. A build script that wrote to them, or configuration
         // that changed meanwhile, is refused here.
         if !inputs.still_hold(&lock, &config.root, staging, process)? {
-            anyhow::bail!("runner inputs changed during compilation");
+            return Err(RunnerUnusable("runner inputs changed during compilation").into());
         }
         let copied = reservation.copy(Artifact::Executable, &built).context(CacheStorageFailure)?;
         let built_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -988,7 +1043,6 @@ pub(crate) fn build_and_publish(
     if let Err(error) = assembly {
         // The compiler never received the artifact directory. Aborting only
         // these exact internally claimed IO files does not infer child cleanup.
-        // Scratch is retained, including on natural Cargo failure or cancellation.
         return match reservation.abort() {
             Ok(()) => Err(error),
             Err(completion) => Err(error.context(completion)),
@@ -1009,14 +1063,17 @@ pub(crate) fn build_and_publish(
 /// success, so the descendant receipt is dropped by name, not reused.
 fn run_cargo(
     inputs: &BuildInputs,
-    staging: &Path,
+    scratch: &Scratch,
+    target: &Path,
     args: &[&str],
     process: &ProcessRunner,
 ) -> anyhow::Result<std::process::Output> {
-    let output = process
-        .capture(&inputs.cargo(staging, args))
-        .context("cached runner Cargo command")?
-        .into_output_without_custody_claim();
+    scratch.in_use.set(true);
+    let captured = process
+        .capture(&inputs.cargo(scratch.path(), target, args))
+        .context("cached runner Cargo command")?;
+    scratch.in_use.set(!captured.left_no_process());
+    let output = captured.into_output_without_custody_claim();
     if !output.status.success() {
         return Err(anyhow::Error::new(CargoFailed {
             status: output.status,
@@ -1650,6 +1707,14 @@ mod tests {
             &dir,
             "grammar.rs",
             "mod outer; const D: &str = include_str!(\"../outside.txt\");",
+        );
+        assert!(super::grammar_snapshot(&grammar).is_err());
+        // A copied source with this path would still read the original file.
+        let absolute = dir.join("outer/data.txt");
+        write_grammar(
+            &dir,
+            "grammar.rs",
+            &format!("const D: &str = include_str!({absolute:?});"),
         );
         assert!(super::grammar_snapshot(&grammar).is_err());
     }
