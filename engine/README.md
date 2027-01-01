@@ -1,0 +1,92 @@
+# adze-engine
+
+An incremental parsing engine in Rust for the parsers that
+[Tree-sitter](https://tree-sitter.github.io) generates. It reads the same parse
+tables, takes the same steps and has the same C functions as Tree-sitter
+0.27.3, but keeps its data in another way to be faster.
+
+The crate is **experimental**. It is part of the
+[adze](https://github.com/EffortlessMetrics/adze) workspace, and no other crate
+there uses it yet. Use it only if you can check the results for your grammar.
+
+## Use it in place of the C library
+
+Build the shared and the static library with the feature `capi`, which exports
+the functions of `tree_sitter/api.h` under their C names:
+
+```sh
+cargo build --release -p adze-engine --features capi
+```
+
+This writes `libadze_engine.so` and `libadze_engine.a` to `target/release` (on
+macOS `libadze_engine.dylib`, on Windows `adze_engine.dll`). The crate has no
+header files. Use those of Tree-sitter 0.27.3, and link this library where you
+link `libtree-sitter` now:
+
+```sh
+cc app.c parser.c -I tree-sitter/include -L target/release -ladze_engine -o app
+LD_LIBRARY_PATH=target/release ./app
+```
+
+With the static library, name the file instead of `-ladze_engine`:
+
+```sh
+cc app.c parser.c -I tree-sitter/include target/release/libadze_engine.a -o app
+```
+
+Never link both libraries into one program with `capi`, because they have the
+same symbols. Nodes, trees, queries and cursors of one library have no meaning
+for the other.
+
+## Use it from Rust
+
+The functions are also there as `unsafe` Rust functions, by module: `parser`,
+`tree`, `node`, `cursor`, `query` and `language_api`. The types are in `abi`.
+Leave `capi` off, and the crate can live next to the `tree-sitter` crate.
+
+```rust
+use adze_engine::{node::*, parser::*, tree::*};
+
+// SAFETY: a parser without a language gives no tree, and that is all we ask.
+unsafe {
+    let parser = ts_parser_new();
+    let tree = ts_parser_parse_string(parser, std::ptr::null(), c"1".as_ptr(), 1);
+    assert!(tree.is_null());
+    ts_parser_delete(parser);
+}
+```
+
+There is no safe interface yet.
+
+## What is different from C
+
+- There is no support for Wasm. `ts_language_is_wasm` is always false, and the
+  functions for Wasm stores do nothing.
+- `ts_parser_print_dot_graphs` closes the file and writes no graphs.
+- The functions of `ts_set_allocator` are used only for memory that the caller
+  or a scanner frees. All other memory comes from Rust's allocator.
+- The nodes of a document share their memory. It goes back to the system when
+  the last of the trees goes away that come from each other by edits.
+
+## How it is checked
+
+`engine/parity` in the repository runs the same calls with this crate and with
+Tree-sitter's C library 0.27.3, and compares every node, changed range and
+match. It covers the JSON grammar: whole and broken texts, chains of edits,
+UTF-16, input in pieces, included ranges, and valid and broken queries.
+
+```sh
+cargo test --locked --manifest-path engine/parity/Cargo.toml
+```
+
+JSON has no scanner of its own, no keywords and no ambiguity, so this says
+little about grammars that do. The issue
+[#875](https://github.com/EffortlessMetrics/adze-swarm/issues/875) tracks known
+differences: some broken Python files still get another tree.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT License](LICENSE-MIT) at your option. The algorithms are those of
+Tree-sitter by Max Brunsfeld and contributors, which has the
+[MIT License](LICENSE-TREE-SITTER).

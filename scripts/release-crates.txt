@@ -4,6 +4,7 @@
 adze-bdd-governance-core
 adze-common-type-ops-core
 adze-common
+adze-engine
 adze-ir
 adze-glr-core
 adze-linecol-core

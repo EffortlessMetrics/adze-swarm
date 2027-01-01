@@ -88,6 +88,19 @@ last_changed = "2026-05-12"
 last_changed_pr = "#694"
 
 [[package]]
+name = "adze-engine"
+path = "engine"
+category = "published"
+owner = "core-pipeline/engine"
+production_use = true
+publish_intent = "public"
+support_tier_impact = "experimental row in docs/status/SUPPORT_TIERS.md; no stable release claim"
+ci_impact = "ci-supported plus the comparison with C Tree-sitter in engine/parity"
+removal_or_promotion_condition = "Maintain release metadata and support-tier proof before stable claims. Remove the package if Adze's generated parsers do not move onto it."
+last_changed = "2027-01-01"
+last_changed_pr = "#876"
+
+[[package]]
 name = "adze-glr-core"
 path = "glr-core"
 category = "published"
