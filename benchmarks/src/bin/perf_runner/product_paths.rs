@@ -128,7 +128,7 @@ fn check_diagnostics() {
     assert!(missing.ast::<recovery::Expr>().is_err());
 
     let invalid = recovery::parse_document(RENDER.source).unwrap();
-    assert_eq!(invalid.outcome(), ParseOutcome::Failed);
+    assert_eq!(invalid.outcome(), ParseOutcome::Recovered);
     let [d] = invalid.diagnostics() else {
         panic!("expected one invalid token")
     };
