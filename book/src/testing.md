@@ -47,7 +47,7 @@ while editing. Use the broader checks when you need their coverage.
 | --- | --- |
 | `just test` | Library tests for the runtime, IR, GLR core and table generator |
 | `just cookbook` | Executable examples, including feature-specific recipes |
-| `just ci-supported` | Formatting, strict Clippy, tests for the seven core crates and contributor tool checks |
+| `just ci-supported` | Formatting, strict Clippy, tests for the eight core crates and contributor tool checks |
 | `cargo test --locked -p adze-tool` | The build tool's default test targets |
 | `cargo test --locked --workspace` | The wider workspace, including development crates |
 

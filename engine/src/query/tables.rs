@@ -34,7 +34,8 @@ impl SymbolTable {
         let is_same = |slice: &Slice| {
             let start = slice.offset as usize;
             slice.length as usize == name.len()
-                && until_zero(&self.characters[start..start + name.len()]) == until_zero(name)
+                && (self.characters.get(start..start + name.len()))
+                    .is_some_and(|own| until_zero(own) == until_zero(name))
         };
         self.slices.iter().position(is_same).map(|id| id as u16)
     }
@@ -196,17 +197,17 @@ pub(super) fn search_sorted<T>(
 ) -> Result<usize, usize> {
     let mut size = items.len();
     let mut index = 0;
-    if size == 0 {
-        return Err(0);
-    }
     while size > 1 {
         let half = size / 2;
-        if compare(&items[index + half]) != Ordering::Greater {
+        if (items.get(index + half)).is_some_and(|item| compare(item) != Ordering::Greater) {
             index += half;
         }
         size -= half;
     }
-    match compare(&items[index]) {
+    let Some(item) = items.get(index) else {
+        return Err(0);
+    };
+    match compare(item) {
         Ordering::Equal => Ok(index),
         Ordering::Less => Err(index + 1),
         Ordering::Greater => Err(index),

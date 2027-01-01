@@ -83,7 +83,9 @@ claim_class = "runtime_behavior"
 
 - No full query engine in this spec.
 - No imported grammar parity guarantee.
-- No Tree-sitter C ABI stability guarantee.
+- No Tree-sitter C ABI stability guarantee for generated languages. The
+  experimental crate `adze-engine` reads Tree-sitter's own language tables and is
+  outside this spec.
 
 ## Required Evidence
 

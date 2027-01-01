@@ -174,7 +174,7 @@ using `--exact`; a helper name, cfg-disabled target, zero selected tests or an
 ignored-only run is not proof. `--all-features` is not proof of each separately
 advertised profile and is not mandatory for every PR.
 
-`just ci-supported` is the existing aggregate for the seven core pipeline crates.
+`just ci-supported` is the existing aggregate for the eight core pipeline crates.
 Run it when required by the selected supported-proof obligation; do not also run
 its full lint/test workload immediately beforehand by habit. CLI, packaged
 consumers and other release packages can need distinct proof outside that core

@@ -67,6 +67,13 @@ owner = "#1130"
 note = "Attribute checks for the macro and build tool, hidden from the documentation."
 
 [[surface]]
+path = "adze_engine"
+class = "experimental"
+desired = "experimental"
+owner = "#876"
+note = "Tree-sitter's C types and functions. Their names and layouts follow Tree-sitter 0.27.3, not Adze's versions."
+
+[[surface]]
 path = "adze_ir"
 class = "intended"
 desired = "intended"

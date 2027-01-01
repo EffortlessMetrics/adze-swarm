@@ -338,6 +338,34 @@ The current baseline policy does not claim:
 - Tree-sitter performance parity;
 - release-blocking regression thresholds.
 
+## 2027-01-01 `adze-engine` and Tree-sitter's C library at `e34b3a51` (#876)
+
+Status: advisory. One JSON document on a shared 4-core cloud container that was
+busy with other builds. This is no baseline and no claim for other grammars.
+
+The [receipt](receipts/adze-engine-json-linux-x86_64-20270101.json) has the
+machine, versions and all times of three runs. Each time is the shortest of 60
+rounds, in milliseconds. Both libraries run in the same process, in turn. The
+document has 1,000,104 bytes and comes from `engine/parity/src/texts.rs`.
+
+| Case | C 0.27.3 | `adze-engine` | C / engine |
+| --- | --- | --- | --- |
+| parse | 174.6 to 186.1 | 49.2 to 50.5 | 3.5 to 3.7 |
+| walk all nodes | 32.8 to 43.9 | 20.5 to 21.6 | 1.5 to 2.1 |
+| run a query | 158.1 to 167.8 | 46.9 to 57.2 | 2.9 to 3.5 |
+| parse after an edit | 17.1 to 18.2 | 9.8 to 10.4 | 1.7 to 1.9 |
+| delete tree and parser | 45.3 to 51.4 | 0.01 | not comparable |
+
+The engine frees a tree as a whole, so the last row says nothing about work that
+moved elsewhere.
+
+```bash
+cargo run --release --locked --manifest-path engine/parity/Cargo.toml --example timing -- 60
+```
+
+`cargo test --locked --manifest-path engine/parity/Cargo.toml` checks that both give
+the same results for other documents of the same kind.
+
 ## 2026-12-14 Re-measure at `0edea50b` (#869, developer workstation)
 
 Status: advisory. This run is **not** the named fixed-runner 0.10.0 baseline and

@@ -5,8 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Fast incremental parsing engine with Tree-sitter's C interface"
+readme = "README.md"
+include = ["Cargo.toml", "LICENSE*", "README*", "src/**"]
 repository = "https://github.com/EffortlessMetrics/adze"
-publish = true
+publish = ["crates-io"]
+keywords = ["parser", "parsing", "tree-sitter", "incremental", "ffi"]
+categories = ["parsing", "text-editors"]
+documentation = "https://docs.rs/adze-engine"
 
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]

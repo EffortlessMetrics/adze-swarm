@@ -171,11 +171,36 @@ impl Step {
 
     /// `query_step__remove_capture`.
     fn remove_capture(&mut self, capture: u16) {
-        if let Some(index) = self.captures.iter().position(|other| *other == capture) {
-            self.captures[index..].rotate_left(1);
-            self.captures[MAX_STEP_CAPTURES - 1] = NONE;
+        let index = self.captures.iter().position(|other| *other == capture);
+        if let Some(behind) = index.and_then(|index| self.captures.get_mut(index..)) {
+            behind.rotate_left(1);
+            if let Some(last) = behind.last_mut() {
+                *last = NONE;
+            }
         }
     }
+
+    /// Whether the step has any capture.
+    const fn is_captured(&self) -> bool {
+        let [first, ..] = self.captures;
+        first != NONE
+    }
+}
+
+/// What [`step_at`] gives for a place without a step.
+const NO_STEP: Step = Step::new(WILDCARD, PATTERN_DONE, false);
+
+/// The step at a place. Behind the last step of a finished query lies nothing
+/// that any other step leads to.
+#[inline]
+fn step_at(steps: &[Step], index: impl Into<usize>) -> &Step {
+    steps.get(index.into()).unwrap_or_else(|| no_step())
+}
+
+#[cold]
+fn no_step() -> &'static Step {
+    debug_assert!(false, "no such step");
+    &NO_STEP
 }
 
 /// A part of one of the arrays of the query.
@@ -281,22 +306,51 @@ impl TSQuery {
     /// does not count them again.
     fn wildcard_entries(&self) -> &[PatternEntry] {
         let count = usize::from(self.wildcard_root_pattern_count);
-        &self.pattern_map[..count.min(self.pattern_map.len())]
+        self.pattern_map.get(..count).unwrap_or(&self.pattern_map)
+    }
+
+    /// The entries behind [`Self::wildcard_entries`].
+    fn other_entries(&self) -> &[PatternEntry] {
+        let count = usize::from(self.wildcard_root_pattern_count);
+        self.pattern_map.get(count..).unwrap_or_default()
+    }
+
+    /// The step where the pattern of an entry begins.
+    #[inline]
+    fn first_step(&self, entry: &PatternEntry) -> &Step {
+        step_at(&self.steps, entry.step_index)
+    }
+
+    /// The patterns that can begin with a symbol of the tree.
+    #[inline]
+    fn entries_for(&self, info: &SymbolInfo) -> &[PatternEntry] {
+        let start = usize::from(info.first_entry);
+        let end = start + usize::from(info.entry_count);
+        self.pattern_map.get(start..end).unwrap_or_default()
+    }
+
+    /// Change the step at a place.
+    fn edit_step(&mut self, index: usize, change: impl FnOnce(&mut Step)) {
+        let step = self.steps.get_mut(index);
+        debug_assert!(step.is_some(), "no such step");
+        if let Some(step) = step {
+            change(step);
+        }
     }
 
     /// `ts_query__pattern_map_search`: the first entry for the symbol, or the
     /// place for a new one.
     fn pattern_map_search(&self, symbol: TSSymbol) -> usize {
         let base = self.wildcard_entries().len();
-        base + self.pattern_map[base..]
-            .partition_point(|entry| self.steps[usize::from(entry.step_index)].symbol < symbol)
+        let others = self.other_entries();
+        base + others.partition_point(|entry| self.first_step(entry).symbol < symbol)
     }
 
     /// `ts_query__pattern_map_insert`.
     fn pattern_map_insert(&mut self, symbol: TSSymbol, new: PatternEntry) {
         let mut index = self.pattern_map_search(symbol);
         while let Some(entry) = self.pattern_map.get(index)
-            && self.steps[usize::from(entry.step_index)].symbol == symbol
+            && self.first_step(entry).symbol == symbol
             && entry.pattern_index < new.pattern_index
         {
             index += 1;
@@ -307,9 +361,10 @@ impl TSQuery {
     /// Derive what only the cursor uses from the finished steps.
     fn finish(&mut self) {
         for index in 0..self.steps.len() {
-            let fallible = self.step_is_fallible(index);
-            let flags = &mut self.steps[index].flags;
-            *flags = (*flags & !flag::FALLIBLE) | (flag::FALLIBLE * u16::from(fallible));
+            let fallible = flag::FALLIBLE * u16::from(self.step_is_fallible(index));
+            self.edit_step(index, |step| {
+                step.flags = step.flags & !flag::FALLIBLE | fallible;
+            });
         }
         self.symbols = self.symbol_infos(self.language);
         self.has_endless_splits = self.find_endless_splits();
@@ -318,7 +373,7 @@ impl TSQuery {
     /// Look for a way from a step back to itself that matches no node.
     fn find_endless_splits(&self) -> bool {
         let next = |index: usize| {
-            let step = &self.steps[index];
+            let step = step_at(&self.steps, index);
             let behind = step.has(flag::PASS_THROUGH).then_some(index + 1);
             let alternative = (step.alternative != NONE).then(|| step.alternative.into());
             (behind.into_iter().chain(alternative)).filter(|next| *next < self.steps.len())
@@ -326,18 +381,23 @@ impl TSQuery {
         // Take away all steps that nothing leads to, again and again.
         let mut counts = vec![0_u32; self.steps.len()];
         for index in (0..self.steps.len()).flat_map(next) {
-            counts[index] += 1;
+            if let Some(count) = counts.get_mut(index) {
+                *count += 1;
+            }
         }
-        let mut free: Vec<usize> = (0..counts.len())
-            .filter(|index| counts[*index] == 0)
+        let mut free: Vec<usize> = (counts.iter().enumerate())
+            .filter(|(_, count)| **count == 0)
+            .map(|(index, _)| index)
             .collect();
         let mut left = counts.len();
         while let Some(index) = free.pop() {
             left -= 1;
             for next in next(index) {
-                counts[next] -= 1;
-                if counts[next] == 0 {
-                    free.push(next);
+                if let Some(count) = counts.get_mut(next) {
+                    *count -= 1;
+                    if *count == 0 {
+                        free.push(next);
+                    }
                 }
             }
         }
@@ -346,8 +406,9 @@ impl TSQuery {
 
     /// `ts_query__step_is_fallible`.
     fn step_is_fallible(&self, index: usize) -> bool {
-        let step = &self.steps[index];
-        let next = (self.steps[index + 1..].iter()).find(|step| !step.has(flag::PASS_THROUGH));
+        let step = step_at(&self.steps, index);
+        let behind = self.steps.get(index + 1..).unwrap_or_default();
+        let next = behind.iter().find(|step| !step.has(flag::PASS_THROUGH));
         next.is_some_and(|next| {
             next.depth != PATTERN_DONE
                 && (next.depth > step.depth
@@ -360,7 +421,7 @@ impl TSQuery {
     /// and never splits.
     fn is_simple(&self, entry: PatternEntry) -> bool {
         let index = usize::from(entry.step_index);
-        let step = &self.steps[index];
+        let step = self.first_step(&entry);
         let plain = flag::CONTAINS_CAPTURES
             | flag::ROOT_GUARANTEED
             | flag::PARENT_GUARANTEED
@@ -391,30 +452,32 @@ impl TSQuery {
     /// The table for the cursor, for trees of this language.
     fn symbol_infos(&self, language: Lang) -> Vec<SymbolInfo> {
         let wildcards = self.wildcard_entries();
-        let others = &self.pattern_map[wildcards.len()..];
-        let symbol_of = |entry: &PatternEntry| self.steps[usize::from(entry.step_index)].symbol;
+        let others = self.other_entries();
+        let symbol_of = |entry: &PatternEntry| self.first_step(entry).symbol;
         let mut is_simple = vec![true; self.patterns.len()];
         for entry in &self.pattern_map {
-            is_simple[usize::from(entry.pattern_index)] &= self.is_simple(*entry);
+            if let Some(is_simple) = is_simple.get_mut(usize::from(entry.pattern_index)) {
+                *is_simple &= self.is_simple(*entry);
+            }
         }
+        let is_simple = |entry: &PatternEntry| {
+            let is_simple = is_simple.get(usize::from(entry.pattern_index));
+            is_simple.is_some_and(|is_simple| *is_simple)
+        };
         let info = |symbol: TSSymbol, is_named: bool| {
             let start = others.partition_point(|entry| symbol_of(entry) < symbol);
-            let count = others[start..].partition_point(|entry| symbol_of(entry) == symbol);
-            let entries = &others[start..start + count];
-            let rising = entries
-                .windows(2)
-                .all(|pair| pair[0].pattern_index < pair[1].pattern_index);
+            let entries = others.get(start..).unwrap_or_default();
+            let count = entries.partition_point(|entry| symbol_of(entry) == symbol);
+            let entries = entries.get(..count).unwrap_or_default();
+            let rising =
+                entries.is_sorted_by(|left, right| left.pattern_index < right.pattern_index);
             SymbolInfo {
                 symbol,
                 first_entry: (wildcards.len() + start) as u16,
                 entry_count: count as u16,
                 is_named,
                 is_interesting: count > 0 || !wildcards.is_empty(),
-                is_simple: wildcards.is_empty()
-                    && rising
-                    && entries
-                        .iter()
-                        .all(|entry| is_simple[usize::from(entry.pattern_index)]),
+                is_simple: wildcards.is_empty() && rising && entries.iter().all(is_simple),
             }
         };
         let count = tables::symbol_count(language);
@@ -692,8 +755,8 @@ pub unsafe extern "C" fn ts_query_is_pattern_rooted(
     pattern_index: u32,
 ) -> bool {
     // SAFETY: see above.
-    let entries = unsafe { query(self_) }.map_or(&[][..], |query| &query.pattern_map);
-    (entries.iter())
+    let entries = unsafe { query(self_) }.map(|query| query.pattern_map.as_slice());
+    (entries.unwrap_or_default().iter())
         .filter(|entry| u32::from(entry.pattern_index) == pattern_index)
         .all(|entry| entry.is_rooted)
 }

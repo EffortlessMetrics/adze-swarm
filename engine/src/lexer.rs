@@ -32,24 +32,16 @@ impl ArenaHold {
     /// The arena, locked until the next call of `unlock`.
     #[inline]
     pub(crate) fn get(&mut self) -> &mut Arena {
-        if self.guard.is_none() {
-            self.lock();
-        }
-        match &mut self.guard {
-            Some(guard) => guard,
-            None => unreachable!("the lock is held"),
-        }
+        self.guard.get_or_insert_with(|| Self::lock(&self.arena))
     }
 
     #[cold]
-    fn lock(&mut self) {
-        let guard = self.arena.lock();
+    fn lock(arena: &SharedArena) -> MutexGuard<'static, Arena> {
+        let guard = arena.lock();
         // SAFETY: the guard borrows from the memory of the `Arc`, which stays
-        // in place as long as `self.arena` does, and that is replaced only
-        // after the guard is gone.
-        self.guard = Some(unsafe {
-            std::mem::transmute::<MutexGuard<'_, Arena>, MutexGuard<'static, Arena>>(guard)
-        });
+        // in place as long as `arena` does. That is the one of the `ArenaHold`,
+        // which replaces it only after the guard is gone.
+        unsafe { std::mem::transmute::<MutexGuard<'_, Arena>, MutexGuard<'static, Arena>>(guard) }
     }
 
     /// Let others use the arena.
@@ -424,10 +416,10 @@ impl Lexer {
         }
         let column = self.column();
         self.now = self.mark(position);
-        let found = (self.ranges.iter())
-            .position(|range| range.end_byte > position.bytes && range.end_byte > range.start_byte);
-        if let Some(index) = found {
-            let range = self.ranges[index];
+        let found = (self.ranges.iter().enumerate()).find(|(_, range)| {
+            range.end_byte > position.bytes && range.end_byte > range.start_byte
+        });
+        if let Some((index, &range)) = found {
             if range.start_byte >= position.bytes {
                 self.now = self.mark(start_of(&range));
             }
@@ -588,7 +580,7 @@ impl Lexer {
         };
         self.message.clear();
         let length = text.len().min(TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 1);
-        self.message.extend_from_slice(&text.as_bytes()[..length]);
+        self.message.extend(text.bytes().take(length));
         self.message.push(0);
         self.hold.unlock();
         // SAFETY: the caller of `ts_parser_set_logger` vouches for its
@@ -617,9 +609,10 @@ impl Lexer {
 
     fn mark_end_of_range(&mut self) {
         // At the start of a range, the token ends with the range before.
-        if (self.range()).is_some_and(|range| self.byte() == range.start_byte) {
-            let before = self.ranges[self.range_index as usize - 1];
-            self.end = self.mark(end_of(&before));
+        if (self.range()).is_some_and(|range| self.byte() == range.start_byte)
+            && let Some(before) = self.ranges.get(self.range_index as usize - 1)
+        {
+            self.end = self.mark(end_of(before));
         }
     }
 

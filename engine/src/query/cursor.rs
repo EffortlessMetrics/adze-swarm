@@ -65,7 +65,7 @@ impl State {
 
     fn set_step(&mut self, index: u16, steps: &[Step]) {
         self.step = index;
-        let depth = steps[usize::from(index)].depth;
+        let depth = step_at(steps, index).depth;
         self.goal = if depth == PATTERN_DONE {
             u32::MAX
         } else {
@@ -75,6 +75,11 @@ impl State {
 
     fn is_done(&self) -> bool {
         self.goal == u32::MAX
+    }
+
+    /// The step that waits for a node.
+    fn step<'a>(&self, query: &'a TSQuery) -> &'a Step {
+        step_at(&query.steps, self.step)
     }
 
     /// Whether both can only be two readings of one match.
@@ -115,8 +120,12 @@ impl CapturePool {
     #[inline]
     fn acquire(&mut self) -> Option<u32> {
         if let Some(id) = self.free.pop() {
-            self.lists[id as usize].clear();
-            self.is_used[id as usize] = true;
+            if let Some(list) = self.lists.get_mut(id as usize) {
+                list.clear();
+            }
+            if let Some(is_used) = self.is_used.get_mut(id as usize) {
+                *is_used = true;
+            }
             return Some(id);
         }
         if self.lists.len() >= self.limit as usize {
@@ -206,15 +215,18 @@ pub struct TSQueryCursor {
     did_exceed_match_limit: bool,
 }
 
+fn start_byte(node: &TSNode) -> u32 {
+    let [bytes, ..] = node.context;
+    bytes
+}
+
 fn end_byte(node: &TSNode) -> u32 {
-    node.context[0].wrapping_add(subtree(node).size().bytes)
+    start_byte(node).wrapping_add(subtree(node).size().bytes)
 }
 
 fn start_point(node: &TSNode) -> TSPoint {
-    TSPoint {
-        row: node.context[1],
-        column: node.context[2],
-    }
+    let [_, row, column, _] = node.context;
+    TSPoint { row, column }
 }
 
 fn end_point(node: &TSNode) -> TSPoint {
@@ -230,7 +242,7 @@ fn range_of(node: &TSNode) -> TSRange {
     TSRange {
         start_point: start_point(node),
         end_point: end_point(node),
-        start_byte: node.context[0],
+        start_byte: start_byte(node),
         end_byte: end_byte(node),
     }
 }
@@ -284,7 +296,7 @@ impl Visit {
 
     fn supertypes(&mut self, walker: &Walker) -> &[TSSymbol] {
         let (supertypes, count) = self.supertypes.get_or_insert_with(|| walker.supertypes());
-        &supertypes[..*count]
+        supertypes.get(..*count).unwrap_or(supertypes)
     }
 
     fn has_later_sibling(&mut self, walker: &Walker) -> bool {
@@ -442,13 +454,13 @@ impl TSQueryCursor {
             let Some(capture) = captures.get(state.consumed as usize) else {
                 continue;
             };
-            let byte = capture.node.context[0];
+            let byte = start_byte(&capture.node);
             if (result.as_ref())
                 .is_some_and(|first| (first.byte, first.pattern) <= (byte, state.pattern))
             {
                 continue;
             }
-            let step = &query.steps[usize::from(state.step)];
+            let step = state.step(query);
             let is_guaranteed = step.has(flag::ROOT_GUARANTEED);
             if only_fallible && is_guaranteed {
                 continue;
@@ -506,7 +518,7 @@ impl TSQueryCursor {
         }
         let first = |state: &State| {
             let capture = self.pool.get(state.captures).first();
-            capture.map(|capture| capture.node.context[0])
+            capture.map(|capture| start_byte(&capture.node))
         };
         // Those without captures come first.
         first(a) < first(b)
@@ -517,28 +529,30 @@ impl TSQueryCursor {
     fn sort_states(&mut self, from: usize) -> usize {
         let mut first = from;
         for index in from.max(1)..self.states.len() {
-            if !self.precedes(&self.states[index], &self.states[index - 1]) {
-                continue;
+            let Some((state, before)) =
+                (self.states.get(..=index)).and_then(|states| states.split_last())
+            else {
+                break;
+            };
+            let count = (before.iter().rev())
+                .take_while(|other| self.precedes(state, other))
+                .count();
+            if count > 0
+                && let Some(moved) = self.states.get_mut(index - count..=index)
+            {
+                moved.rotate_right(1);
+                first = first.min(index - count);
             }
-            let state = self.states[index];
-            let mut place = index;
-            while place > 0 && self.precedes(&state, &self.states[place - 1]) {
-                self.states[place] = self.states[place - 1];
-                place -= 1;
-            }
-            self.states[place] = state;
-            first = first.min(place);
         }
         first
     }
 
     /// `ts_query_cursor__add_state`. Returns the place of the new state.
     fn add_state(&mut self, query: &TSQuery, entry: PatternEntry) -> Option<usize> {
-        let step = &query.steps[usize::from(entry.step_index)];
+        let step = query.first_step(&entry);
         let start_depth = self.depth.wrapping_sub(step.depth.into());
         let mut index = self.states.len();
-        while index > 0 {
-            let previous = &self.states[index - 1];
+        for previous in self.states.iter().rev() {
             let previous_depth = u32::from(previous.start_depth);
             if previous_depth < start_depth {
                 break;
@@ -582,36 +596,42 @@ impl TSQueryCursor {
         if first.state == preserve {
             return None;
         }
-        let other = &mut self.states[first.state];
+        let other = self.states.get_mut(first.state)?;
         let list = std::mem::replace(&mut other.captures, NO_ID);
         other.set(status::DEAD, true);
-        self.pool.lists[list as usize].clear();
+        self.pool.lists.get_mut(list as usize)?.clear();
         // `compare_states` takes the dead state out.
         self.is_stale = true;
         Some(list)
     }
 
     /// `ts_query_cursor__capture`.
-    fn capture(&mut self, query: &TSQuery, state: usize, step: &Step, node: TSNode) {
-        if self.states[state].has(status::DEAD) {
+    fn capture(&mut self, query: &TSQuery, index: usize, step: &Step, node: TSNode) {
+        let Some(state) = self
+            .states
+            .get(index)
+            .filter(|state| !state.has(status::DEAD))
+        else {
             return;
-        }
-        if self.states[state].captures == NO_ID {
-            match self.acquire_list(query, usize::MAX) {
-                Some(list) => self.states[state].captures = list,
-                None => {
-                    self.states[state].set(status::DEAD, true);
-                    return;
-                }
+        };
+        let mut list = state.captures;
+        if list == NO_ID {
+            let new = self.acquire_list(query, usize::MAX);
+            if let Some(state) = self.states.get_mut(index) {
+                state.captures = new.unwrap_or(NO_ID);
+                state.set(status::DEAD, new.is_none());
             }
+            let Some(new) = new else { return };
+            list = new;
         }
-        let list = self.states[state].captures;
         self.add_captures(list, step, node);
     }
 
     #[inline]
     fn add_captures(&mut self, list: u32, step: &Step, node: TSNode) {
-        let captures = &mut self.pool.lists[list as usize];
+        let Some(captures) = self.pool.lists.get_mut(list as usize) else {
+            return;
+        };
         for capture in step.captures.iter().take_while(|capture| **capture != NONE) {
             captures.push(TSQueryCapture {
                 node,
@@ -623,12 +643,14 @@ impl TSQueryCursor {
     /// `ts_query_cursor__copy_state`: put a copy of the state behind it. Returns
     /// whether that was possible.
     fn copy_state(&mut self, query: &TSQuery, index: usize) -> bool {
-        let mut copy = self.states[index];
+        let Some(&(mut copy)) = self.states.get(index) else {
+            return false;
+        };
         if copy.captures != NO_ID {
             let Some(list) = self.acquire_list(query, index) else {
                 return false;
             };
-            let from = self.states[index].captures;
+            let from = copy.captures;
             if let Ok([source, target]) =
                 (self.pool.lists).get_disjoint_mut([from as usize, list as usize])
             {
@@ -780,10 +802,10 @@ impl TSQueryCursor {
     fn leave(&mut self, query: &TSQuery) -> bool {
         let mut did_match = false;
         let mut kept = 0;
-        for index in 0..self.states.len() {
-            let state = self.states[index];
-            let step = &query.steps[usize::from(state.step)];
-            if step.depth == PATTERN_DONE {
+        let mut index = 0;
+        while let Some(&state) = self.states.get(index) {
+            index += 1;
+            if state.step(query).depth == PATTERN_DONE {
                 if u32::from(state.start_depth) > self.depth || self.depth == 0 {
                     self.push_finished(state);
                     did_match = true;
@@ -793,7 +815,9 @@ impl TSQueryCursor {
                 self.pool.release(state.captures);
                 continue;
             }
-            self.states[kept] = state;
+            if let Some(place) = self.states.get_mut(kept) {
+                *place = state;
+            }
             kept += 1;
         }
         if kept < self.states.len() {
@@ -821,7 +845,9 @@ impl TSQueryCursor {
             tree.symbol()
         };
         // The last one is for an error.
-        let info = symbols[usize::from(symbol).min(symbols.len() - 1)];
+        let Some(&info) = symbols.get(usize::from(symbol)).or(symbols.last()) else {
+            return false;
+        };
         let is_waited_for = self.waiting.for_depth(self.depth);
         if !info.is_interesting && !is_waited_for && !self.is_stale {
             return false;
@@ -889,16 +915,14 @@ impl TSQueryCursor {
         if !place.in_included_range || self.depth > self.max_start_depth {
             return false;
         }
-        let start = usize::from(visit.info.first_entry);
-        let entries = &query.pattern_map[start..start + usize::from(visit.info.entry_count)];
         let mut did_match = false;
-        for entry in entries {
-            let step = &query.steps[usize::from(entry.step_index)];
+        for entry in query.entries_for(&visit.info) {
+            let step = query.first_step(entry);
             if step.field != 0 && visit.field(&self.walker) != step.field {
                 continue;
             }
             let mut captures = NO_ID;
-            if step.captures[0] != NONE
+            if step.is_captured()
                 && let Some(list) = self.pool.acquire()
             {
                 self.add_captures(list, step, visit.node);
@@ -935,15 +959,13 @@ impl TSQueryCursor {
         } else {
             query.wildcard_entries()
         };
-        let start = usize::from(visit.info.first_entry);
-        let others = &query.pattern_map[start..start + usize::from(visit.info.entry_count)];
+        let others = query.entries_for(&visit.info);
         // For all entries that are no wildcards, Tree-sitter takes the depth of
         // the first one.
-        let others_depth =
-            (others.first()).map_or(0, |entry| query.steps[usize::from(entry.step_index)].depth);
+        let others_depth = (others.first()).map_or(0, |entry| query.first_step(entry).depth);
         let mut first = usize::MAX;
         for (index, entry) in wildcards.iter().chain(others).enumerate() {
-            let step = &query.steps[usize::from(entry.step_index)];
+            let step = query.first_step(entry);
             let is_wildcard = index < wildcards.len();
             let depth = if is_wildcard {
                 step.depth
@@ -972,9 +994,9 @@ impl TSQueryCursor {
 
     fn parent_is_error(&self) -> bool {
         self.walker.parent_node().is_some_and(|parent| {
-            let symbol = match parent.context[3] {
-                0 => subtree(&parent).symbol(),
-                alias => alias as TSSymbol,
+            let symbol = match parent.context {
+                [.., 0] => subtree(&parent).symbol(),
+                [.., alias] => alias as TSSymbol,
             };
             self.walker.language.public_symbol(symbol) == SYM_ERROR
         })
@@ -1018,8 +1040,9 @@ impl TSQueryCursor {
             }
         }
         if matches && step.negated_fields != 0 {
-            let fields = &query.negated_fields[usize::from(step.negated_fields)..];
-            matches = !(fields.iter().take_while(|field| **field != 0))
+            let fields = query.negated_fields.get(step.negated_fields.into()..);
+            let fields = fields.unwrap_or_default().iter();
+            matches = !(fields.take_while(|field| **field != 0))
                 .any(|field| has_field(walker.language, visit.tree, *field));
         }
         // If the node matches, only steps of this kind need to know it.
@@ -1041,13 +1064,12 @@ impl TSQueryCursor {
     ) -> bool {
         let mut is_definite = false;
         let mut index = 0;
-        while index < self.states.len() {
-            let state = self.states[index];
+        while let Some(&state) = self.states.get(index) {
             if state.goal != self.depth {
                 index += 1;
                 continue;
             }
-            let step = query.steps[usize::from(state.step)];
+            let step = *state.step(query);
             let (matches, later_can_match) = self.check_step(query, &state, &step, visit);
             if !matches {
                 if later_can_match {
@@ -1071,10 +1093,10 @@ impl TSQueryCursor {
             if state.has(status::NEEDS_PARENT) {
                 self.capture_parent(query, index);
             }
-            if step.captures[0] != NONE {
+            if step.is_captured() {
                 self.capture(query, index, &step, visit.node);
             }
-            if self.states[index].has(status::DEAD) {
+            if (self.states.get(index)).is_none_or(|state| state.has(status::DEAD)) {
                 self.states.remove(index);
                 self.note_removal();
                 index += copies;
@@ -1082,15 +1104,16 @@ impl TSQueryCursor {
             }
 
             let next_index = state.step.wrapping_add(1);
-            let next_step = &query.steps[usize::from(next_index)];
-            let state = &mut self.states[index];
-            state.set_step(next_index, &query.steps);
+            let next_step = step_at(&query.steps, next_index);
             // After a wildcard that takes any node, an anchor counts nodes
             // without a name too.
             let is_seeking =
                 step.symbol == WILDCARD && !step.has(flag::NAMED) && next_step.has(flag::IMMEDIATE);
-            state.set(status::SEEKING_IMMEDIATE_MATCH, is_seeking);
-            state.set(status::SKIPPED_QUANTIFIER, false);
+            if let Some(state) = self.states.get_mut(index) {
+                state.set_step(next_index, &query.steps);
+                state.set(status::SEEKING_IMMEDIATE_MATCH, is_seeking);
+                state.set(status::SKIPPED_QUANTIFIER, false);
+            }
             is_definite |= stop_on_definite_step && next_step.has(flag::ROOT_GUARANTEED);
             copies += self.follow_alternatives(query, index, visit);
             index += 1 + copies;
@@ -1101,16 +1124,19 @@ impl TSQueryCursor {
     /// The pattern begins with a wildcard that the cursor skipped. Check that
     /// the node has a parent, and capture it if the pattern says so.
     fn capture_parent(&mut self, query: &TSQuery, index: usize) {
-        let Some(parent) = self.walker.parent_node() else {
-            self.states[index].set(status::DEAD, true);
+        let Some(state) = self.states.get_mut(index) else {
             return;
         };
-        self.states[index].set(status::NEEDS_PARENT, false);
-        let steps = &query.steps[..usize::from(self.states[index].step)];
-        let wildcard = (steps.iter().rev())
+        let Some(parent) = self.walker.parent_node() else {
+            state.set(status::DEAD, true);
+            return;
+        };
+        state.set(status::NEEDS_PARENT, false);
+        let steps = query.steps.get(..usize::from(state.step));
+        let wildcard = (steps.unwrap_or_default().iter().rev())
             .find(|step| !step.has(flag::DEAD_END | flag::PASS_THROUGH) && step.depth == 0);
         if let Some(step) = wildcard
-            && step.captures[0] != NONE
+            && step.is_captured()
         {
             self.capture(query, index, step, parent);
         }
@@ -1120,9 +1146,10 @@ impl TSQueryCursor {
     /// of new states behind it.
     fn follow_alternatives(&mut self, query: &TSQuery, start: usize, visit: &mut Visit) -> usize {
         let steps = &query.steps;
+        let has_list = || (self.states.get(start)).is_some_and(|state| state.captures != NO_ID);
         let max_splits = if !query.has_endless_splits {
             usize::MAX
-        } else if self.pool.limit == u32::MAX || self.states[start].captures == NO_ID {
+        } else if self.pool.limit == u32::MAX || !has_list() {
             MAX_ENDLESS_SPLITS
         } else {
             // Each new state takes a list from the pool, or from a state that can
@@ -1135,22 +1162,25 @@ impl TSQueryCursor {
         };
         let mut copies = 0;
         let mut index = start;
-        while index <= start + copies {
-            let state = self.states[index];
-            let step = &steps[usize::from(state.step)];
+        while index <= start + copies
+            && let Some(state) = self.states.get_mut(index)
+        {
+            let step = step_at(steps, state.step);
             if step.alternative == NONE {
                 index += 1;
                 continue;
             }
             // Only a jump.
             if step.has(flag::DEAD_END) {
-                self.states[index].set_step(step.alternative, steps);
+                state.set_step(step.alternative, steps);
                 continue;
             }
             // Nothing to match here: one state goes on, one goes back.
             let is_pass_through = step.has(flag::PASS_THROUGH);
+            let mut before = state.step.wrapping_sub(1);
             if is_pass_through {
-                self.states[index].set_step(state.step.wrapping_add(1), steps);
+                before = state.step;
+                state.set_step(state.step.wrapping_add(1), steps);
             }
             let source = index;
             if !is_pass_through {
@@ -1168,8 +1198,9 @@ impl TSQueryCursor {
                 continue;
             }
             copies += 1;
-            let before = self.states[source].step.wrapping_sub(1);
-            let copy = &mut self.states[source + 1];
+            let Some(copy) = self.states.get_mut(source + 1) else {
+                break;
+            };
             copy.set_step(step.alternative, steps);
             if is_pass_through {
                 copy.set(status::SEEKING_IMMEDIATE_MATCH, true);
@@ -1178,7 +1209,7 @@ impl TSQueryCursor {
                 if !step.has(flag::IMMEDIATE) {
                     // An anchor behind the steps that match nothing says
                     // nothing.
-                    let target = &steps[usize::from(step.alternative)];
+                    let target = step_at(steps, step.alternative);
                     copy.set(status::SKIPPED_QUANTIFIER, target.depth == step.depth);
                 } else if (steps.get(usize::from(before)))
                     .is_some_and(|before| before.depth < step.depth)
@@ -1197,28 +1228,30 @@ impl TSQueryCursor {
     /// `first_change` on have changed.
     fn compare_states(&mut self, query: &TSQuery, first_change: usize) -> bool {
         let mut start = first_change;
-        while start > 0 && self.states[start - 1].is_sibling(&self.states[start]) {
+        while start > 0
+            && let Some([before, state]) = self.states.get(start - 1..=start)
+            && before.is_sibling(state)
+        {
             start -= 1;
         }
         if self.sort_states(start) < start {
             // Only in trees with more levels than `start_depth` can count.
             start = 0;
         }
-        for state in &mut self.states[start..] {
+        for state in self.states.iter_mut().skip(start) {
             state.set(status::HAS_IN_PROGRESS_ALTERNATIVES, false);
         }
         let mut did_match = false;
         let mut did_remove = false;
         let mut index = start;
-        'states: while index < self.states.len() {
-            if self.states[index].has(status::DEAD) {
+        'states: while let Some(&(mut a)) = self.states.get(index) {
+            if a.has(status::DEAD) {
                 self.states.remove(index);
                 did_remove = true;
                 continue;
             }
             let mut other = index + 1;
-            while other < self.states.len() {
-                let (a, b) = (self.states[index], self.states[other]);
+            while let Some(&b) = self.states.get(other) {
                 if !a.is_sibling(&b) {
                     break;
                 }
@@ -1226,7 +1259,7 @@ impl TSQueryCursor {
                 let (a_captures, b_captures) =
                     (self.pool.get(a.captures), self.pool.get(b.captures));
                 if let (Some(last), Some(first)) = (a_captures.last(), b_captures.first())
-                    && first.node.context[0] >= end_byte(&last.node)
+                    && start_byte(&first.node) >= end_byte(&last.node)
                 {
                     break;
                 }
@@ -1242,7 +1275,9 @@ impl TSQueryCursor {
                         did_remove = true;
                         continue;
                     }
-                    self.states[other].set(status::HAS_IN_PROGRESS_ALTERNATIVES, true);
+                    if let Some(other) = self.states.get_mut(other) {
+                        other.set(status::HAS_IN_PROGRESS_ALTERNATIVES, true);
+                    }
                 }
                 if b_has_all {
                     if is_same_step && (a_seeks || !b_seeks) {
@@ -1250,13 +1285,15 @@ impl TSQueryCursor {
                         did_remove = true;
                         continue 'states;
                     }
-                    self.states[index].set(status::HAS_IN_PROGRESS_ALTERNATIVES, true);
+                    a.set(status::HAS_IN_PROGRESS_ALTERNATIVES, true);
+                    if let Some(state) = self.states.get_mut(index) {
+                        *state = a;
+                    }
                 }
                 other += 1;
             }
-            let state = self.states[index];
-            if state.is_done() && !state.has(status::HAS_IN_PROGRESS_ALTERNATIVES) {
-                self.push_finished(state);
+            if a.is_done() && !a.has(status::HAS_IN_PROGRESS_ALTERNATIVES) {
+                self.push_finished(a);
                 self.states.remove(index);
                 did_match = true;
                 did_remove = true;
@@ -1264,10 +1301,12 @@ impl TSQueryCursor {
             }
             index += 1;
         }
-        debug_assert!(self.states.iter().all(|state| {
-            state.is_done() == (query.steps[usize::from(state.step)].depth == PATTERN_DONE)
-        }));
-        let has_alternatives = (self.states[start.min(self.states.len())..].iter())
+        debug_assert!(
+            self.states
+                .iter()
+                .all(|state| { state.is_done() == (state.step(query).depth == PATTERN_DONE) })
+        );
+        let has_alternatives = (self.states.iter().skip(start))
             .any(|state| state.has(status::HAS_IN_PROGRESS_ALTERNATIVES));
         self.has_alternatives = has_alternatives || start > 0 && self.has_alternatives;
         self.is_stale = did_remove && self.has_alternatives;
@@ -1290,7 +1329,7 @@ impl TSQueryCursor {
         } else {
             self.first_finished
         };
-        let state = self.finished[index];
+        let state = *self.finished.get(index)?;
         let result = self.take_match(state);
         self.pool.release(state.captures);
         if self.heap_size > 0 {
@@ -1352,24 +1391,27 @@ impl TSQueryCursor {
                     self.sift_down(0);
                     continue;
                 }
-                is_finished = (capture.node.context[0], state.pattern.into()) < limit;
+                is_finished = (start_byte(&capture.node), state.pattern.into()) < limit;
                 break;
             }
+            // The state that the capture comes from.
             let state = if is_finished {
-                Some(self.finished[0])
+                self.finished.first()
             } else {
                 (unfinished.as_ref())
                     .filter(|first| first.is_definite)
-                    .map(|first| self.states[first.state])
+                    .and_then(|first| self.states.get(first.state))
             };
-            if let Some(state) = state {
+            if let Some(&state) = state {
                 let result = self.take_match(state);
                 let target = match &unfinished {
-                    Some(first) if !is_finished => &mut self.states[first.state],
-                    _ => &mut self.finished[0],
+                    Some(first) if !is_finished => self.states.get_mut(first.state),
+                    _ => self.finished.first_mut(),
                 };
-                target.id = result.id;
-                target.consumed += 1;
+                if let Some(target) = target {
+                    target.id = result.id;
+                    target.consumed += 1;
+                }
                 if is_finished {
                     self.sift_down(0);
                 }
@@ -1392,10 +1434,9 @@ impl TSQueryCursor {
         if self.heap_size > 0 {
             self.heapify();
         }
-        let finished = &self.finished[self.first_finished..];
-        if let Some(index) = finished.iter().position(|state| state.id == id) {
-            let index = self.first_finished + index;
-            self.pool.release(self.finished[index].captures);
+        let mut finished = self.finished.iter().enumerate().skip(self.first_finished);
+        if let Some((index, state)) = finished.find(|(_, state)| state.id == id) {
+            self.pool.release(state.captures);
             if self.heap_size > 0 {
                 self.remove_from_heap(index);
             } else {
@@ -1414,11 +1455,12 @@ impl TSQueryCursor {
 impl TSQueryCursor {
     /// `finished_state_precedes`.
     fn is_earlier(&self, a: usize, b: usize) -> bool {
-        let key = |state: &State| {
+        let key = |index: usize| {
+            let state = self.finished.get(index)?;
             let capture = self.pool.get(state.captures).get(state.consumed as usize)?;
-            Some((capture.node.context[0], state.pattern, state.order))
+            Some((start_byte(&capture.node), state.pattern, state.order))
         };
-        match (key(&self.finished[a]), key(&self.finished[b])) {
+        match (key(a), key(b)) {
             (None, _) => false,
             (Some(_), None) => true,
             (Some(a), Some(b)) => a < b,
@@ -1487,7 +1529,7 @@ fn is_before(node: &TSNode, range: &TSRange) -> bool {
 
 /// Whether the node begins behind the range.
 fn is_behind(node: &TSNode, range: &TSRange) -> bool {
-    node.context[0] >= range.end_byte || start_point(node) >= range.end_point
+    start_byte(node) >= range.end_byte || start_point(node) >= range.end_point
 }
 
 /// `ts_query_cursor__compare_nodes`: which node comes first on a walk through
@@ -1496,7 +1538,7 @@ fn compare_nodes(left: &TSNode, right: &TSNode) -> std::cmp::Ordering {
     if left.id == right.id {
         return std::cmp::Ordering::Equal;
     }
-    (left.context[0].cmp(&right.context[0])).then_with(|| end_byte(right).cmp(&end_byte(left)))
+    (start_byte(left).cmp(&start_byte(right))).then_with(|| end_byte(right).cmp(&end_byte(left)))
 }
 
 /// `ts_query_cursor_new`.

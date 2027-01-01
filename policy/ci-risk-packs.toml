@@ -30,7 +30,7 @@ labels = ["full-ci"]
 
 [risk_pack.glr_core]
 description = "LR/GLR automata, conflict routing, ambiguity machinery, parse-table behavior."
-paths = ["glr-core/**"]
+paths = ["glr-core/**", "engine/**"]
 lanes = ["ci-supported", "ripr-advisory"]
 deep_lanes = ["product-proof-advisory", "criterion-smoke"]
 labels = ["mutation", "property-tests", "ci:perf"]

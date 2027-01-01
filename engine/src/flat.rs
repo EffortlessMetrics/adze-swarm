@@ -173,10 +173,8 @@ impl TSParser {
         let must_count = self.options.progress_callback.is_some();
         let has_pure_scanner = self.has_pure_scanner();
         loop {
-            let (position, mut state) = match self.stack.flat.last() {
-                Some(top) => (top.end, top.state),
-                None => unreachable!("the first entry stays"),
-            };
+            let top = self.stack.flat.at(self.stack.flat.len() - 1);
+            let (position, mut state) = (top.end, top.state);
             let last_external_token = self.stack.last_external_token(0);
             let mut lookahead = Subtree::NULL;
             let mut did_lex = true;
@@ -294,32 +292,36 @@ impl TSParser {
         // Extras do not count as children, and those on top stay there.
         let mut start = length;
         let mut left = action.child_count;
-        while left > 0 {
+        for entry in flat.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            left -= u8::from(!entry.is_extra);
             start -= 1;
-            left -= u8::from(!flat[start].is_extra);
-        }
-        let mut end = length;
-        while end > start && flat[end - 1].is_extra {
-            end -= 1;
         }
         self.stack.lowest = self.stack.lowest.min(start);
-        let (below, state) = (flat[start - 1].end, flat[start - 1].state);
+        let (others, children) = flat.split_at_checked(start).unwrap_or_default();
+        let extras = children.iter().rev().take_while(|entry| entry.is_extra);
+        let count = children.len() - extras.count();
+        let (below, state) = (others.last()).map_or((Length::ZERO, 1), |top| (top.end, top.state));
         let parent = new_parent(
             language,
             arena,
             action,
-            &flat[start..end],
+            children.get(..count).unwrap_or_default(),
             (below, state),
             fragile,
             end_of_non_terminal_extra,
         );
         let next_state = parent.state;
-        if end == length && end > start {
-            flat[start] = parent;
+        if count > 0 && start + count == length {
             flat.truncate(start + 1);
+            if let Some(top) = flat.last_mut() {
+                *top = parent;
+            }
         } else {
-            flat.splice(start..end, [parent]);
-            for entry in &mut flat[start + 1..] {
+            flat.splice(start..start + count, [parent]);
+            for entry in flat.iter_mut().skip(start + 1) {
                 entry.state = next_state;
             }
         }

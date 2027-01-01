@@ -37,6 +37,7 @@ exclude = [
   "runtime/fuzz",
   "tools/ts-bridge",     # build separately to enable grammar features
   "example",             # has mutually exclusive pure-rust/c-backend features
+  "engine/parity",       # links another version of the Tree-sitter C library
 ]
 
 

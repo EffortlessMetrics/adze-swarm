@@ -26,6 +26,7 @@ patches=(
   "adze=runtime"
   "adze-cli=cli"
   "adze-common=common"
+  "adze-engine=engine"
   "adze-glr-core=glr-core"
   "adze-ir=ir"
   "adze-linecol-core=crates/linecol-core"

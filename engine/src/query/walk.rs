@@ -65,8 +65,10 @@ pub(super) struct Walker {
     /// The tree. Null if there is nothing to walk.
     pub tree: *const TSTree,
     pub language: Lang,
-    /// Not empty, except if `tree` is null.
+    /// The nodes around the current one, from the outside.
     stack: Vec<Entry>,
+    /// The current node. Nobody asks for it if `tree` is null.
+    current: Entry,
 }
 
 /// The children of a node with the names that it gives to them.
@@ -94,6 +96,14 @@ impl Walker {
             // SAFETY: nobody uses it before `reset`.
             language: unsafe { Lang::new(null()) },
             stack: Vec::new(),
+            current: Entry {
+                slot: null(),
+                position: Length::ZERO,
+                child_index: 0,
+                structural_index: 0,
+                alias: 0,
+                is_visible: false,
+            },
         }
     }
 
@@ -112,26 +122,23 @@ impl Walker {
         // SAFETY: the node is valid, so its tree and language are too.
         self.language = unsafe { Lang::new((*node.tree).language) };
         let slot = node.id.cast::<Subtree>();
+        let [bytes, row, column, alias] = node.context;
         // SAFETY: the id of a node leads to its slot.
         let is_extra = unsafe { *slot }.is_extra();
-        self.stack.push(Entry {
+        self.current = Entry {
             slot,
-            position: Length::new(node.context[0], node.context[1], node.context[2]),
+            position: Length::new(bytes, row, column),
             child_index: 0,
             structural_index: 0,
-            alias: if is_extra {
-                0
-            } else {
-                node.context[3] as TSSymbol
-            },
+            alias: if is_extra { 0 } else { alias as TSSymbol },
             is_visible: true,
-        });
+        };
     }
 
     /// The current node.
     #[inline]
     pub fn current(&self) -> &Entry {
-        &self.stack[self.stack.len() - 1]
+        &self.current
     }
 
     fn children<'a>(&self, parent: Subtree) -> Children<'a> {
@@ -145,13 +152,11 @@ impl Walker {
         }
     }
 
-    /// From the place of the last entry, find the next child with anything to
-    /// see, and let the entry be that.
+    /// From the place of the current entry, find the next child with anything
+    /// to see, and let the entry be that.
     #[inline]
     fn find_child(&mut self, children: Children<'_>, mut index: usize) -> Move {
-        let Some(entry) = self.stack.last_mut() else {
-            return Move::None;
-        };
+        let entry = &mut self.current;
         while let Some(child) = children.trees.get(index) {
             let flags = child.flags();
             let alias = children.alias(flags, entry.structural_index);
@@ -178,19 +183,17 @@ impl Walker {
     /// `ts_tree_cursor_goto_first_child_internal`.
     #[inline]
     pub fn first_child(&mut self) -> Move {
-        let parent = self.current();
+        let parent = self.current;
         let tree = parent.tree();
         if tree.child_count() == 0 {
             return Move::None;
         }
-        let first = Entry {
-            structural_index: 0,
-            ..*parent
-        };
-        self.stack.push(first);
+        self.stack.push(parent);
+        self.current.structural_index = 0;
         let step = self.find_child(self.children(tree), 0);
         if step == Move::None {
             self.stack.pop();
+            self.current = parent;
         }
         step
     }
@@ -200,27 +203,25 @@ impl Walker {
     #[inline]
     pub fn next_sibling(&mut self) -> Move {
         let mut is_first = true;
-        while let [.., parent, entry] = self.stack.as_mut_slice() {
-            if !is_first && entry.is_visible {
+        while let Some(parent) = self.stack.last() {
+            if !is_first && self.current.is_visible {
                 break;
             }
             is_first = false;
-            let parent = parent.tree();
-            let index = entry.child_index as usize + 1;
-            if let Some(next) = parent.children().get(index) {
-                entry.go_behind(entry.tree(), *next);
-                let step = self.find_child(self.children(parent), index);
+            let (tree, is_visible) = (parent.tree(), parent.is_visible);
+            let index = self.current.child_index as usize + 1;
+            if let Some(next) = tree.children().get(index) {
+                self.current.go_behind(self.current.tree(), *next);
+                let step = self.find_child(self.children(tree), index);
                 if step != Move::None {
                     return step;
                 }
             }
-            // `parent` looks only at the entries before the last one.
-            if let [.., parent, _] = self.stack.as_slice()
-                && !parent.is_visible
-            {
-                self.stack.pop();
-            } else {
+            if is_visible {
                 break;
+            }
+            if let Some(parent) = self.stack.pop() {
+                self.current = parent;
             }
         }
         Move::None
@@ -229,14 +230,13 @@ impl Walker {
     /// `ts_tree_cursor_goto_parent`.
     #[inline]
     pub fn parent(&mut self) -> bool {
-        let last = self.stack.len() - 1;
-        let parent = self.stack[..last]
-            .iter()
-            .rposition(|entry| entry.is_visible);
-        if let Some(index) = parent {
-            self.stack.truncate(index + 1);
-        }
-        parent.is_some()
+        let mut above = self.stack.iter().enumerate().rev();
+        let Some((index, parent)) = above.find(|(_, entry)| entry.is_visible) else {
+            return false;
+        };
+        self.current = *parent;
+        self.stack.truncate(index);
+        true
     }
 
     /// `ts_tree_cursor_current_node`.
@@ -262,12 +262,10 @@ impl Walker {
     /// `ts_tree_cursor_parent_node`. As in Tree-sitter, the root has no alias,
     /// and an extra gets the alias of its place.
     pub fn parent_node(&self) -> Option<TSNode> {
-        let last = self.stack.len() - 1;
-        for index in (1..last).rev() {
-            let entry = &self.stack[index];
+        for [parent, entry] in self.stack.array_windows().rev() {
             let tree = entry.tree();
             let alias = if tree.is_extra() {
-                let production = self.stack[index - 1].tree().production_id();
+                let production = parent.tree().production_id();
                 self.language.alias_at(production, entry.structural_index)
             } else {
                 entry.alias
@@ -276,18 +274,17 @@ impl Walker {
                 return Some(self.node_at(entry, alias));
             }
         }
-        (last > 0).then(|| self.node_at(&self.stack[0], 0))
+        self.stack.first().map(|root| self.node_at(root, 0))
     }
 
     /// The current node and its hidden ancestors, each with its parent. They
     /// share their place among their siblings.
     fn wrappers(&self) -> impl Iterator<Item = (&Entry, Subtree)> {
-        let last = self.stack.len() - 1;
-        (1..=last)
-            .rev()
-            .map(move |index| (index, &self.stack[index]))
-            .take_while(move |(index, entry)| *index == last || !entry.is_visible)
-            .map(|(index, entry)| (entry, self.stack[index - 1].tree()))
+        let above = self.stack.iter().rev();
+        let hidden = above.clone().take_while(|entry| !entry.is_visible);
+        (std::iter::once(&self.current).chain(hidden))
+            .zip(above)
+            .map(|(entry, parent)| (entry, parent.tree()))
     }
 
     /// The field of the current node, and whether a later sibling can have it
@@ -322,8 +319,10 @@ impl Walker {
         let mut count = 0;
         for (entry, _) in self.wrappers() {
             let symbol = entry.symbol();
-            if count < supertypes.len() && self.language.metadata(symbol).supertype {
-                supertypes[count] = symbol;
+            if let Some(place) = supertypes.get_mut(count)
+                && self.language.metadata(symbol).supertype
+            {
+                *place = symbol;
                 count += 1;
             }
         }
@@ -336,7 +335,8 @@ impl Walker {
         self.wrappers().any(|(entry, parent)| {
             let children = self.children(parent);
             let mut index = entry.structural_index + u32::from(!entry.tree().is_extra());
-            (children.trees[entry.child_index as usize + 1..].iter()).any(|sibling| {
+            let later = children.trees.get(entry.child_index as usize + 1..);
+            (later.unwrap_or_default().iter()).any(|sibling| {
                 let flags = sibling.flags();
                 let alias = children.alias(flags, index);
                 index += u32::from(flags & flag::EXTRA == 0);
@@ -363,8 +363,9 @@ pub(super) fn has_field(language: Lang, tree: Subtree, field: TSFieldId) -> bool
         }
         let map = language.field_map(tree.production_id());
         let start = map.partition_point(|entry| entry.field_id < field);
-        let count = map[start..].partition_point(|entry| entry.field_id == field);
-        let mut entries = &map[start..start + count];
+        let entries = map.get(start..).unwrap_or_default();
+        let count = entries.partition_point(|entry| entry.field_id == field);
+        let mut entries = entries.get(..count).unwrap_or_default();
         let children = tree.children();
         let aliases = language.alias_sequence(tree.production_id());
         let mut index = 0;

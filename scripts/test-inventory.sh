@@ -85,6 +85,7 @@ count_tests "$REPO_ROOT/tablegen" "adze-tablegen"
 count_tests "$REPO_ROOT/tool" "adze-tool"
 count_tests "$REPO_ROOT/ir" "adze-ir"
 count_tests "$REPO_ROOT/common" "adze-common"
+count_tests "$REPO_ROOT/engine" "adze-engine"
 
 # Example crates
 count_tests "$REPO_ROOT/example" "example"
@@ -97,7 +98,7 @@ echo "" >> "$OUTPUT"
 total_all_tests=0
 total_ignored=0
 
-for crate in runtime macro glr-core tablegen tool ir common example; do
+for crate in runtime macro glr-core tablegen tool ir common engine example; do
     if [ -d "$REPO_ROOT/$crate" ]; then
         crate_tests=$(count_declared_tests "$REPO_ROOT/$crate")
         total_all_tests=$((total_all_tests + crate_tests))

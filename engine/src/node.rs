@@ -6,11 +6,6 @@
 //! is still alive and has not been edited since. The functions of `api.h` say
 //! whether they take a null node. Other pointers are valid, as in C.
 
-#![allow(
-    clippy::missing_safety_doc,
-    reason = "the module documentation has the rules for all functions"
-)]
-
 use crate::abi::*;
 use crate::alloc_c::c_string;
 use crate::language::Lang;
@@ -575,70 +570,111 @@ fn or_null(node: Option<Node<'_>>) -> TSNode {
 /// The value of a C function for a node that is not null.
 macro_rules! with {
     ($node:ident, $value:expr) => {{
-        // SAFETY: see the module.
+        // SAFETY: see above.
         let $node = unsafe { Node::from_c($node) };
         $value
     }};
 }
 
-/// `ts_node_start_byte`.
+/// `ts_node_start_byte`. Where the node begins.
+///
+/// # Safety
+///
+/// None: every node will do.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_byte(node: TSNode) -> u32 {
-    node.context[0]
+    let [bytes, ..] = node.context;
+    bytes
 }
 
-/// `ts_node_start_point`.
+/// `ts_node_start_point`. The row and column where the node begins.
+///
+/// # Safety
+///
+/// None: every node will do.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_point(node: TSNode) -> TSPoint {
-    TSPoint {
-        row: node.context[1],
-        column: node.context[2],
-    }
+    let [_, row, column, _] = node.context;
+    TSPoint { row, column }
 }
 
-/// `ts_node_end_byte`.
+/// `ts_node_end_byte`. Where the node ends.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_end_byte(node: TSNode) -> u32 {
     with!(node, node.end_byte())
 }
 
-/// `ts_node_end_point`.
+/// `ts_node_end_point`. The row and column where the node ends.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_end_point(node: TSNode) -> TSPoint {
     with!(node, node.end().extent)
 }
 
-/// `ts_node_symbol`.
+/// `ts_node_symbol`. The symbol, as callers see it.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_symbol(node: TSNode) -> TSSymbol {
     with!(node, node.language().public_symbol(node.symbol()))
 }
 
-/// `ts_node_type`.
+/// `ts_node_type`. The name of the symbol.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_type(node: TSNode) -> *const c_char {
     with!(node, symbol_name(node.language(), node.symbol()))
 }
 
-/// `ts_node_language`.
+/// `ts_node_language`. The language of the tree.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_language(node: TSNode) -> *const TSLanguage {
     with!(node, node.tree.language)
 }
 
-/// `ts_node_grammar_symbol`.
+/// `ts_node_grammar_symbol`. The symbol in the grammar, without an alias.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_grammar_symbol(node: TSNode) -> TSSymbol {
     with!(node, node.subtree.symbol())
 }
 
-/// `ts_node_grammar_type`.
+/// `ts_node_grammar_type`. The name of the symbol in the grammar, without an
+/// alias.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_grammar_type(node: TSNode) -> *const c_char {
     with!(node, symbol_name(node.language(), node.subtree.symbol()))
 }
 
-/// `ts_node_string`.
+/// `ts_node_string`. The node and all below it as an S-expression. The caller
+/// frees the text.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_string(node: TSNode) -> *mut c_char {
     with!(node, {
@@ -649,25 +685,42 @@ pub unsafe extern "C" fn ts_node_string(node: TSNode) -> *mut c_char {
     })
 }
 
-/// `ts_node_eq`.
+/// `ts_node_eq`. Whether both are the same node of the same tree.
+///
+/// # Safety
+///
+/// None: every node will do.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_eq(node: TSNode, other: TSNode) -> bool {
     node.tree == other.tree && node.id == other.id
 }
 
-/// `ts_node_is_null`.
+/// `ts_node_is_null`. Whether there is no node.
+///
+/// # Safety
+///
+/// None: every node will do.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_null(node: TSNode) -> bool {
     node.id.is_null()
 }
 
-/// `ts_node_is_extra`.
+/// `ts_node_is_extra`. Whether the node can be anywhere, such as a comment.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_extra(node: TSNode) -> bool {
     with!(node, node.subtree.is_extra())
 }
 
-/// `ts_node_is_named`.
+/// `ts_node_is_named`. Whether the node has a rule of its own, and is no plain
+/// text.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_named(node: TSNode) -> bool {
     with!(
@@ -679,31 +732,53 @@ pub unsafe extern "C" fn ts_node_is_named(node: TSNode) -> bool {
     )
 }
 
-/// `ts_node_is_missing`.
+/// `ts_node_is_missing`. Whether the parser made the node up to go on after a
+/// mistake.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_missing(node: TSNode) -> bool {
     with!(node, node.subtree.is_missing())
 }
 
-/// `ts_node_has_changes`.
+/// `ts_node_has_changes`. Whether an edit touches the node.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_has_changes(node: TSNode) -> bool {
     with!(node, node.subtree.has_changes())
 }
 
-/// `ts_node_has_error`.
+/// `ts_node_has_error`. Whether there is a mistake in the node.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_has_error(node: TSNode) -> bool {
     with!(node, node.is_error() || node.subtree.error_cost() > 0)
 }
 
-/// `ts_node_is_error`.
+/// `ts_node_is_error`. Whether the node is a mistake.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_error(node: TSNode) -> bool {
     with!(node, node.is_error())
 }
 
-/// `ts_node_descendant_count`.
+/// `ts_node_descendant_count`. How many nodes there are below this one, with
+/// itself.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_count(node: TSNode) -> u32 {
     with!(
@@ -712,13 +787,21 @@ pub unsafe extern "C" fn ts_node_descendant_count(node: TSNode) -> u32 {
     )
 }
 
-/// `ts_node_parse_state`.
+/// `ts_node_parse_state`. The parse state of the node.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_parse_state(node: TSNode) -> TSStateId {
     with!(node, node.subtree.parse_state())
 }
 
-/// `ts_node_next_parse_state`.
+/// `ts_node_next_parse_state`. The parse state behind the node.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_parse_state(node: TSNode) -> TSStateId {
     with!(
@@ -730,13 +813,22 @@ pub unsafe extern "C" fn ts_node_next_parse_state(node: TSNode) -> TSStateId {
     )
 }
 
-/// `ts_node_parent`.
+/// `ts_node_parent`. The parent. Null for the root.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_parent(node: TSNode) -> TSNode {
     with!(node, or_null(node.parent()))
 }
 
-/// `ts_node_child_with_descendant`.
+/// `ts_node_child_with_descendant`. The child that is the other node or has it
+/// below itself. Null if there is none.
+///
+/// # Safety
+///
+/// Both nodes are not null and of the same tree, which is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_with_descendant(node: TSNode, descendant: TSNode) -> TSNode {
     with!(
@@ -745,25 +837,44 @@ pub unsafe extern "C" fn ts_node_child_with_descendant(node: TSNode, descendant:
     )
 }
 
-/// `ts_node_child`.
+/// `ts_node_child`. A child. Null if there is none at this index.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child(node: TSNode, child_index: u32) -> TSNode {
     with!(node, or_null(node.child(child_index, true)))
 }
 
-/// `ts_node_named_child`.
+/// `ts_node_named_child`. A named child. Null if there is none at this index.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_child(node: TSNode, child_index: u32) -> TSNode {
     with!(node, or_null(node.child(child_index, false)))
 }
 
-/// `ts_node_child_by_field_id`.
+/// `ts_node_child_by_field_id`. The first child with a field. Null if there is
+/// none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_by_field_id(node: TSNode, field_id: TSFieldId) -> TSNode {
     with!(node, or_null(node.child_by_field_id(field_id)))
 }
 
-/// `ts_node_child_by_field_name`.
+/// `ts_node_child_by_field_name`. The first child with a field of this name.
+/// Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive. The name has at least this
+/// length, or ends with a zero.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_by_field_name(
     node: TSNode,
@@ -771,13 +882,18 @@ pub unsafe extern "C" fn ts_node_child_by_field_name(
     name_length: u32,
 ) -> TSNode {
     with!(node, {
-        // SAFETY: see the module.
+        // SAFETY: see above.
         let field = unsafe { ts_language_field_id_for_name(node.tree.language, name, name_length) };
         or_null(node.child_by_field_id(field))
     })
 }
 
-/// `ts_node_field_name_for_child`.
+/// `ts_node_field_name_for_child`. The name of the field of a child. Null if it
+/// has none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_field_name_for_child(
     node: TSNode,
@@ -786,7 +902,12 @@ pub unsafe extern "C" fn ts_node_field_name_for_child(
     with!(node, node.field_name_for_child(child_index, true))
 }
 
-/// `ts_node_field_name_for_named_child`.
+/// `ts_node_field_name_for_named_child`. The name of the field of a named
+/// child. Null if it has none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_field_name_for_named_child(
     node: TSNode,
@@ -795,55 +916,95 @@ pub unsafe extern "C" fn ts_node_field_name_for_named_child(
     with!(node, node.field_name_for_child(named_child_index, false))
 }
 
-/// `ts_node_child_count`.
+/// `ts_node_child_count`. How many children there are.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_count(node: TSNode) -> u32 {
     with!(node, node.subtree.visible_child_count())
 }
 
-/// `ts_node_named_child_count`.
+/// `ts_node_named_child_count`. How many named children there are.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_child_count(node: TSNode) -> u32 {
     with!(node, node.subtree.named_child_count())
 }
 
-/// `ts_node_next_sibling`.
+/// `ts_node_next_sibling`. The next sibling. Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.next_sibling(true)))
 }
 
-/// `ts_node_next_named_sibling`.
+/// `ts_node_next_named_sibling`. The next named sibling. Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_named_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.next_sibling(false)))
 }
 
-/// `ts_node_prev_sibling`.
+/// `ts_node_prev_sibling`. The previous sibling. Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_prev_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.prev_sibling(true)))
 }
 
-/// `ts_node_prev_named_sibling`.
+/// `ts_node_prev_named_sibling`. The previous named sibling. Null if there is
+/// none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_prev_named_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.prev_sibling(false)))
 }
 
-/// `ts_node_first_child_for_byte`.
+/// `ts_node_first_child_for_byte`. The first child that ends behind a byte.
+/// Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_first_child_for_byte(node: TSNode, byte: u32) -> TSNode {
     with!(node, or_null(node.first_child_for_byte(byte, true)))
 }
 
-/// `ts_node_first_named_child_for_byte`.
+/// `ts_node_first_named_child_for_byte`. The first named child that ends behind
+/// a byte. Null if there is none.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_first_named_child_for_byte(node: TSNode, byte: u32) -> TSNode {
     with!(node, or_null(node.first_child_for_byte(byte, false)))
 }
 
-/// `ts_node_descendant_for_byte_range`.
+/// `ts_node_descendant_for_byte_range`. The smallest node
+/// around a range. Null if the range ends before it begins.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_for_byte_range(
     node: TSNode,
@@ -856,7 +1017,12 @@ pub unsafe extern "C" fn ts_node_descendant_for_byte_range(
     )
 }
 
-/// `ts_node_descendant_for_point_range`.
+/// `ts_node_descendant_for_point_range`. The smallest node
+/// around a range. Null if the range ends before it begins.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_for_point_range(
     node: TSNode,
@@ -869,7 +1035,12 @@ pub unsafe extern "C" fn ts_node_descendant_for_point_range(
     )
 }
 
-/// `ts_node_named_descendant_for_byte_range`.
+/// `ts_node_named_descendant_for_byte_range`. The smallest named node
+/// around a range. Null if the range ends before it begins.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_descendant_for_byte_range(
     node: TSNode,
@@ -882,7 +1053,12 @@ pub unsafe extern "C" fn ts_node_named_descendant_for_byte_range(
     )
 }
 
-/// `ts_node_named_descendant_for_point_range`.
+/// `ts_node_named_descendant_for_point_range`. The smallest named node
+/// around a range. Null if the range ends before it begins.
+///
+/// # Safety
+///
+/// The node is not null, and its tree is alive.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_descendant_for_point_range(
     node: TSNode,
@@ -895,24 +1071,33 @@ pub unsafe extern "C" fn ts_node_named_descendant_for_point_range(
     )
 }
 
-/// `ts_node_edit`.
+/// `ts_node_edit`. Move a node that the caller holds as the edit moves the
+/// text.
+///
+/// # Safety
+///
+/// Both pointers are valid, and nobody else uses the node.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_edit(node: *mut TSNode, edit: *const TSInputEdit) {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     let (context, edit) = unsafe { (&mut (*node).context, &*edit) };
-    let [byte, row, column, _] = *context;
-    let Length { bytes, extent } = edited(Length::new(byte, row, column), edit);
-    (context[0], context[1], context[2]) = (bytes, extent.row, extent.column);
+    let [byte, row, column, _] = context;
+    let Length { bytes, extent } = edited(Length::new(*byte, *row, *column), edit);
+    (*byte, *row, *column) = (bytes, extent.row, extent.column);
 }
 
-/// `ts_point_edit`.
+/// `ts_point_edit`. Move a place as the edit moves the text.
+///
+/// # Safety
+///
+/// All pointers are valid, and nobody else uses the place.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_point_edit(
     point: *mut TSPoint,
     byte: *mut u32,
     edit: *const TSInputEdit,
 ) {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe {
         let place = Length {
             bytes: *byte,

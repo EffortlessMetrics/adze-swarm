@@ -5,11 +5,6 @@
 //! For every C function here: a tree was not deleted, no other thread uses it
 //! while it is edited or deleted, and other pointers are valid as in C.
 
-#![allow(
-    clippy::missing_safety_doc,
-    reason = "the module documentation has the rules for all functions"
-)]
-
 use crate::abi::*;
 use crate::alloc_c::c_array;
 use crate::arena::{Arena, SharedArena};
@@ -185,14 +180,24 @@ pub(crate) fn subtree_edit(root: &mut Subtree, edit: &TSInputEdit, arena: &mut A
     }
 }
 
-/// `ts_tree_copy`.
+/// `ts_tree_copy`. A copy that shares the nodes. An edit changes only one of
+/// them.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_copy(tree: *const TSTree) -> *mut TSTree {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { &*tree }.copy().into_raw()
 }
 
-/// `ts_tree_delete`.
+/// `ts_tree_delete`. Free a tree. Null does nothing.
+///
+/// # Safety
+///
+/// The tree is null, or from this library and not deleted. Nobody uses it, its
+/// nodes or its cursors afterwards.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_delete(tree: *mut TSTree) {
     if !tree.is_null() {
@@ -201,21 +206,29 @@ pub unsafe extern "C" fn ts_tree_delete(tree: *mut TSTree) {
     }
 }
 
-/// `ts_tree_root_node`.
+/// `ts_tree_root_node`. The root.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_root_node(tree: *const TSTree) -> TSNode {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { ts_tree_root_node_with_offset(tree, 0, TSPoint::default()) }
 }
 
-/// `ts_tree_root_node_with_offset`.
+/// `ts_tree_root_node_with_offset`. The root, moved behind some other text.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_root_node_with_offset(
     tree: *const TSTree,
     offset_bytes: u32,
     offset_extent: TSPoint,
 ) -> TSNode {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     let tree = unsafe { &*tree };
     let offset = Length {
         bytes: offset_bytes,
@@ -224,27 +237,42 @@ pub unsafe extern "C" fn ts_tree_root_node_with_offset(
     ts_node_new(tree, &tree.root, offset.plus(tree.root.padding()), 0)
 }
 
-/// `ts_tree_language`.
+/// `ts_tree_language`. The language that the parser had.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_language(tree: *const TSTree) -> *const TSLanguage {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { (*tree).language }
 }
 
-/// `ts_tree_edit`.
+/// `ts_tree_edit`. Move the nodes as the edit moves the text, and mark what it
+/// touches.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted. Nobody else uses it or its
+/// nodes meanwhile. The edit is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_edit(tree: *mut TSTree, edit: *const TSInputEdit) {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { (*tree).edit(&*edit) };
 }
 
-/// `ts_tree_included_ranges`. The caller frees them.
+/// `ts_tree_included_ranges`. The ranges of the text that the parser looked at.
+/// The caller frees them.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted. The length can be written.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_included_ranges(
     tree: *const TSTree,
     length: *mut u32,
 ) -> *mut TSRange {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe {
         let ranges = &(*tree).included_ranges;
         length.write(ranges.len() as u32);
@@ -252,19 +280,25 @@ pub unsafe extern "C" fn ts_tree_included_ranges(
     }
 }
 
-/// `ts_tree_get_changed_ranges`. The caller frees them. Null if there are
-/// none, as in C.
+/// `ts_tree_get_changed_ranges`. Where the structure of two trees differs. The
+/// first one has the edits that lead to the text of the second one. The caller
+/// frees the ranges. Null if there are none, as in C.
+///
+/// # Safety
+///
+/// The trees are from this library and not deleted. They have the same
+/// language. The length can be written.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_get_changed_ranges(
     old_tree: *const TSTree,
     new_tree: *const TSTree,
     length: *mut u32,
 ) -> *mut TSRange {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     let (old, new) = unsafe { (&*old_tree, &*new_tree) };
     let differences = included_range_differences(&old.included_ranges, &new.included_ranges);
     let ranges = subtree_changed_ranges(old.root, new.root, old.lang(), &differences);
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { length.write(ranges.len() as u32) };
     if ranges.is_empty() {
         null_mut()
@@ -273,10 +307,14 @@ pub unsafe extern "C" fn ts_tree_get_changed_ranges(
     }
 }
 
-/// `ts_tree_print_dot_graph`. The file stays open.
+/// `ts_tree_print_dot_graph`. Write a graph of the tree. The file stays open.
+///
+/// # Safety
+///
+/// The tree is from this library and not deleted. The file is open for writing.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_print_dot_graph(tree: *const TSTree, file: Fd) {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     let tree = unsafe { &*tree };
     print_dot_graph(&tree.root, tree.lang(), file);
 }

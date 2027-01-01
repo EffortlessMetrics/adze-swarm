@@ -46,6 +46,7 @@ AREAS: dict[str, list[str]] = {
         r"^common/",
         r"^ir/",
         r"^glr-core/",
+        r"^engine/",
         r"^tablegen/",
         r"^macro/",
         r"^tool/",
@@ -56,6 +57,7 @@ AREAS: dict[str, list[str]] = {
     ],
     "parser": [
         r"^glr-core/",
+        r"^engine/",
         r"^crates/parser-",
         r"^crates/grammar-",
         r"^crates/parsetable-metadata/",
@@ -108,7 +110,7 @@ RISK_PACKS: dict[str, dict[str, object]] = {
     },
     "glr_core": {
         "areas": ["parser"],
-        "paths": [r"^glr-core/"],
+        "paths": [r"^glr-core/", r"^engine/"],
         "lanes": ["ci-supported", "ripr-advisory"],
         "deep_lanes": ["fuzz-pr", "performance-regression"],
         "labels": ["mutation", "property-tests", "ci:perf"],
