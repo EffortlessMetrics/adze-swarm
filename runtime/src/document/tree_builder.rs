@@ -95,7 +95,8 @@ fn build_nodes(
     let mut nodes = Vec::with_capacity(node_count);
     let mut edges: Vec<EdgeRecord> = Vec::with_capacity(node_count.saturating_sub(1));
     let mut links = Vec::with_capacity(node_count);
-    let mut pending = vec![(source.root(), None::<usize>)];
+    // Rows to add, each with the place of its incoming edge plus one.
+    let mut pending = vec![(source.root(), 0usize)];
     let mut line = 0;
     while let Some((row, incoming)) = pending.pop() {
         #[cfg(test)]
@@ -106,8 +107,8 @@ fn build_nodes(
         };
         let children = source.children(row);
         let id = NodeId::new(nodes.len());
-        if let Some(index) = incoming {
-            edges[index].child_id = id.into();
+        if let Some(edge) = incoming.checked_sub(1).and_then(|at| edges.get_mut(at)) {
+            edge.child_id = id.into();
         }
         let visible_id = node.alias_symbol_id.unwrap_or(node.symbol_id);
         nodes.push(NodeRecord {
@@ -117,14 +118,10 @@ fn build_nodes(
             point_range: positions.point_range_near(node.bytes.clone(), &mut line),
             edge_range: EdgeRange::new(edges.len(), children.len()),
             alias_symbol_id: node.alias_symbol_id,
-            flags: NodeFlags::from_source_node(
-                language,
-                node,
-                incoming.is_none() && error_count > 0,
-            ),
+            flags: NodeFlags::from_source_node(language, node, incoming == 0 && error_count > 0),
         });
         links.push(NodeLinks {
-            incoming: Short::new(incoming.map_or(0, |index| index + 1)),
+            incoming: Short::new(incoming),
             subtree_end: Short::new(nodes.len()),
         });
 
@@ -147,7 +144,7 @@ fn build_nodes(
                     .flatten()
                     .map(|name| Box::new(Box::from(name))),
             });
-            pending.push((child, Some(edges.len() - 1)));
+            pending.push((child, edges.len()));
         }
         pending[base..].reverse();
     }

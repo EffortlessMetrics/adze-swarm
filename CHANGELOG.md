@@ -34,8 +34,8 @@ Changes for the release after 0.10.0.
   parameter list with ten or more entries, and some nested C++ templates (#876).
 - Parsing and `reparse` with an imported grammar take 60 to 80 % less time on
   large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds,
-  and need about half the memory on the way. A document takes a quarter less. The
-  trees, messages and ambiguities are the same (#876).
+  and need about half the memory on the way. A document takes a quarter less. Apart
+  from the exceptions above, trees, messages and ambiguities are the same (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
