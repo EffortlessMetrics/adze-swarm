@@ -172,6 +172,8 @@ impl TSParser {
     fn run_flat_loop(&mut self, language: &Tables) -> Result<Pending, Stopped> {
         let must_count = self.options.progress_callback.is_some();
         let has_pure_scanner = self.has_pure_scanner();
+        // After a stop, `last_position` is 0 up to the next token, as in C.
+        let mut did_shift = false;
         loop {
             let top = self.stack.flat.at(self.stack.flat.len() - 1);
             let (position, mut state) = (top.end, top.state);
@@ -208,6 +210,9 @@ impl TSParser {
                 let entry = language.table_entry(state, symbol);
                 let next = action_of(entry.as_slice());
                 if matches!(next, Action::Other) {
+                    if did_shift {
+                        self.last_position = self.last_position.max(position.bytes);
+                    }
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);
                     }
@@ -220,6 +225,9 @@ impl TSParser {
                     });
                 }
                 if must_count && let Err(stopped) = self.check_progress(Some(position.bytes), 1) {
+                    if did_shift {
+                        self.last_position = self.last_position.max(position.bytes);
+                    }
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);
                     }
@@ -242,6 +250,7 @@ impl TSParser {
                         }
                         let state = if is_extra { state } else { next };
                         self.shift_flat(state, lookahead, is_extra, position);
+                        did_shift = true;
                         break;
                     }
                     Action::Reduce { action, fragile } => {

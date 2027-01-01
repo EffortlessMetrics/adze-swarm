@@ -93,6 +93,15 @@ pub struct Limits {
     pub depth: Option<u32>,
 }
 
+/// When the progress callback of a parser says that it shall stop.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop {
+    /// Only in this call, the first of which is 1.
+    At(u32),
+    /// In each call.
+    Always,
+}
+
 /// How a parser gets its text.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
