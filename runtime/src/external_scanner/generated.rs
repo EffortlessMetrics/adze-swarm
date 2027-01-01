@@ -79,6 +79,7 @@ impl<'a> ScanCursor<'a> {
         }
     }
 
+    #[inline]
     fn step(&mut self, width: usize, skip: bool) {
         self.position = self.position.saturating_add(width).min(self.input.len());
         if skip {
@@ -438,7 +439,14 @@ pub mod hooks {
         // the first field of a live `Bridge`.
         let bridge = unsafe { &mut *lexer.cast::<Bridge<'_>>() };
         bridge.cursor.step(bridge.width, skip);
-        bridge.read();
+        // Some scanners read far ahead, and mostly characters of one byte.
+        match bridge.cursor.input.get(bridge.cursor.position) {
+            Some(&byte) if byte.is_ascii() => {
+                bridge.lexer.lookahead = i32::from(byte);
+                bridge.width = 1;
+            }
+            _ => bridge.read(),
+        }
     }
 
     unsafe extern "C" fn mark_end(lexer: *mut CLexer) {

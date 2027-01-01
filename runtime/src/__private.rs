@@ -906,6 +906,12 @@ fn parse_document_with_true_glr_runtime(
     decoded: &'static decoded_language::DecodedLanguage,
     dispatch: EngineDispatch,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
+    if dispatch == EngineDispatch::StreamingGlr
+        && let Some(document) =
+            parse_document_as_tree_sitter(input, language, grammar_name, field_schema, decoded)
+    {
+        return Ok(document);
+    }
     let tables = GlrTables {
         grammar: &decoded.table.grammar,
         parse_table: &decoded.table,
@@ -917,7 +923,7 @@ fn parse_document_with_true_glr_runtime(
         language,
         &decoded.execution,
         dispatch,
-        crate::glr_streaming_runtime::Ambiguities::Later,
+        crate::glr_streaming_runtime::Ambiguities::Summarize,
     ) {
         Ok(parsed) => parsed,
         Err(mut failures) => {
@@ -960,23 +966,64 @@ fn parse_document_with_true_glr_runtime(
         }
     };
 
-    let later = parsed.unsummarized.map(|selected| LaterAmbiguities {
-        language,
-        decoded,
-        selected,
-    });
-    let document = adze_document_from_streaming_parse_with_schema(
+    Ok(adze_document_from_streaming_parse_with_schema(
         input,
         parsed,
         language,
         grammar_name,
         field_schema,
         tables,
+    ))
+}
+
+/// The document of text without mistakes in an imported grammar, if the parse
+/// can take Tree-sitter's own steps.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn parse_document_as_tree_sitter(
+    input: &str,
+    language: &'static crate::pure_parser::TSLanguage,
+    grammar_name: &str,
+    field_schema: crate::document::DocumentFieldSchema,
+    decoded: &'static decoded_language::DecodedLanguage,
+) -> Option<crate::document::AdzeDocument> {
+    let table = &decoded.table;
+    let count = (language.field_count as usize).max(table.field_names.len());
+    let field_names: Vec<_> = (0..count)
+        .map(|field| {
+            let own = u16::try_from(field).ok();
+            own.and_then(|field| field_name_by_id(language, field))
+                .or_else(|| table.field_names.get(field).map(String::as_str))
+        })
+        .collect();
+    let mut nodes = crate::glr_streaming_runtime::parse_followed_rows(
+        input,
+        language,
+        &decoded.execution,
+        &field_names,
+    )?;
+    let start = document_start_symbol(language, table);
+    let top = nodes.node(nodes.root())?;
+    // See `wrap_root_in_start_symbol`, which does this for other GLR trees.
+    if top.symbol_id != start.id || top.is_error {
+        let error = document_tag(start.id, start.error_id).0 == 0;
+        let row = crate::document::SourceNode::new(start.id, 0..input.len(), error);
+        nodes.wrap_root(row);
+    }
+    let document = crate::document::AdzeDocument::from_parse_result_with_diagnostics(
+        &IndexedSource::new(input),
+        nodes,
+        0,
+        crate::document::DocumentRuntime {
+            language_name: grammar_name,
+            grammar: &table.grammar,
+            parse_table: table,
+            field_schema,
+            pure_language: Some(language),
+            shared_metadata: Some(&decoded.metadata),
+        },
+        Vec::new(),
     );
-    Ok(match later {
-        Some(later) => document.with_later_ambiguities(later),
-        None => document,
-    })
+    Some(document.with_later_ambiguities(LaterAmbiguities { language, decoded }))
 }
 
 /// How to find the other readings of a document whose parse followed only
@@ -986,7 +1033,6 @@ fn parse_document_with_true_glr_runtime(
 pub(crate) struct LaterAmbiguities {
     language: &'static crate::pure_parser::TSLanguage,
     decoded: &'static decoded_language::DecodedLanguage,
-    selected: crate::glr_streaming_runtime::TreeMark,
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1003,15 +1049,19 @@ impl LaterAmbiguities {
     pub(crate) fn find(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
         // A lower limit around this call is not for a parse that has ended.
         let parsed = crate::ambiguity_budget::without_ambiguity_limit(|| {
+            let table = &self.decoded.execution;
+            let selected =
+                crate::glr_streaming_runtime::followed_tree_mark(source, self.language, table)?;
             crate::glr_streaming_runtime::parse_dispatched_glr(
                 source,
                 self.language,
-                &self.decoded.execution,
+                table,
                 EngineDispatch::StreamingGlr,
-                crate::glr_streaming_runtime::Ambiguities::Around(self.selected),
+                crate::glr_streaming_runtime::Ambiguities::Around(selected),
             )
+            .ok()
         });
-        let found = parsed.ok().filter(|parsed| parsed.repaired.is_empty());
+        let found = parsed.filter(|parsed| parsed.repaired.is_empty());
         found
             .and_then(|parsed| parsed.result.ambiguities)
             .into_iter()
@@ -1164,7 +1214,6 @@ pub fn adze_document_from_streaming_parse(
         crate::glr_streaming_runtime::DispatchedParse {
             result: parsed,
             repaired: Vec::new(),
-            unsummarized: None,
         },
         language,
         grammar_name,
@@ -1202,7 +1251,6 @@ fn adze_document_from_streaming_parse_with_schema(
     let crate::glr_streaming_runtime::DispatchedParse {
         result: parsed,
         repaired,
-        unsummarized: _,
     } = parsed;
     let GlrTables {
         grammar,
@@ -2694,8 +2742,8 @@ fn document_nodes_from_parsed<'a>(
         row.is_extra = (exact || node.is_extra).then_some(node.is_extra);
         row.field = node
             .field_id
-            .map(usize::from)
-            .filter(|&id| names.get(id).is_some_and(Option::is_some));
+            .filter(|&id| names.get(usize::from(id)).is_some_and(Option::is_some))
+            .map(u32::from);
         row.alias_symbol_id = node
             .display_alias
             .filter(|_| !is_error)
@@ -2795,7 +2843,7 @@ fn synthetic_document_root_for_errors(
 }
 
 #[cfg(feature = "pure-rust")]
-fn public_symbol_id_for_index(
+pub(crate) fn public_symbol_id_for_index(
     lang: &crate::pure_parser::TSLanguage,
     symbol: crate::pure_parser::TSSymbol,
 ) -> adze_ir::SymbolId {
