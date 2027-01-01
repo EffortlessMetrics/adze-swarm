@@ -175,6 +175,8 @@ pub struct TSParser {
 
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
+    /// The furthest place of any version.
+    last_position: u32,
     scanner_buffer: Box<[u8; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]>,
     accept_count: usize,
     operation_count: u32,
@@ -354,6 +356,7 @@ impl TSParser {
             lex_tables: (None, None),
 
             scanner: None,
+            last_position: 0,
             scanner_buffer: Box::new([0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]),
             accept_count: 0,
             operation_count: 0,
@@ -677,6 +680,8 @@ impl TSParser {
         let mut error_mode = parse_state == ERROR_STATE;
         let mut skipped: Option<(Length, Length, i32)> = None;
         let mut called_get_column = false;
+        // Over an empty token of the external scanner.
+        let mut did_pass = false;
         let mut lookahead_end = 0;
         // Length of the state of the scanner, and whether it changed.
         let mut external: Option<(usize, bool)> = None;
@@ -730,6 +735,7 @@ impl TSParser {
                                 symbol_name(language, symbol)
                             );
                             found = false;
+                            did_pass = true;
                             // Another parse state could take it.
                             probe = None;
                         }
@@ -739,7 +745,7 @@ impl TSParser {
                         break;
                     }
                 }
-                if !error_mode && !called_get_column && !has_pure_scanner {
+                if !error_mode && !called_get_column && !has_pure_scanner && !did_pass {
                     let mode = lex_only(mode);
                     if let Some(token) =
                         (self.remembered(language, parse_state, mode, position.bytes))
@@ -807,7 +813,8 @@ impl TSParser {
                 parse_state,
                 start_position,
                 lookahead_end,
-                called_get_column,
+                (flag::DEPENDS_ON_COLUMN * u16::from(called_get_column))
+                    | (flag::RIVAL * u16::from(did_pass)),
                 external,
             );
             if let (Some(probe), false) = (probe, error_mode || called_get_column)
@@ -952,12 +959,12 @@ impl TSParser {
         parse_state: TSStateId,
         start_position: Length,
         lookahead_end: u32,
-        depends_on_column: bool,
+        flags: u16,
         external: Option<(usize, bool)>,
     ) -> Subtree {
         let (start, end) = (self.lexer.token_start(), self.lexer.token_end());
         let mut symbol = self.lexer.data.result_symbol;
-        let mut flags = flag::DEPENDS_ON_COLUMN * u16::from(depends_on_column);
+        let mut flags = flags;
         if external.is_some() {
             symbol = self.external_symbol(language);
             flags |= flag::EXTERNAL_TOKENS;
@@ -1101,8 +1108,21 @@ impl TSParser {
             if mode.lex_state == NO_LEX_STATE {
                 return None;
             }
+            // Just after a mistake, the lexer passes over empty tokens of the
+            // external scanner.
+            let arena = self.lexer.hold.get();
+            let has_same_past = if leaf.total_bytes() > 0 {
+                !leaf.is_rival()
+            } else {
+                self.stack.has_advanced_since_error(version, arena) && !has_passed_over(tree)
+            };
+            if !has_same_past && (leaf == tree || leaf.total_bytes() == 0) {
+                return None;
+            }
             // A keyword that could not be one at its place became a word.
-            let is_same = if tree.leaf_parse_state() == state {
+            let is_same = if !has_same_past {
+                false
+            } else if tree.leaf_parse_state() == state {
                 !is_word || !leaf.is_keyword()
             } else {
                 !is_word
@@ -1138,7 +1158,9 @@ impl TSParser {
                 tree.depends_on_column(),
             )
         };
-        let is_same = facts(token) == facts(leaf) && !token.is_error();
+        let is_same = facts(token) == facts(leaf)
+            && !token.is_error()
+            && (!token.is_rival() || leaf.is_rival());
         if is_same {
             let token_state = token.parse_state();
             token.release(self.lexer.hold.get());
@@ -1502,13 +1524,14 @@ impl TSParser {
     /// `ts_parser__shift`. Takes over the reference to the lookahead.
     fn shift(&mut self, version: Version, state: TSStateId, lookahead: Subtree, is_extra: bool) {
         let is_leaf = lookahead.child_count() == 0;
+        let position = self.stack.position(version).bytes;
+        let is_rival = self.stack.version_count() > 1 || self.is_behind(position);
         let mut tree = lookahead;
         let arena = self.lexer.hold.get();
         if is_leaf && is_extra != tree.is_extra() {
             // SAFETY: `make_mut` gives the only reference.
             tree = unsafe { tree.make_mut(arena).with_flag(flag::EXTRA, is_extra) };
         }
-        let is_rival = self.stack.version_count() > 1;
         if is_rival && !is_leaf && !tree.is_rival() {
             // SAFETY: `make_mut` gives the only reference.
             unsafe {
@@ -1517,7 +1540,7 @@ impl TSParser {
             }
         }
         self.stack.push(version, tree, !is_leaf, state);
-        if is_rival || tree.is_rival() {
+        if is_rival || !is_leaf && tree.is_rival() {
             self.stack.mark_rival(version);
         }
         if tree.has_external_tokens() {
@@ -2138,6 +2161,14 @@ impl TSParser {
         Ok(())
     }
 
+    /// Whether another version, which is gone, was further than this. Then a
+    /// version goes on alone up to that place before others have their turn, so
+    /// what becomes of several versions depends on the text before.
+    #[inline]
+    pub(crate) fn is_behind(&self, position: u32) -> bool {
+        position < self.last_position
+    }
+
     /// `ts_parser__advance`.
     fn advance(
         &mut self,
@@ -2155,7 +2186,7 @@ impl TSParser {
             lex_state: self.stack.lex_state(version).unwrap_or(state),
             token: Subtree::NULL,
         };
-        if allow_node_reuse {
+        if allow_node_reuse && (self.exact_reuse || !self.is_behind(position)) {
             lookahead = self.reuse_node(
                 language,
                 version,
@@ -2710,7 +2741,7 @@ impl TSParser {
     fn run(&mut self, language: &Tables) -> Result<(), Stopped> {
         self.can_remember = self.lexer.is_plain();
         let mut position = 0;
-        let mut last_position = 0;
+        self.last_position = 0;
         while !self.canceled_balancing {
             let mut version = 0;
             while version < self.stack.version_count() {
@@ -2728,7 +2759,7 @@ impl TSParser {
                     if allow_node_reuse && self.can_run_flat() {
                         let pending = self.run_flat(language)?;
                         before = self.stack.position(version).bytes;
-                        last_position = last_position.max(before);
+                        self.last_position = self.last_position.max(before);
                         self.process(language, version, pending)?;
                     } else {
                         self.advance(language, version, allow_node_reuse)?;
@@ -2736,10 +2767,10 @@ impl TSParser {
                     // Stop this version when it is further than any other, and
                     // those after the first also when they moved as far.
                     position = self.stack.position(version).bytes;
-                    if position > last_position
-                        || version > 0 && position == last_position && position > before
+                    if position > self.last_position
+                        || version > 0 && position == self.last_position && position > before
                     {
-                        last_position = position;
+                        self.last_position = position;
                         break;
                     }
                 }
@@ -2869,6 +2900,24 @@ fn first_leaf(tree: Subtree) -> Subtree {
         leaf = child;
     }
     leaf
+}
+
+/// Whether the lexer passed over an empty token before one of the first tokens of
+/// the node, up to the first one that is not empty.
+fn has_passed_over(tree: Subtree) -> bool {
+    let mut rest = vec![std::slice::from_ref(&tree)];
+    while let Some(trees) = rest.pop() {
+        let Some((first, others)) = trees.split_first() else {
+            continue;
+        };
+        rest.push(others);
+        if first.child_count() > 0 {
+            rest.push(first.children());
+        } else if first.is_rival() || first.total_bytes() > 0 {
+            return first.is_rival();
+        }
+    }
+    false
 }
 
 /// Whether there is only one thing to do for a node from the old tree: what its

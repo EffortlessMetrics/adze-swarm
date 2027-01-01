@@ -268,13 +268,14 @@ impl TSParser {
         if tree.has_external_tokens() {
             (self.stack).set_last_external_token(0, tree, self.lexer.hold.get());
         }
+        let is_rival = self.is_behind(position.bytes);
         self.stack.flat.push(Entry {
             tree,
             end: position.plus(tree.total_size()),
             state,
             is_extra,
             is_pending: false,
-            is_rival: false,
+            is_rival,
         });
     }
 
