@@ -13,6 +13,7 @@ owned_seams = [
     "runtime/tests/query_highlights.rs",
 ]
 shared_seams = [
+    "scripts/lib/feature-gated-tests.txt",
     "runtime/src/query/mod.rs",
     "runtime/src/pure_parser/extra.rs",
     "tool/tests/fixtures/upstream_grammar_import/lib.rs",
