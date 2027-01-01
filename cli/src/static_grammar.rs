@@ -14,7 +14,6 @@ pub(super) struct StaticGrammar {
 
 impl StaticGrammar {
     pub fn read(grammar: &Path) -> Result<Self> {
-        crate::grammar_source::refuse_tree_sitter_grammar(grammar)?;
         let content = fs::read_to_string(grammar).map_err(|e| {
             anyhow::anyhow!("Could not read grammar file {}: {}", grammar.display(), e)
         })?;
