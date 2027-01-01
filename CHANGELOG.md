@@ -31,6 +31,13 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- The crates of this release do not build together with those of 0.10.0. Update
+  `adze` and `adze-tool` in one step. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
+  to check in an existing project (#1139).
+- With `glr`, empty text that an ambiguous grammar does not accept gives the
+  outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
+  missing tokens (#875).
 - The parser of an imported grammar takes Tree-sitter's own steps on valid text
   instead of keeping every reading and choosing among them. In optimized builds,
   large files of Go, C++, Kotlin, Java and Python parse 2 to 13 times faster, and
