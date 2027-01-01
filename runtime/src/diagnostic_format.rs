@@ -116,9 +116,17 @@ pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
         .or_else(|| raw_name.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix('/'));
     if let Some(pattern) = pattern {
+        // The generator puts this group in front of the patterns of an imported
+        // grammar. It is not in the author's pattern.
+        let pattern = pattern.strip_prefix("(?-U)").unwrap_or(pattern);
         return token_name::token_name(pattern)
             .map(str::to_string)
             .unwrap_or_else(|| format!("/{pattern}/"));
+    }
+    // The name of the token `'\0'` ends at its first byte. It marks the end of
+    // the input in Tree-sitter grammars such as Go's.
+    if raw_name.is_empty() {
+        return "end of input".to_owned();
     }
     // A literal token can be named by its source form, `"+"`. The reader
     // wrote `+`.
@@ -169,6 +177,20 @@ mod tests {
             diagnostic_symbol_name(r"_/[0-9a-f]+/".into()),
             r"/[0-9a-f]+/"
         );
+    }
+
+    #[test]
+    fn test_diagnostic_symbol_name_when_imported_pattern_drops_prefix() {
+        assert_eq!(
+            diagnostic_symbol_name(r"/(?-U)[0-9a-f]+/".into()),
+            "/[0-9a-f]+/"
+        );
+        assert_eq!(diagnostic_symbol_name(r"/(?-U)\d+/".into()), "number");
+    }
+
+    #[test]
+    fn test_diagnostic_symbol_name_when_nul_token_end_of_input() {
+        assert_eq!(diagnostic_symbol_name(String::new()), "end of input");
     }
 
     #[test]

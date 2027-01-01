@@ -413,7 +413,7 @@ fn parse_document_glr_bad_input_returns_consistent_diagnostic_document() {
         document.to_json_value()["diagnostics"][0]["message"],
         first_diag.message
     );
-    let heading = "@; expected one of: number at 1:5 (bytes 4..5)";
+    let heading = r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#;
     assert_eq!(first_diag.to_string(), heading);
     assert_eq!(
         first_diag.display_with_source(input).to_string(),

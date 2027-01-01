@@ -356,12 +356,12 @@ The character `λ` occupies two bytes but takes one caret in the display.
 
 ```text
 generated bad input:
-end of input; expected one of: number at 1:4 (bytes 3..3)
+unexpected end of input, expected one of: number at 1:4 (bytes 3..3)
 1 +
    ^
   json diagnostic bytes: 3..3
 multibyte bad input:
-λ; expected one of: number at 1:5 (bytes 4..6)
+unexpected token "λ", expected one of: number at 1:5 (bytes 4..6)
 1 + λ
     ^
 GLR bad input:
@@ -467,7 +467,7 @@ cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --featur
 ```
 
 ```text
-@; expected one of: identifier at 1:7 (bytes 6..7)
+unexpected token "@", expected one of: identifier at 1:7 (bytes 6..7)
 blue, @
       ^
 ```
@@ -541,7 +541,7 @@ cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --exampl
 ```
 
 ```text
-/*; expected one of: end of input, identifier at 1:4 (bytes 3..5)
+unexpected token "/*", expected one of: end of input, identifier at 1:4 (bytes 3..5)
 ok /* open /* closed */
    ^^
 ```

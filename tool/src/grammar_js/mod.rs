@@ -395,12 +395,17 @@ fn read_declarations(source: &str, unevaluated: anyhow::Error) -> Result<Grammar
     }
     match GrammarJsParserV3::new(source.to_owned()).parse() {
         Ok(grammar) => Ok(grammar),
-        // V2 may recognize another supported declaration. If neither does,
-        // retain the specific V3 error for block-local helpers.
-        Err(first) => parse_grammar_js_v2(source).with_context(|| {
-            format!(
-                "Failed to parse grammar.js (V3 reported {first:#}). Evaluation stopped at {unevaluated:#}"
-            )
+        // V2 may recognize another supported declaration. If neither does, the
+        // evaluator knows best why, and V3 may know what it does not support.
+        Err(first) => parse_grammar_js_v2(source).map_err(|_| {
+            let first = format!("{first:#}");
+            if first.starts_with(parser_v2::NO_GRAMMAR) {
+                unevaluated.context("Failed to evaluate grammar.js")
+            } else {
+                unevaluated.context(format!(
+                    "Failed to evaluate grammar.js (the static reader reported: {first})"
+                ))
+            }
         }),
     }
 }
@@ -471,6 +476,8 @@ pub(crate) struct NamedPrecedences {
     names: IndexSet<String>,
     lists: Vec<Vec<NamedEntry>>,
     reserved: IndexMap<String, Vec<Rule>>,
+    /// Whether each external token is listed by its text or pattern.
+    unnamed_externals: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -514,12 +521,20 @@ impl NamedPrecedences {
             let words = words.with_context(|| format!("in the `reserved` set '{name}'"))?;
             result.reserved.insert(name.clone(), words);
         }
+        let externals = document.get("externals").and_then(Value::as_array);
+        let externals = externals.into_iter().flatten();
+        result.unnamed_externals = externals.map(|row| row.get("value").is_some()).collect();
         Ok(result)
     }
 
     /// The words of each `reserved` set.
     pub(crate) fn reserved(&self) -> impl Iterator<Item = &[Rule]> {
         self.reserved.values().map(Vec::as_slice)
+    }
+
+    /// Whether the external token at `index` is listed by its text or pattern.
+    pub(crate) fn is_unnamed_external(&self, index: usize) -> bool {
+        self.unnamed_externals.get(index) == Some(&true)
     }
 
     pub(crate) fn lists(&self) -> &[Vec<NamedEntry>] {
