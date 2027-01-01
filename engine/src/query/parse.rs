@@ -910,6 +910,7 @@ impl TSQuery {
     fn add_entries(&mut self, first_step: usize, pattern_index: u16) {
         let mut start = first_step;
         let mut wildcard_alternative = NONE;
+        let mut jumps_back = Vec::new();
         loop {
             let mut step = self.steps[start];
             // A wildcard with a child is found through the child. The cursor
@@ -945,9 +946,16 @@ impl TSQuery {
             } else {
                 step.alternative
             };
-            // Tree-sitter never stops if this leads back.
-            if next == NONE || usize::from(next) <= start {
+            if next == NONE {
                 break;
+            }
+            if usize::from(next) <= start {
+                // Tree-sitter never stops if this leads back twice.
+                let jump = (next, wildcard_alternative);
+                if jumps_back.contains(&jump) {
+                    break;
+                }
+                jumps_back.push(jump);
             }
             start = next.into();
         }

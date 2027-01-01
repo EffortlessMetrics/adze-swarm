@@ -901,10 +901,20 @@ impl TSQueryCursor {
         };
         let start = usize::from(visit.info.first_entry);
         let others = &query.pattern_map[start..start + usize::from(visit.info.entry_count)];
+        // For all entries that are no wildcards, Tree-sitter takes the depth of
+        // the first one.
+        let others_depth =
+            (others.first()).map_or(0, |entry| query.steps[usize::from(entry.step_index)].depth);
         let mut first = usize::MAX;
         for (index, entry) in wildcards.iter().chain(others).enumerate() {
             let step = &query.steps[usize::from(entry.step_index)];
-            let start_depth = self.depth.wrapping_sub(step.depth.into());
+            let is_wildcard = index < wildcards.len();
+            let depth = if is_wildcard {
+                step.depth
+            } else {
+                others_depth
+            };
+            let start_depth = self.depth.wrapping_sub(depth.into());
             let is_in_range = if entry.is_rooted {
                 place.in_included_range
             } else {
@@ -913,7 +923,7 @@ impl TSQueryCursor {
             if is_in_range
                 && (step.field == 0 || step.field == visit.field(&self.walker))
                 && (step.supertype == 0
-                    || index >= wildcards.len()
+                    || !is_wildcard
                     || !visit.supertypes(&self.walker).is_empty())
                 && start_depth <= self.max_start_depth
                 && let Some(index) = self.add_state(query, *entry)

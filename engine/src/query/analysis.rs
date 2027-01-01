@@ -476,7 +476,13 @@ impl TSQuery {
                 // Advance only those states that are behind the others.
                 if let Some(last) = analysis.next_states.last() {
                     match state.compare(analysis.pool.get(*last)) {
-                        Ordering::Equal => continue,
+                        Ordering::Equal => {
+                            // It is there, but the order of the states has
+                            // cycles, so that the search can miss it. Then
+                            // Tree-sitter has it twice.
+                            analysis.pool.insert(&mut analysis.next_states, &state);
+                            continue;
+                        }
                         Ordering::Greater => {
                             for id in &analysis.states[index..] {
                                 let state = *analysis.pool.get(*id);
