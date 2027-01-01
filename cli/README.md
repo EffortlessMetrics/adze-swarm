@@ -487,9 +487,10 @@ Like Cargo, this trusts the registry sources Cargo has extracted and the
 installed toolchain and linker. Production admission stays off.
 
 A cached build keeps its compiled dependencies in a second directory,
-`runner-deps-<version>-pinned`. They are removed when the compiler, a listed
-variable or the Cargo configuration changes, or above 2 GiB. One build at a time
-can use them; another one compiles its own. The build's scratch project is
+`runner-deps-<version>-pinned`. The next cached build removes them if the
+compiler, a listed variable or the Cargo configuration has changed, or above
+2 GiB. One build at a time can use them; another one compiles its own. After an
+interrupted build they stay unused until you delete the directory. The build's scratch project is
 removed afterwards, unless a process of the build may still be running.
 
 This disabled executable cache and the kept dependencies use the same root

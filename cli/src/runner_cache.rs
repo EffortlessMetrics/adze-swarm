@@ -973,17 +973,14 @@ pub(crate) fn build_and_publish(
     let staging = scratch.path();
     // Hold the kept dependencies until the executable has been copied out.
     let kept = RunnerBuildDir::claim_pinned(&config.root, inputs.package(), &inputs.context_key());
-    let own_target = staging.join("target");
-    let target = kept
-        .as_ref()
-        .map_or(own_target.as_path(), RunnerBuildDir::target);
+    let kept = kept.as_ref();
     inputs.write_project(staging).context(CacheStorageFailure)?;
     let lock = match inputs.recorded_lock(&config.root) {
         Some(lock) => lock,
         None => {
             // Resolving dependencies runs no grammar code. A failure can fall
             // back to the ordinary build, whose errors name the user's files.
-            run_cargo(inputs, scratch, target, &["generate-lockfile"], process)?;
+            run_cargo(inputs, scratch, kept, &["generate-lockfile"], process)?;
             let Some(lock) = inputs.record_lock(&config.root, staging) else {
                 return Ok(CachedBuild::Unavailable);
             };
@@ -1004,7 +1001,7 @@ pub(crate) fn build_and_publish(
         let output = run_cargo(
             inputs,
             scratch,
-            target,
+            kept,
             &[
                 "build",
                 "--locked",
@@ -1064,15 +1061,25 @@ pub(crate) fn build_and_publish(
 fn run_cargo(
     inputs: &BuildInputs,
     scratch: &Scratch,
-    target: &Path,
+    kept: Option<&RunnerBuildDir>,
     args: &[&str],
     process: &ProcessRunner,
 ) -> anyhow::Result<std::process::Output> {
+    let own_target = scratch.path().join("target");
+    let target = kept.map_or(own_target.as_path(), RunnerBuildDir::target);
+    if let Some(kept) = kept {
+        kept.mark_in_use().context(CacheStorageFailure)?;
+    }
     scratch.in_use.set(true);
     let captured = process
         .capture(&inputs.cargo(scratch.path(), target, args))
         .context("cached runner Cargo command")?;
-    scratch.in_use.set(!captured.left_no_process());
+    if captured.left_no_process() {
+        scratch.in_use.set(false);
+        if let Some(kept) = kept {
+            kept.mark_idle().context(CacheStorageFailure)?;
+        }
+    }
     let output = captured.into_output_without_custody_claim();
     if !output.status.success() {
         return Err(anyhow::Error::new(CargoFailed {

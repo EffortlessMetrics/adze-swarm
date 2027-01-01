@@ -2425,8 +2425,12 @@ mod tests {
                 &input,
             )
             .unwrap();
-            let receipt = receipt.expect("cleanup receipt");
-            assert!(receipt.is_for(&[7; 32]) && !receipt.is_for(&[8; 32]));
+            if cfg!(target_os = "linux") {
+                let receipt = receipt.expect("cleanup receipt");
+                assert!(receipt.is_for(&[7; 32]) && !receipt.is_for(&[8; 32]));
+            } else {
+                assert!(receipt.is_none(), "this platform proves no cleanup");
+            }
             super::admit_runner_output(&input, "ambiguity-json", output)
         };
         let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;

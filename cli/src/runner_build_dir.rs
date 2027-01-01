@@ -22,6 +22,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Compiled dependencies for one toolchain take well under a third of this.
 const MAX_BYTES: u64 = 2 << 30;
 
+/// Present beside the pinned target while its build may have running processes.
+const IN_USE: &str = "in-use";
+
 /// The Microsoft linker cannot open longer paths, whatever Windows allows.
 const WINDOWS_PATH_UNITS: usize = 259;
 
@@ -130,6 +133,7 @@ impl RunnerBuildDir {
         }
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(home)?;
+            refuse_non_directory(home)?;
             refuse_non_directory(&target)?;
             let lock = OpenOptions::new()
                 .create(true)
@@ -138,6 +142,13 @@ impl RunnerBuildDir {
                 .open(home.join("lock"))?;
             if let Some(context) = pinned {
                 if lock.try_lock().is_err() {
+                    return Ok(None);
+                }
+                if home.join(IN_USE).try_exists()? {
+                    log::debug!(
+                        "a build in {} was interrupted; delete it to use it again",
+                        home.display()
+                    );
                     return Ok(None);
                 }
                 let record = home.join("context");
@@ -193,6 +204,17 @@ impl RunnerBuildDir {
 
     pub(crate) fn target(&self) -> &Path {
         &self.target
+    }
+
+    /// Record that a pinned build may have running processes. The record
+    /// outlives this process and its lock, and keeps later builds out.
+    pub(crate) fn mark_in_use(&self) -> std::io::Result<()> {
+        std::fs::write(self.target.with_file_name(IN_USE), "")
+    }
+
+    /// The build's processes are proved gone.
+    pub(crate) fn mark_idle(&self) -> std::io::Result<()> {
+        std::fs::remove_file(self.target.with_file_name(IN_USE))
     }
 
     /// Package name used by this run alone.
@@ -256,7 +278,9 @@ impl RunnerBuildDir {
 
 impl Drop for RunnerBuildDir {
     fn drop(&mut self) {
-        self.remove_own_files();
+        if !self.target.with_file_name(IN_USE).exists() {
+            self.remove_own_files();
+        }
         // Closing the file is not enough: a process another thread is starting
         // can briefly hold a copy of it, and the lock with it.
         if let Err(error) = self.lock.unlock() {
@@ -454,6 +478,31 @@ mod tests {
         drop(same);
         drop(pinned("b").unwrap());
         assert!(!dependency.exists(), "built in another context");
+
+        // Processes of an interrupted build may still write here.
+        let interrupted = pinned("b").unwrap();
+        interrupted.mark_in_use().unwrap();
+        write(runner.clone(), 1);
+        drop(interrupted);
+        assert!(runner.exists());
+        assert!(pinned("b").is_none() && pinned("a").is_none());
+        assert!(runner.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_pinned_directory_behind_a_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let home = root.path().join(concat!(
+            "runner-deps-",
+            env!("CARGO_PKG_VERSION"),
+            "-pinned"
+        ));
+        std::os::unix::fs::symlink(elsewhere.path(), &home).unwrap();
+        write(elsewhere.path().join("target/kept"), 1);
+        assert!(RunnerBuildDir::claim_pinned(root.path(), "runner", "a").is_none());
+        assert!(elsewhere.path().join("target/kept").exists());
     }
 
     #[test]
