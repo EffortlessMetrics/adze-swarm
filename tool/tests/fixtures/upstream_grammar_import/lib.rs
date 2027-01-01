@@ -2621,7 +2621,11 @@ fn bytes_that_are_not_utf8_give_the_tree_of_tree_sitter() {
             })+
         }};
     }
-    check!(json, tree_sitter_json::LANGUAGE, r#"[1, {"éa": null}] // b"#);
+    check!(
+        json,
+        tree_sitter_json::LANGUAGE,
+        r#"[1, {"éa": null}] // b"#
+    );
     let comments = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
     // The scanner sees them too.
     check!(comments, comments, "a: #!b c\nd: e", "a: #b\nc: d");
