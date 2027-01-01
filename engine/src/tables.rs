@@ -45,6 +45,8 @@ pub(crate) struct Tables {
     symbol_count: usize,
     /// For each symbol the flags for visible and named.
     symbol_flags: Box<[u8]>,
+    /// For each production whether it has any alias.
+    has_aliases: Box<[bool]>,
     rows: Mutex<Rows>,
 }
 
@@ -96,8 +98,12 @@ impl Tables {
                 (visible | (flag::NAMED * u16::from(metadata.named))) as u8
             })
             .collect();
+        let has_aliases = (0..language.production_count())
+            .map(|production| language.has_aliases(production))
+            .collect();
         Self {
             language,
+            has_aliases,
             states: NonNull::new(states.cast()).unwrap_or_else(|| handle_alloc_error(layout)),
             state_count,
             symbol_count,
@@ -129,6 +135,15 @@ impl Tables {
             self.unpack(state);
         }
         state
+    }
+
+    /// The aliases of a production, or null if it has none.
+    #[inline]
+    pub(crate) fn aliases(&self, production: u16) -> *const TSSymbol {
+        match self.has_aliases.get(usize::from(production)) {
+            Some(false) => null(),
+            _ => self.language.alias_sequence(production),
+        }
     }
 
     /// Flags for visible and named of a symbol of a rule.

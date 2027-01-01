@@ -173,6 +173,18 @@ impl Lang {
             .then(|| field!(self.parse_table).wrapping_add(start))
     }
 
+    /// The number of productions.
+    pub(crate) fn production_count(self) -> u16 {
+        field!(self.production_id_count) as u16
+    }
+
+    /// Whether any child of a production has an alias.
+    pub(crate) fn has_aliases(self, production: u16) -> bool {
+        let sequence = self.alias_sequence(production);
+        let length = usize::from(field!(self.max_alias_sequence_length));
+        !sequence.is_null() && (0..length).any(|index| at!(sequence, index) != 0)
+    }
+
     fn small_row(self, index: u32) -> *const u16 {
         let start = at!(field!(self.small_parse_table_map), index as usize);
         field!(self.small_parse_table).wrapping_add(start as usize)

@@ -3,12 +3,13 @@
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
 use crate::changed_ranges::{included_range_differences, ranges_intersect};
+use crate::flat::{Action, action_of, new_parent};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
-use crate::memo::{self, Found, Memo, Probe};
+use crate::memo::{self, Memo, Probe};
 use crate::reuse::ReusableNode;
-use crate::stack::{ERROR_STATE, Stack, Version};
+use crate::stack::{ERROR_STATE, Entry, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
 use std::ffi::{CStr, c_char, c_void};
@@ -89,6 +90,16 @@ fn lex_only(mode: TSLexerMode) -> TSLexerMode {
     }
 }
 
+/// What [`TSParser::reduce_linear`] did.
+enum Reduced {
+    /// This version has the new node, and this is its state.
+    Done(Version, TSStateId),
+    /// The result was merged into another version.
+    Merged,
+    /// Nothing, because there are several ways down the stack.
+    NotLinear,
+}
+
 /// A parse stopped before its end, because the caller wants that or because
 /// the external scanner failed.
 pub(crate) struct Stopped;
@@ -130,6 +141,8 @@ pub struct TSParser {
     parse_state: TSParseState,
     /// The nodes that are still to balance.
     balance_stack: Vec<Subtree>,
+    /// Scratch space for a reduction.
+    entries: Vec<Entry>,
     canceled_balancing: bool,
     has_error: bool,
     /// What `ts_parser_set_wasm_store` got.
@@ -270,6 +283,7 @@ impl TSParser {
                 has_error: false,
             },
             balance_stack: Vec::new(),
+            entries: Vec::new(),
             canceled_balancing: false,
             has_error: false,
             wasm_store: null_mut(),
@@ -526,12 +540,13 @@ impl TSParser {
         let mut probe = None;
         // The same as `lookahead_end`, without what a scanner with data read.
         let mut own_end = 0;
-        let has_pure_scanner = self.scanner_payload().is_null();
-        if self.can_remember && !error_mode && (mode.external_lex_state == 0 || has_pure_scanner) {
-            match self.remembered(language, parse_state, mode, start_position.bytes) {
-                Ok(token) => return token,
-                Err(missing) => probe = missing,
+        let has_pure_scanner = self.has_pure_scanner();
+        if !error_mode && (mode.external_lex_state == 0 || has_pure_scanner) {
+            if let Some(token) = self.remembered(language, parse_state, mode, start_position.bytes)
+            {
+                return token;
             }
+            probe = self.probe(mode, start_position.bytes);
         }
         self.lexer.reset(start_position);
         loop {
@@ -581,17 +596,15 @@ impl TSParser {
                         break;
                     }
                 }
-                if self.can_remember && !error_mode && !called_get_column && !has_pure_scanner {
-                    match self.remembered(language, parse_state, lex_only(mode), position.bytes) {
-                        Ok(token) => {
-                            if let Some(token) =
-                                token.looking_ahead_to(lookahead_end, position.bytes)
-                            {
-                                return token;
-                            }
-                        }
-                        Err(missing) => probe = missing,
+                if !error_mode && !called_get_column && !has_pure_scanner {
+                    let mode = lex_only(mode);
+                    if let Some(token) =
+                        (self.remembered(language, parse_state, mode, position.bytes))
+                            .and_then(|token| token.looking_ahead_to(lookahead_end, position.bytes))
+                    {
+                        return token;
                     }
+                    probe = self.probe(mode, position.bytes);
                 }
                 self.lexer.reset(position);
                 self.lexer.set_column(column);
@@ -691,35 +704,49 @@ impl TSParser {
     /// The end of `ts_parser__lex`: make the token that the lexer found.
     /// The token at a position, if a token with the same text was there before.
     #[inline]
-    fn remembered(
+    pub(crate) fn remembered(
         &self,
         language: &Tables,
         parse_state: TSStateId,
         mode: TSLexerMode,
         position: u32,
-    ) -> Result<Subtree, Option<Probe>> {
-        // At the start of the text there can be a byte order mark.
-        let Some(text) = (self.lexer.text_at(position, memo::MARGIN)).filter(|_| position > 0)
-        else {
-            return Err(None);
-        };
+    ) -> Option<Subtree> {
+        let text = self.text_to_remember(position)?;
         // SAFETY: the text is long enough.
-        match unsafe { (self.memo).find(text, mode.lex_state, mode.external_lex_state) } {
-            Found::Token(entry) => {
-                let keyword = entry.keyword_symbol;
-                let word = if keyword != 0
-                    && (language.has_actions(parse_state, keyword)
-                        || language.is_reserved_word(parse_state, keyword))
-                {
-                    entry.keyword
-                } else {
-                    entry.token
-                };
-                Ok(Subtree::from_template(word, parse_state))
-            }
-            Found::Missing(probe) => Err(Some(probe)),
-            Found::Unknown => Err(None),
+        let entry = unsafe { (self.memo).find(text, mode.lex_state, mode.external_lex_state) }?;
+        let keyword = entry.keyword_symbol;
+        let is_keyword = keyword != 0
+            && (language.has_actions(parse_state, keyword)
+                || language.is_reserved_word(parse_state, keyword));
+        let token = if is_keyword {
+            entry.keyword
+        } else {
+            entry.token
+        };
+        Some(Subtree::from_template(token, parse_state))
+    }
+
+    /// The text at a position if it can be looked up. At the start there can be
+    /// a byte order mark.
+    #[inline]
+    fn text_to_remember(&self, position: u32) -> Option<*const u8> {
+        if !self.can_remember || position == 0 {
+            return None;
         }
+        self.lexer.text_at(position, memo::MARGIN)
+    }
+
+    /// What to look up for the next token with this text.
+    fn probe(&self, mode: TSLexerMode, position: u32) -> Option<Probe> {
+        let text = self.text_to_remember(position)?;
+        // SAFETY: the text is long enough.
+        unsafe { (self.memo).probe(text, mode.lex_state, mode.external_lex_state) }
+    }
+
+    /// Whether the scanner has no data, so that its answers can be remembered.
+    #[inline]
+    pub(crate) fn has_pure_scanner(&self) -> bool {
+        self.scanner_payload().is_null()
     }
 
     /// Remember the token that [`Self::new_token`] has just made.
@@ -1051,6 +1078,73 @@ impl TSParser {
         if tree.has_external_tokens() {
             (self.stack).set_last_external_token(version, tree.last_external_token(), arena);
         }
+    }
+
+    /// Whether [`Self::reduce_linear`] may be tried. Otherwise there can be too
+    /// many versions, or somebody wants to know each step.
+    #[inline]
+    fn can_reduce_linearly(&self) -> bool {
+        self.stack.version_count() <= MAX_VERSION_COUNT && self.lexer.logger.log.is_none()
+    }
+
+    /// [`Self::reduce`] if there is only one way down the stack. For the only
+    /// action of the version, it also does what comes next: the result takes
+    /// the place of the version, or the version is halted.
+    #[inline]
+    fn reduce_linear(
+        &mut self,
+        language: &Tables,
+        version: Version,
+        action: ReduceAction,
+        is_fragile: bool,
+        lookahead: Subtree,
+        is_only_action: bool,
+    ) -> Reduced {
+        let arena = self.lexer.hold.get();
+        let count = action.child_count.into();
+        let has_competitors = self.stack.version_count() > 1 || !self.finished_tree.is_null();
+        let entries = &mut self.entries;
+        let Some(below) = (self.stack).linear_entries(version, count, entries, arena) else {
+            return Reduced::NotLinear;
+        };
+        let new_version = if is_only_action {
+            self.stack.take_entries(version, entries, arena);
+            version
+        } else {
+            self.stack.fork(version, below, entries, arena)
+        };
+        let extras = entries.iter().rev().take_while(|entry| entry.is_extra);
+        let end = entries.len() - extras.count();
+        let parent = new_parent(
+            language,
+            arena,
+            action,
+            &entries[..end],
+            self.stack.place(below),
+            is_fragile || has_competitors,
+            lookahead.is_null(),
+        );
+        let next_state = parent.state;
+        // Extras on top stay on the stack.
+        let first = end.saturating_sub(1);
+        if end == 0 {
+            entries.insert(0, parent);
+        } else {
+            entries[first] = parent;
+        }
+        for extra in &mut entries[first + 1..] {
+            extra.state = next_state;
+        }
+        let entries = &entries[first..];
+        if !(self.stack).put_node(new_version, below, entries, version, arena) {
+            return Reduced::Done(new_version, next_state);
+        }
+        if is_only_action {
+            self.stack.halt(version);
+        } else {
+            self.stack.remove_version(new_version, arena);
+        }
+        Reduced::Merged
     }
 
     /// `ts_parser__reduce`. Returns the first new version, if there is any.
@@ -1660,6 +1754,28 @@ impl TSParser {
                 lookahead.release(self.lexer.hold.get());
                 return Err(stopped);
             }
+            if let Action::Reduce { action, is_fragile } = action_of(entry.as_slice())
+                && self.can_reduce_linearly()
+            {
+                let reduced =
+                    self.reduce_linear(language, version, action, is_fragile, lookahead, true);
+                match reduced {
+                    Reduced::Done(_, next_state) => {
+                        state = next_state;
+                        if lookahead.is_null() {
+                            needs_lex = true;
+                        } else {
+                            entry = language.table_entry(state, lookahead.leaf_symbol());
+                        }
+                        continue;
+                    }
+                    Reduced::Merged => {
+                        lookahead.release(self.lexer.hold.get());
+                        return Ok(());
+                    }
+                    Reduced::NotLinear => {}
+                }
+            }
             let mut did_reduce = false;
             let mut last_reduction_version = None;
             for action in entry.as_slice() {
@@ -1706,7 +1822,19 @@ impl TSParser {
                             end_of_non_terminal_extra: lookahead.is_null(),
                         };
                         did_reduce = true;
-                        let new_version = self.reduce(language, version, reduction);
+                        let is_fragile = reduction.is_fragile;
+                        let reduced = if self.can_reduce_linearly() {
+                            self.reduce_linear(
+                                language, version, reduce, is_fragile, lookahead, false,
+                            )
+                        } else {
+                            Reduced::NotLinear
+                        };
+                        let new_version = match reduced {
+                            Reduced::Done(new_version, _) => Some(new_version),
+                            Reduced::Merged => None,
+                            Reduced::NotLinear => self.reduce(language, version, reduction),
+                        };
                         last_reduction_version = new_version.or(last_reduction_version);
                     }
                     ACTION_ACCEPT => {
@@ -1910,9 +2038,14 @@ impl TSParser {
                 let mut count = first.saturating_sub(last) / 2;
                 while count > 0 {
                     self.lexer.hold.get();
-                    compress(tree, count, language, &mut self.balance_stack);
-                    self.check_progress(None, (count >> 4).max(1))?;
+                    compress(tree, count);
+                    let result = self.check_progress(None, (count >> 4).max(1));
                     count /= 2;
+                    if count == 0 || result.is_err() {
+                        self.lexer.hold.get();
+                        summarize_stale(tree, language, &mut self.balance_stack);
+                    }
+                    result?;
                 }
             }
             self.balance_stack.pop();
@@ -2109,8 +2242,7 @@ fn escape(name: &str) -> String {
 }
 
 /// `ts_subtree_compress`: make a list that leans to the left less deep.
-fn compress(tree: Subtree, count: u32, language: &Tables, stack: &mut Vec<Subtree>) {
-    let initial_size = stack.len();
+fn compress(tree: Subtree, count: u32) {
     let symbol = tree.symbol();
     let can_change = |tree: Subtree| {
         tree.child_count() >= 2 && tree.has_one_reference() && tree.symbol() == symbol
@@ -2137,21 +2269,35 @@ fn compress(tree: Subtree, count: u32, language: &Tables, stack: &mut Vec<Subtre
                 *last = child;
             }
         }
-        stack.push(tree);
+        for changed in [tree, child, grandchild] {
+            // SAFETY: as above.
+            unsafe { changed.header_mut() }.flags |= flag::STALE;
+        }
         tree = grandchild;
     }
+}
+
+/// Compute the facts of all nodes that [`compress`] changed, from below. C does
+/// that after each step for some of them, but only the last result counts. Each
+/// changed node is the first or the last child of another one or of `tree`.
+fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<Subtree>) {
+    let initial_size = stack.len();
+    let is_stale = |tree: &&Subtree| !tree.is_inline() && tree.header().flags & flag::STALE != 0;
+    if is_stale(&&tree) {
+        stack.push(tree);
+    }
     while stack.len() > initial_size {
-        let Some(tree) = stack.pop() else { break };
-        let grandchild = tree.children()[0];
-        let Some(&child) = grandchild.children().last() else {
-            break;
-        };
-        // SAFETY: as above.
-        unsafe {
-            child.summarize_children(language.lang());
-            grandchild.summarize_children(language.lang());
-            tree.summarize_children(language.lang());
+        let Some(&tree) = stack.last() else { break };
+        let children = tree.children();
+        let first = children.first().filter(is_stale);
+        if let Some(&child) = first.or_else(|| children.last().filter(is_stale)) {
+            stack.push(child);
+            continue;
         }
+        stack.pop();
+        // SAFETY: `compress` only changes nodes with one reference, and the
+        // caller has the lock.
+        unsafe { tree.summarize_children(language.lang()) };
     }
 }
 

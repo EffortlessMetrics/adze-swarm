@@ -8,7 +8,7 @@
 //! second one opens, the array stays as it is and all versions begin at its
 //! top. A node for an entry of the array is made when somebody looks at it.
 
-use crate::abi::{SYM_ERROR_REPEAT, TSStateId};
+use crate::abi::TSStateId;
 use crate::arena::Arena;
 use crate::length::Length;
 use crate::subtree::{ERROR_COST_PER_RECOVERY, Subtree};
@@ -46,6 +46,16 @@ struct Sums {
     dynamic_precedence: i32,
 }
 
+impl Sums {
+    #[inline]
+    fn add(&mut self, tree: Subtree) {
+        let (error_cost, node_count, dynamic_precedence) = tree.sums();
+        self.error_cost = self.error_cost.wrapping_add(error_cost);
+        self.node_count = self.node_count.wrapping_add(node_count);
+        self.dynamic_precedence += dynamic_precedence;
+    }
+}
+
 /// `StackLink`. The link owns one reference to the node and one to the
 /// subtree.
 #[derive(Clone, Copy)]
@@ -72,8 +82,11 @@ struct Node {
     dynamic_precedence: i32,
     link_count: u16,
     state: TSStateId,
-    more: [Link; MAX_LINK_COUNT - 1],
+    /// Most nodes never need it. It stays for the next use of the node.
+    more: Option<Box<MoreLinks>>,
 }
+
+type MoreLinks = [Link; MAX_LINK_COUNT - 1];
 
 impl Node {
     fn set(&mut self, link: Link, position: Length, sums: Sums, state: TSStateId) {
@@ -95,10 +108,9 @@ impl Node {
     }
 
     fn link(&self, index: usize) -> Link {
-        if index == 0 {
-            self.first
-        } else {
-            self.more[index - 1]
+        match &self.more {
+            Some(more) if index > 0 => more[index - 1],
+            _ => self.first,
         }
     }
 
@@ -106,7 +118,8 @@ impl Node {
         if index == 0 {
             &mut self.first
         } else {
-            &mut self.more[index - 1]
+            let no_links = || Box::new([NO_LINK; MAX_LINK_COUNT - 1]);
+            &mut self.more.get_or_insert_with(no_links)[index - 1]
         }
     }
 
@@ -190,9 +203,7 @@ pub(crate) struct Stack {
 
 /// `stack__subtree_node_count`.
 fn node_count(tree: Subtree) -> u32 {
-    tree.visible_descendant_count()
-        + u32::from(tree.is_visible())
-        + u32::from(tree.symbol() == SYM_ERROR_REPEAT)
+    tree.sums().1
 }
 
 /// `stack__subtree_is_equivalent`.
@@ -326,9 +337,7 @@ impl Stack {
         while self.sums.len() <= index {
             let entry = self.flat[self.sums.len()];
             let mut sums = self.sums.last().copied().unwrap_or_default();
-            sums.error_cost = sums.error_cost.wrapping_add(entry.tree.error_cost());
-            sums.node_count = sums.node_count.wrapping_add(node_count(entry.tree));
-            sums.dynamic_precedence += entry.tree.dynamic_precedence();
+            sums.add(entry.tree);
             self.sums.push(sums);
         }
     }
@@ -469,7 +478,7 @@ impl Stack {
                 dynamic_precedence: 0,
                 link_count: 0,
                 state: 0,
-                more: [NO_LINK; MAX_LINK_COUNT - 1],
+                more: None,
             });
             self.nodes.len() as u32 - 1
         })
@@ -480,30 +489,29 @@ impl Stack {
         &mut self,
         previous: u32,
         subtree: Subtree,
+        end: Length,
         is_pending: bool,
         state: TSStateId,
     ) -> u32 {
         let index = self.free_node();
-        let before_index = self.known_index(previous);
-        let before = &self.nodes[before_index];
-        let mut position = before.position;
+        let before = &self.nodes[self.known_index(previous)];
+        let mut end = end;
         let mut sums = Sums {
             error_cost: before.error_cost,
             node_count: before.node_count,
             dynamic_precedence: before.dynamic_precedence,
         };
-        if !subtree.is_null() {
-            position = position.plus(subtree.total_size());
-            sums.error_cost = sums.error_cost.wrapping_add(subtree.error_cost());
-            sums.node_count = sums.node_count.wrapping_add(node_count(subtree));
-            sums.dynamic_precedence += subtree.dynamic_precedence();
+        if subtree.is_null() {
+            end = before.position;
+        } else {
+            sums.add(subtree);
         }
         let link = Link {
             node: previous,
             is_pending,
             subtree,
         };
-        self.nodes[index as usize].set(link, position, sums, state);
+        self.nodes[index as usize].set(link, end, sums, state);
         index
     }
 
@@ -641,6 +649,149 @@ impl Stack {
         self.heads.push(head);
         let version = self.heads.len() - 1;
         slices.push(Slice { subtrees, version });
+    }
+
+    /// The entries that a reduction of `count` subtrees takes, if there is only
+    /// one way down the stack. Returns also the node below them.
+    #[inline]
+    pub(crate) fn linear_entries(
+        &mut self,
+        version: Version,
+        count: u32,
+        entries: &mut Vec<Entry>,
+        arena: &mut Arena,
+    ) -> Option<u32> {
+        entries.clear();
+        let mut number = self.heads[version].node;
+        let mut left = count;
+        while left > 0 {
+            let entry;
+            if number & FLAT != 0 && number & !FLAT < self.first_changed {
+                let index = number & !FLAT;
+                entry = self.flat[index as usize];
+                number = FLAT | index.wrapping_sub(1);
+            } else {
+                let index = self.index(number, arena);
+                let node = &self.nodes[index];
+                if node.link_count != 1 {
+                    return None;
+                }
+                let tree = node.first.subtree;
+                entry = Entry {
+                    tree,
+                    end: node.position,
+                    state: node.state,
+                    is_extra: tree.is_extra(),
+                    is_pending: node.first.is_pending,
+                };
+                number = node.first.node;
+            }
+            if entry.tree.is_null() {
+                return None;
+            }
+            left -= u32::from(!entry.is_extra);
+            entries.push(entry);
+        }
+        entries.reverse();
+        Some(number)
+    }
+
+    /// Take the references of the version to the `entries` that
+    /// [`Self::linear_entries`] gave. The version has no node until the next
+    /// call of [`Self::put_node`].
+    #[inline]
+    pub(crate) fn take_entries(&mut self, version: Version, entries: &[Entry], arena: &mut Arena) {
+        let mut number = std::mem::replace(&mut self.heads[version].node, NONE);
+        // Whether the reference to the node is ours.
+        let mut is_owned = number & FLAT == 0;
+        for entry in entries.iter().rev() {
+            if number & FLAT != 0 {
+                entry.tree.retain(arena);
+                number -= 1;
+                continue;
+            }
+            let node = &mut self.nodes[number as usize];
+            let next = node.first.node;
+            if is_owned && node.ref_count == 1 {
+                self.free.push(number);
+            } else {
+                entry.tree.retain(arena);
+                node.ref_count -= u32::from(is_owned);
+                is_owned = false;
+            }
+            number = next;
+        }
+        if !is_owned {
+            self.retain_node(number);
+        }
+    }
+
+    /// Add a version like this one, but with other nodes, for a reduction that
+    /// is not the only action. It has references to the `entries` and no node
+    /// until the next call of [`Self::put_node`].
+    pub(crate) fn fork(
+        &mut self,
+        version: Version,
+        below: u32,
+        entries: &[Entry],
+        arena: &mut Arena,
+    ) -> Version {
+        for entry in entries {
+            entry.tree.retain(arena);
+        }
+        let head = &self.heads[version];
+        let head = Head {
+            node: NONE,
+            node_count_at_last_error: head.node_count_at_last_error,
+            last_external_token: head.last_external_token,
+            lookahead_when_paused: Subtree::NULL,
+            summary: None,
+            status: Status::Active,
+        };
+        head.last_external_token.retain(arena);
+        self.retain_node(below);
+        self.heads.push(head);
+        self.heads.len() - 1
+    }
+
+    /// Put a node with these subtrees above `below`, whose reference it takes
+    /// over, and make it the top of a version. Returns whether the version has
+    /// been merged into another one, but not into `other_than`. It is of no
+    /// use then.
+    #[inline]
+    pub(crate) fn put_node(
+        &mut self,
+        version: Version,
+        below: u32,
+        trees: &[Entry],
+        other_than: Version,
+        arena: &mut Arena,
+    ) -> bool {
+        self.index(below, arena);
+        let mut node = below;
+        for entry in trees {
+            node = self.new_node(node, entry.tree, entry.end, false, entry.state);
+        }
+        self.heads[version].node = node;
+        for other in 0..self.heads.len() {
+            if other != version && other != other_than && self.can_merge(other, version) {
+                self.merge_links(other, version, arena);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The position and state of a node.
+    #[inline]
+    pub(crate) fn place(&self, number: u32) -> (Length, TSStateId) {
+        if number & FLAT != 0 {
+            let entry = &self.flat[(number & !FLAT) as usize];
+            (entry.end, entry.state)
+        } else {
+            let node = &self.nodes[number as usize];
+            (node.position, node.state)
+        }
     }
 
     /// `stack__iter`. `decide` gets the node, how many subtrees were passed,
@@ -813,7 +964,11 @@ impl Stack {
         is_pending: bool,
         state: TSStateId,
     ) {
-        let node = self.new_node(self.heads[version].node, subtree, is_pending, state);
+        let mut end = self.top(version).position;
+        if !subtree.is_null() {
+            end = end.plus(subtree.total_size());
+        }
+        let node = self.new_node(self.heads[version].node, subtree, end, is_pending, state);
         let head = &mut self.heads[version];
         if subtree.is_null() {
             head.node_count_at_last_error = self.nodes[node as usize].node_count;
@@ -1056,6 +1211,12 @@ impl Stack {
         if !self.can_merge(first, second) {
             return false;
         }
+        self.merge_links(first, second, arena);
+        self.remove_version(second, arena);
+        true
+    }
+
+    fn merge_links(&mut self, first: Version, second: Version, arena: &mut Arena) {
         let (target, source) = (self.heads[first].node, self.heads[second].node);
         let source = self.known_index(source);
         for index in 0..usize::from(self.nodes[source].link_count) {
@@ -1066,8 +1227,6 @@ impl Stack {
         if node.state == ERROR_STATE {
             self.heads[first].node_count_at_last_error = node.node_count;
         }
-        self.remove_version(second, arena);
-        true
     }
 
     /// `ts_stack_can_merge`.
