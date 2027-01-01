@@ -936,7 +936,7 @@ impl Subtree {
 
     /// `ts_subtree_new_leaf`. The metadata of the symbol gives the flags for
     /// visible and named.
-    #[inline]
+    #[inline(always)]
     pub fn new_leaf(arena: &mut Arena, leaf: Leaf, metadata: TSSymbolMetadata) -> Self {
         let mut flags = leaf.flags;
         flags |= (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));

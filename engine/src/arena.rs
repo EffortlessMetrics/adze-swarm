@@ -224,8 +224,10 @@ impl Arena {
     /// Expect nodes that replace those of an old tree. That leaves more gaps
     /// than a parse from the start.
     pub(crate) fn expect_edits(&mut self) {
-        self.is_edited = true;
-        self.next_merge = MIN_MERGE_WORDS;
+        if !self.is_edited {
+            self.is_edited = true;
+            self.next_merge = MIN_MERGE_WORDS;
+        }
     }
 
     /// Put free blocks together that are next to each other.
