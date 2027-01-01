@@ -26,6 +26,7 @@ supported_crate_paths=(
   ir
   glr-core
   tablegen
+  engine
 )
 
 supported_crates=(
@@ -36,6 +37,7 @@ supported_crates=(
   -p adze-ir
   -p adze-glr-core
   -p adze-tablegen
+  -p adze-engine
 )
 
 test_args=(--test-threads="$RUST_TEST_THREADS" --quiet)
@@ -178,8 +180,24 @@ run_example_tests() {
   done
 }
 
+# Another version of the Tree-sitter C library than the workspace links, hence
+# a package of its own.
+run_engine_parity() {
+  local output status
+  set +e
+  output="$(cargo test --locked --manifest-path engine/parity/Cargo.toml --target-dir engine/parity/target --test same_results -- "${test_args[@]}" 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [[ $status -ne 0 ]]; then
+    exit "$status"
+  fi
+  required_test_output "$output" "comparison of adze-engine with Tree-sitter"
+}
+
 if [[ "$part" == all || "$part" == checks ]]; then
   run_checks
+  run_engine_parity
 fi
 if [[ "$part" == tests-features ]]; then
   run_example_tests

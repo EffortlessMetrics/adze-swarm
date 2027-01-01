@@ -238,7 +238,7 @@ enum Commands {
     /// Check formatting, no-mangle attributes, debug blocks and Clippy
     ///
     /// By default Clippy checks the workspace with all features. Use
-    /// `cargo xtask lint --fast` for one Clippy run on the seven core crates.
+    /// `cargo xtask lint --fast` for one Clippy run on the eight core crates.
     /// Either mode returns an error if Clippy fails or cannot start.
     Lint {
         /// Apply cargo fmt and repair missing debug-block closers
@@ -250,7 +250,7 @@ enum Commands {
         /// Limit the debug-block scan to Rust files changed from REV's merge base with HEAD
         #[arg(long, value_name = "REV")]
         since: Option<String>,
-        /// Run Clippy on the seven core crates with default features
+        /// Run Clippy on the eight core crates with default features
         #[arg(long)]
         fast: bool,
         /// Extra args passed to `cargo clippy` after `--`

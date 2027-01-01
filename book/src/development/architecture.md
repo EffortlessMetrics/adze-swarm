@@ -72,7 +72,7 @@ input with a reference tree. Before updating an expectation, establish
 the intended behavior independently and explain why the previous
 expectation changed. Keep the original failure for comparison.
 
-For changes to the seven core crates, run `just ci-supported`.
+For changes to the eight core crates, run `just ci-supported`.
 Use [Contributing](contributing.md) and [Testing](testing.md) to choose
 any additional platform or feature checks.
 

@@ -131,7 +131,7 @@ User Rust types → #[adze::grammar] macros → adze-common expansion
     → FFI Language struct → runtime parsing
 ```
 
-Core pipeline crates: `adze`, `adze-macro`, `adze-tool`, `adze-common`, `adze-ir`, `adze-glr-core`, `adze-tablegen`
+Core pipeline crates: `adze`, `adze-macro`, `adze-tool`, `adze-common`, `adze-ir`, `adze-glr-core`, `adze-tablegen`, `adze-engine`
 
 ## Key Commands
 

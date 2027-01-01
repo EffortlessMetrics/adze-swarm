@@ -105,7 +105,7 @@ def _write_fake_cargo(directory: Path) -> None:
 CORE = [
     "-p", "adze", "-p", "adze-macro", "-p", "adze-tool",
     "-p", "adze-common", "-p", "adze-ir", "-p", "adze-glr-core",
-    "-p", "adze-tablegen",
+    "-p", "adze-tablegen", "-p", "adze-engine",
 ]
 SUMMARY = (
     "test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; "
@@ -291,6 +291,10 @@ class SupportedQualificationControls(unittest.TestCase):
             ["clippy", "--locked", "-p", "xtask", "--lib", "--test", TARGET, "--", "-D", "warnings"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--list"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"],
+            [
+                "test", "--locked", "--manifest-path", "engine/parity/Cargo.toml", "--target-dir",
+                "engine/parity/target", "--test", "same_results", "--", "--test-threads=2", "--quiet",
+            ],
             ["test", *CORE, "--lib", "--tests", "--bins", "--", "--test-threads=2", "--quiet"],
             ["test", "-p", "adze-glr-core", "--features", "serialization", "--doc", "--", "--test-threads=2", "--quiet"],
         ])

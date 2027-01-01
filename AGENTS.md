@@ -261,7 +261,7 @@ just check-msrv            # Verify all Cargo.toml rust-version fields match
 
 ## Architecture
 
-### Core Pipeline (7 crates — supported proof scope)
+### Core Pipeline (8 crates — supported proof scope)
 
 These are checked by `just ci-supported`:
 
@@ -274,6 +274,7 @@ These are checked by `just ci-supported`:
 | `adze-ir` | `ir/` | Grammar IR with GLR support |
 | `adze-glr-core` | `glr-core/` | GLR parser generation |
 | `adze-tablegen` | `tablegen/` | Table compression, FFI generation |
+| `adze-engine` | `engine/` | Parsing engine with Tree-sitter's C interface (experimental) |
 
 ### Other Layers
 
@@ -291,7 +292,8 @@ These are checked by `just ci-supported`:
 ### Workspace Exclusions
 
 The [workspace manifest](Cargo.toml) excludes [`runtime/fuzz`](runtime/fuzz/Cargo.toml),
-[`tools/ts-bridge`](tools/ts-bridge/Cargo.toml) and [`example`](example/Cargo.toml).
+[`tools/ts-bridge`](tools/ts-bridge/Cargo.toml), [`example`](example/Cargo.toml)
+and [`engine/parity`](engine/parity/Cargo.toml).
 Use `--manifest-path <path>/Cargo.toml` with the package's required features
 to select one explicitly.
 
@@ -366,7 +368,7 @@ For each slice:
 Keep build outputs separate across worktrees. Check Cargo target and build
 directory overrides when an artifact disagrees with source. For changed test
 helpers, include test targets in Clippy. The supported script uses
-`--all-targets` across seven crates. For install evidence, check the CLI
+`--all-targets` across eight crates. For install evidence, check the CLI
 and starter dependency sets separately and read the qualification verdict
 even when the command exits successfully.
 

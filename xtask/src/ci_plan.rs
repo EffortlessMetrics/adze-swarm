@@ -149,6 +149,7 @@ const AREAS: &[(&str, &[&str])] = &[
             "common/",
             "ir/",
             "glr-core/",
+            "engine/",
             "tablegen/",
             "macro/",
             "tool/",
@@ -160,6 +161,7 @@ const AREAS: &[(&str, &[&str])] = &[
         "parser",
         &[
             "glr-core/",
+            "engine/",
             "crates/parser-",
             "crates/grammar-",
             "crates/parsetable-metadata/",
