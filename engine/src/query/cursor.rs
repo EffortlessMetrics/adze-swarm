@@ -14,7 +14,7 @@ const WORK_PER_CALLBACK: u32 = 1000;
 /// No list of captures, no match id.
 const NO_ID: u32 = u32::MAX;
 /// A node cannot split a state more often than this, or it would never stop.
-const MAX_SPLITS: usize = 1 << 16;
+const MAX_SPLITS: usize = 1 << 12;
 
 const WHOLE: TSRange = TSRange {
     start_point: TSPoint { row: 0, column: 0 },
