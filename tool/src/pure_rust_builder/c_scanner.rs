@@ -162,7 +162,7 @@ fn quoted_include(line: &str) -> Option<&str> {
 }
 
 /// Cargo sets `TARGET` for build scripts but not for tests or tools.
-fn in_build_script() -> bool {
+pub(super) fn in_build_script() -> bool {
     std::env::var_os("OUT_DIR").is_some() && std::env::var_os("TARGET").is_some()
 }
 

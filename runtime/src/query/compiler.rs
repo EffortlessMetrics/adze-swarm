@@ -135,7 +135,7 @@ pub fn compile_query_for_document(
                 .into_iter()
                 .chain(
                     std::iter::once(owner)
-                        .chain(language.supertypes_below(owner))
+                        .chain(language.supertypes_with_fields_for(owner))
                         .flat_map(|owner| language.query_owner_fields(owner))
                         .map(|(name, facts)| (Some(name), facts)),
                 )
