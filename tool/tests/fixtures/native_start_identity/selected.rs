@@ -365,7 +365,7 @@ macro_rules! program {
     ($module:ident, $binding:path) => {
         mod $module {
             use std::collections::HashMap;
-            use $binding::{Language, Node, Parser, Point, Tree};
+            use $binding::{InputEdit, Language, Node, Parser, Point, Range, Tree};
 
             // The text outlives the node, and the nodes outlive the cursor.
             fn kind<'tree>(node: Node<'tree>) -> &'tree str {
@@ -392,6 +392,24 @@ macro_rules! program {
                 let again = parser.parse(&bytes, Some(&tree)).unwrap();
                 assert_eq!(lines(&again), lines(&tree));
                 tree
+            }
+
+            // The ranges that change when `new` takes the place of `old`.
+            pub fn changes(language: &Language, old: &str, new: &str) -> Vec<String> {
+                let mut tree = parse(language, old);
+                tree.edit(&InputEdit {
+                    start_byte: 0,
+                    old_end_byte: old.len(),
+                    new_end_byte: new.len(),
+                    start_position: Point::new(0, 0),
+                    old_end_position: Point::new(0, old.len()),
+                    new_end_position: Point::new(0, new.len()),
+                });
+                let ranges = tree.changed_ranges(&parse(language, new));
+                let count = ranges.len();
+                let ranges: Vec<Range> = ranges.collect();
+                assert_eq!(ranges.len(), count);
+                ranges.iter().map(|range| format!("{range:?}")).collect()
             }
 
             pub fn lines(tree: &Tree) -> Vec<String> {
@@ -461,6 +479,24 @@ fn one_program_reads_both_trees_alike() {
             }
         }
     }
+}
+
+#[test]
+fn changed_ranges_agree() {
+    let reference = reference_language(Reference::Sum);
+    let sources = ["x", "y", "x+y", "y+x"];
+    let mut count = 0;
+    for old in sources {
+        for new in sources {
+            let upstream = through_upstream::changes(&reference, old, new);
+            count += upstream.len();
+            for language in [language!(branch_xy), language!(branch_yx)] {
+                let ours = through_adze::changes(&language, old, new);
+                assert_eq!(ours, upstream, "{old} {new}");
+            }
+        }
+    }
+    assert!(count >= 12, "only {count} ranges");
 }
 
 #[test]

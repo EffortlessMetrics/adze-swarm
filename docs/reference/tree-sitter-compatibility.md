@@ -154,7 +154,7 @@ table and the source differ.
 | `Point` | `new` |
 | `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
 | `Parser` | `new`, `set_language`, `language`, `parse` |
-| `Tree` | `from_document`, `language`, `root_node`, `walk`, `root_kind`, `edit`, `error_count`, `has_errors` |
+| `Tree` | `from_document`, `language`, `root_node`, `walk`, `root_kind`, `edit`, `changed_ranges`, `error_count`, `has_errors` |
 | `Node` | `id`, `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `child_with_descendant`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_name_for_named_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
 | `TreeCursor` | `node`, `depth`, `descendant_index`, `goto_descendant`, `goto_first_child`, `goto_last_child`, `goto_first_child_for_byte`, `goto_first_child_for_point`, `goto_next_sibling`, `goto_previous_sibling`, `goto_parent`, `field_name`, `field_id`, `reset`, `reset_to` |
 
@@ -181,6 +181,13 @@ These methods exist but behave differently:
   Tree-sitter only the nodes below it do.
 - `Tree::edit` only records the edit. The nodes keep their old positions, and
   `parse` ignores the old tree and reads the whole source.
+- `Tree::changed_ranges` uses the recorded edits, so call `edit` on the old tree
+  first, as with Tree-sitter. For the same grammar and text without errors the
+  ranges equal Tree-sitter's, with one exception: a hidden token that becomes
+  another hidden token is in a range here, because these tokens stay as nodes.
+  Where the two parsers repair damaged text in different ways, the ranges differ
+  too. The call applies each recorded edit and then reads both trees in full, so
+  even a small edit takes time that grows with the size of the file.
 - `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
   one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
   parsers give the same text each time for the same input.
@@ -191,7 +198,7 @@ that calls them does not compile:
 | Area | Missing methods |
 | --- | --- |
 | Parse states and lookahead | `parse_state`, `next_parse_state`, `next_state`, `parse_state_count`, `lookahead_iterator` |
-| Changes after an edit | `changed_ranges`, `has_changes`, `Node::edit` |
+| Changes after an edit | `has_changes`, `Node::edit` |
 | Partial and other input | `included_ranges`, `set_included_ranges`, `parse_with_options`, `parse_custom_encoding`, the UTF-16 functions, `root_node_with_offset` |
 | Time limits and cancellation | `set_timeout_micros`, `timeout_micros`, `set_cancellation_flag`, `cancellation_flag`, `Parser::reset` |
 | Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
@@ -533,7 +540,7 @@ These are not product claims yet:
 - full Tree-sitter query parity;
 - alias-visible names in `Language::node_types_json()`;
 - parse-state metadata;
-- changed-range/incremental edit parity;
+- incremental edit parity;
 - C ABI stability of generated languages and `ts_compat` for arbitrary external
   consumers;
 - full imported grammar corpus compatibility;

@@ -59,9 +59,16 @@ Changes for the release after 0.10.0.
   `children_by_field_name`, `children_by_field_id`, `child_with_descendant`,
   `field_name_for_named_child` and `id`, and `Tree::walk`. Nodes can be compared
   and used as keys, and the names they return live as long as the tree (#878).
+- `ts_compat::Tree::changed_ranges` gives the ranges where the syntax of a new
+  tree differs from the old one, as in Tree-sitter. Call `edit` on the old tree
+  first. `parse` still reads the whole text (#878).
 
 ### Changed
 
+- Parsing many short texts with an imported grammar and the `glr` feature takes
+  less time, such as the lines of a Markdown file. What the parser needs to know
+  about the grammar to decide as Tree-sitter does is found once, not for each
+  text. The trees are unchanged (#876).
 - Queries with many patterns run faster. A pattern that names the kind or text of
   its outermost node is tried only on such nodes, and only a pattern such as
   `(_)` still on every node. The matches and their order are unchanged.
@@ -125,7 +132,8 @@ Changes for the release after 0.10.0.
   does not ask it again for the same place. Results are the same (#876).
 - Files with syntax errors in an ambiguous imported grammar parse faster. Large C
   files full of macros take less than half the time, some an eighth. Results are
-  the same (#876).
+  the same. Damaged Kotlin files take about a third of the time, because what an
+  external scanner found far ahead is remembered here as well (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share

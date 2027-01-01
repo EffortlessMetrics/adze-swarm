@@ -5,7 +5,8 @@
 
 use super::reuse::NodeReuse;
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
-use crate::external_scanner::generated::{LanguageScanner, ScannedToken, Slots};
+use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
+use crate::external_scanner::long_scans::{LONG_SCAN, LongScans};
 use crate::lex::native_callback::InvalidToken;
 
 /// Stack entry for LR parsing
@@ -75,47 +76,6 @@ pub(super) struct ExternalState {
     pub(super) long_scans: LongScans,
 }
 
-/// Bytes that a scan must read to be worth remembering.
-const LONG_SCAN: usize = 128;
-/// Most scans that are remembered at once.
-const MAX_LONG_SCANS: usize = 4096;
-
-/// What scans that read far have found, by position. Error repair asks for the
-/// same place again and again, and a scanner that looks for the end of a long
-/// string then reads the rest of the text each time.
-///
-/// As in Tree-sitter, a scanner's answer depends on nothing but the text, the
-/// slots and the state that it saves. The answers hold for one text.
-#[derive(Debug, Default)]
-pub(super) struct LongScans {
-    by_position: std::collections::HashMap<usize, Vec<LongScan>>,
-    count: usize,
-}
-
-#[derive(Debug)]
-struct LongScan {
-    before: Vec<u8>,
-    valid: Slots,
-    /// The token and the state behind it.
-    found: Option<(ScannedToken, Vec<u8>)>,
-}
-
-impl LongScans {
-    fn get(&self, position: usize, before: &[u8], valid: &[bool]) -> Option<&LongScan> {
-        let here = self.by_position.get(&position)?;
-        here.iter()
-            .find(|scan| scan.before == before && scan.valid.as_slice() == valid)
-    }
-
-    fn insert(&mut self, position: usize, scan: LongScan) {
-        if self.count >= MAX_LONG_SCANS {
-            *self = Self::default();
-        }
-        self.by_position.entry(position).or_default().push(scan);
-        self.count += 1;
-    }
-}
-
 impl ExternalState {
     /// Scan from the committed state. `valid` has one entry per slot.
     ///
@@ -131,8 +91,8 @@ impl ExternalState {
         }
         self.pending = None;
         if let Some(state) = &self.committed {
-            if let Some(known) = self.long_scans.get(position, state, valid) {
-                let Some((token, after)) = &known.found else {
+            if let Some(found) = self.long_scans.get(position, state, valid) {
+                let Some((token, after)) = found else {
                     return Ok(None);
                 };
                 self.pending = Some(after.clone());
@@ -157,12 +117,8 @@ impl ExternalState {
             );
         }
         if self.scanner.bytes_read() >= LONG_SCAN {
-            let scan = LongScan {
-                before: before.clone(),
-                valid: Slots::from_slice(valid),
-                found: token.zip(self.pending.clone()),
-            };
-            self.long_scans.insert(position, scan);
+            let found = token.zip(self.pending.clone());
+            self.long_scans.insert(position, before, valid, found);
         }
         Ok(token)
     }
@@ -620,7 +576,8 @@ mod long_scan_tests {
         STATE.set(if length == 0 { 0 } else { unsafe { *state } });
     }
 
-    fn external() -> ExternalState {
+    /// A language with nothing but this scanner.
+    static LANGUAGE: super::super::TSLanguage = {
         // SAFETY: the fields are integers, nullable pointers and optional
         // functions, for which zero is a valid value.
         let mut language: super::super::TSLanguage = unsafe { core::mem::zeroed() };
@@ -628,9 +585,13 @@ mod long_scan_tests {
         language.external_scanner.scan = Some(scan);
         language.external_scanner.serialize = Some(serialize);
         language.external_scanner.deserialize = Some(deserialize);
+        language
+    };
+
+    fn external() -> ExternalState {
         SCANS.set(0);
         ExternalState {
-            scanner: LanguageScanner::new(Box::leak(Box::new(language))),
+            scanner: LanguageScanner::new(&LANGUAGE),
             committed: Some(vec![0]),
             oversized: false,
             pending: None,
@@ -680,6 +641,6 @@ mod long_scan_tests {
                     .is_ok_and(|t| t.is_some())
             );
         }
-        assert_eq!((SCANS.get(), external.long_scans.count), (2, 0));
+        assert_eq!((SCANS.get(), external.long_scans.len()), (2, 0));
     }
 }

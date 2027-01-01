@@ -960,6 +960,27 @@ jobs:
           rustup toolchain install nightly-2026-11-12 --profile minimal --no-self-update
           just check-api check-api-inventory
 
+      # The command line tool must have the version in Cargo.lock. build.sh
+      # refuses any other.
+      - name: Read the wasm-bindgen version
+        id: wasm-bindgen
+        if: matrix.part == 'checks'
+        run: sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/version=\1/p}' Cargo.lock >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen
+        if: matrix.part == 'checks'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Parse in WebAssembly
+        if: matrix.part == 'checks'
+        timeout-minutes: 10
+        run: |
+          rustup target add wasm32-unknown-unknown
+          wasm-demo/build.sh
+          node wasm-demo/check.mjs
+
       - name: Run supported proof (fmt + clippy + tests on 8 core crates)
         env:
           SUPPORTED_PROOF_PART: ${{ matrix.part }}

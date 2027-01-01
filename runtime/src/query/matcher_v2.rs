@@ -1715,6 +1715,13 @@ impl<'a> QueryMatcher<'a> {
         mut run: impl FnMut(usize, &Pattern, &mut Vec<T>, &MatchLimit),
     ) -> Found<Vec<T>> {
         let mut matches = Vec::new();
+        // A highlighter without injections or locals has empty queries.
+        if self.query.patterns.is_empty() {
+            return Found {
+                matches,
+                stopped_at: None,
+            };
+        }
         let limit = MatchLimit {
             predicates: PredicateContext::with_regexes(regexes),
             ..MatchLimit::new(self.match_limit)
