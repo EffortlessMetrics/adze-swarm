@@ -181,8 +181,10 @@ pub struct TSQueryCursor {
     /// Whether the states changed since `compare_states`.
     is_stale: bool,
     finished: Vec<State>,
-    /// Those before this place are taken. Not used with a heap.
+    /// Those of `finished` before this place are taken. Not used with a heap.
     first_finished: usize,
+    /// States to finish at the end of `enter`, the last one first.
+    late: Vec<State>,
     /// How many of the finished states are in the order of a heap.
     heap_size: usize,
     pool: CapturePool,
@@ -323,6 +325,7 @@ impl TSQueryCursor {
             has_alternatives: false,
             is_stale: false,
             finished: Vec::with_capacity(8),
+            late: Vec::new(),
             first_finished: 0,
             heap_size: 0,
             pool: CapturePool {
@@ -840,7 +843,7 @@ impl TSQueryCursor {
             && self.pool.limit == u32::MAX
             && (self.states.last()).is_none_or(|state| u32::from(state.start_depth) < self.depth);
         if is_simple && !is_waited_for && !self.is_stale {
-            return self.finish_simple_patterns(query, place, &mut visit);
+            return self.finish_simple_patterns(query, place, &mut visit, false);
         }
         let mut changed = if is_simple {
             usize::MAX
@@ -850,6 +853,12 @@ impl TSQueryCursor {
         if is_waited_for || changed != usize::MAX {
             did_match |=
                 self.advance_states(query, &mut visit, stop_on_definite_step, &mut changed);
+        }
+        if is_simple {
+            // They need their lists now, before the other states release any. A
+            // cursor can use all lists again that it ever had, even if the
+            // limit gets lower, so that their number can be seen.
+            did_match |= self.finish_simple_patterns(query, place, &mut visit, true);
         }
         if self.is_stale {
             changed = 0;
@@ -861,15 +870,22 @@ impl TSQueryCursor {
             self.is_stale = false;
         }
         self.update_waiting();
-        if is_simple {
-            did_match |= self.finish_simple_patterns(query, place, &mut visit);
+        while let Some(state) = self.late.pop() {
+            self.push_finished(state);
         }
         did_match
     }
 
     /// [`Self::enter`], if all patterns for this node consist of it alone, and
-    /// no other state has anything to do with it.
-    fn finish_simple_patterns(&mut self, query: &TSQuery, place: Place, visit: &mut Visit) -> bool {
+    /// no other state has anything to do with it. `is_late` puts the states into
+    /// `late`, for [`Self::enter`] to finish them.
+    fn finish_simple_patterns(
+        &mut self,
+        query: &TSQuery,
+        place: Place,
+        visit: &mut Visit,
+        is_late: bool,
+    ) -> bool {
         if !place.in_included_range || self.depth > self.max_start_depth {
             return false;
         }
@@ -888,7 +904,7 @@ impl TSQueryCursor {
                 self.add_captures(list, step, visit.node);
                 captures = list;
             }
-            self.push_finished(State {
+            let state = State {
                 id: NO_ID,
                 captures,
                 order: 0,
@@ -898,9 +914,16 @@ impl TSQueryCursor {
                 step: entry.step_index,
                 pattern: entry.pattern_index,
                 status: 0,
-            });
+            };
+            if is_late {
+                self.late.push(state);
+            } else {
+                self.push_finished(state);
+            }
             did_match = true;
         }
+        // `enter` takes the last one first.
+        self.late.reverse();
         did_match
     }
 
