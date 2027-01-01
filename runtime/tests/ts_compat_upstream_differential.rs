@@ -341,7 +341,8 @@ fn changed_ranges_hold_every_other_kind() {
                 let ranges: Vec<_> = tree.changed_ranges(&newer).collect();
                 assert!(old != new || ranges.is_empty(), "{old:?}: {ranges:?}");
                 for range in &ranges {
-                    let text = &new[..range.start_byte.min(new.len())];
+                    assert!(range.end_byte <= new.len(), "{new:?}: {range:?}");
+                    let text = &new[..range.start_byte];
                     assert_eq!(range.start_point.row, text.matches('\n').count());
                 }
                 let before = kinds_around(&tree, old.len());

@@ -181,9 +181,11 @@ These methods exist but behave differently:
   `parse` ignores the old tree and reads the whole source.
 - `Tree::changed_ranges` uses the recorded edits, so call `edit` on the old tree
   first, as with Tree-sitter. For the same grammar and text without errors the
-  ranges equal Tree-sitter's. Where the two parsers repair damaged text in
-  different ways, the ranges differ too. The call reads both trees once, so its
-  time grows with the size of the file and not with the size of the edit.
+  ranges equal Tree-sitter's, with one exception: a hidden token that becomes
+  another hidden token is in a range here, because these tokens stay as nodes.
+  Where the two parsers repair damaged text in different ways, the ranges differ
+  too. The call applies each recorded edit and then reads both trees in full, so
+  even a small edit takes time that grows with the size of the file.
 - `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
   one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
   parsers give the same text each time for the same input.
