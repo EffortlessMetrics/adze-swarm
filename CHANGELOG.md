@@ -141,6 +141,11 @@ Changes for the release after 0.10.0.
   instead of about 50 on the same machine (#879).
 - Generating a parser from a large grammar with conflicts takes about a tenth
   less time, with the same output (#876).
+- The README, the crate page, the front page on docs.rs and the first tutorials
+  start from the packages on crates.io. They told readers to work from a source
+  checkout. The README also says when another tool fits better, and that
+  rust-sitter, which Adze grew out of, is a separate project. `adze-cli` links to
+  its command reference, because docs.rs has no page for it (#873).
 
 ### Fixed
 

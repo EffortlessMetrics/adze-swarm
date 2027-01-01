@@ -12,9 +12,7 @@ not reject leading zeros in integers.
 
 ## Step 1: Project Setup
 
-Use Rust 1.95.0 or newer. This example uses the Adze source checkout, not
-published Adze packages. From the parent directory of a checkout named
-`adze-swarm`, create the library next to it:
+Use Rust 1.95.0 or newer. Create a library:
 
 ```bash
 cargo new --lib adze-json-demo
@@ -22,15 +20,14 @@ cd adze-json-demo
 ```
 
 Keep the generated `[package]` section in `Cargo.toml`. Replace its empty
-`[dependencies]` table with the tables below, adjusting the paths if the
-checkout is elsewhere:
+`[dependencies]` table with the tables below:
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]

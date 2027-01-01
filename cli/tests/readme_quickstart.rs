@@ -2,9 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CHECKOUT_RUNTIME_DEP: &str =
-    r#"adze = { path = "../adze-swarm/runtime", default-features = false }"#;
-const CHECKOUT_TOOL_DEP: &str = r#"adze-tool = { path = "../adze-swarm/tool" }"#;
+// The guides name the released packages. The release that changes the version
+// has to change these lines too, because both halves must match.
+const RELEASE_RUNTIME_DEP: &str = concat!("adze = \"", env!("CARGO_PKG_VERSION"), "\"");
+const RELEASE_TOOL_DEP: &str = concat!("adze-tool = \"", env!("CARGO_PKG_VERSION"), "\"");
+const INSTALL_COMMAND: &str = "cargo install adze-cli --locked";
 
 const PRODUCT_PROOF_STABLE_SURFACES: &[&str] = &[
     "README.md",
@@ -58,12 +60,12 @@ fn write_quickstart_project(project_dir: &Path, package: &str) {
     let tool_path = toml_path(repo_root.join("tool"));
     let readme = include_str!("../../README.md");
     let manifest_snippet = fenced_block_after(readme, "## Use Adze in an existing crate", "toml")
-        .expect("README should include a local TOML dependency block");
+        .expect("README should include a TOML dependency block");
     let build_rs = fenced_block_after(readme, "Add a `build.rs`", "rust")
         .expect("README should include a build.rs block");
     fs::write(
         project_dir.join("Cargo.toml"),
-        checkout_downstream_manifest(package, manifest_snippet, &runtime_path, &tool_path),
+        downstream_manifest(package, manifest_snippet, &runtime_path, &tool_path),
     )
     .expect("write Cargo.toml");
 
@@ -282,7 +284,7 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
     assert_eq!(
         fenced_block_after(
             include_str!("../../FAQ.md"),
-            "### How do I use Adze from a checkout?",
+            "### How do I add Adze to my crate?",
             "toml"
         ),
         Some(manifest_snippet),
@@ -297,7 +299,7 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
 
     fs::write(
         project_dir.join("Cargo.toml"),
-        checkout_downstream_manifest(
+        downstream_manifest(
             "adze_getting_started_quickstart",
             manifest_snippet,
             &runtime_path,
@@ -405,7 +407,7 @@ fn book_quickstart_builds_parses_and_reports_diagnostics() {
     assert_eq!(
         fenced_block_after(installation, "## Add the dependencies", "toml"),
         Some(manifest_snippet),
-        "Book installation and quickstart should use the same checkout dependencies"
+        "Book installation and quickstart should use the same dependencies"
     );
     assert_eq!(
         fenced_block_after(installation, "## Build configuration", "rust"),
@@ -415,7 +417,7 @@ fn book_quickstart_builds_parses_and_reports_diagnostics() {
 
     fs::write(
         project_dir.join("Cargo.toml"),
-        checkout_downstream_manifest(
+        downstream_manifest(
             "adze_book_quickstart",
             manifest_snippet,
             &runtime_path,
@@ -522,7 +524,7 @@ fn quick_start_md_builds_runs_and_reports_errors() {
         "QUICK_START.md error arms must bind the Vec<ParseError>, not a single error"
     );
     assert!(
-        quick_start.contains("cargo run -p adze-cli -- init calc"),
+        quick_start.contains(INSTALL_COMMAND) && quick_start.contains("\nadze init calc\n"),
         "QUICK_START.md must follow the canonical adze-init first-hour path"
     );
 
@@ -602,11 +604,24 @@ pure-rust = ["adze/pure-rust"]
     // The runtime README calls the generated API. Build both examples here,
     // where Cargo runs calc's build script and supplies its parser tables.
     let runtime = include_str!("../../runtime/README.md");
-    let examples = fenced_blocks(runtime, "rust");
+    let readme = include_str!("../../README.md");
+    for prefix in ["#[adze::grammar", "use std::path::PathBuf;"] {
+        let block = fenced_block_starting_with(runtime, "rust", prefix);
+        assert!(block.is_some(), "the crate page needs the {prefix} block");
+        assert_eq!(
+            block,
+            fenced_block_starting_with(readme, "rust", prefix),
+            "the crate page must show the setup that the README test builds"
+        );
+    }
+    let examples: Vec<_> = ["use calc::grammar;", "use adze::{Extract"]
+        .iter()
+        .filter_map(|prefix| fenced_block_starting_with(runtime, "rust", prefix))
+        .collect();
     assert_eq!(
-        examples.len(),
-        2,
-        "expected the two runtime README programs"
+        fenced_blocks(runtime, "rust").len(),
+        examples.len() + 2,
+        "every Rust block on the crate page must be checked here"
     );
     for (source, (name, expected)) in examples
         .into_iter()
@@ -763,21 +778,10 @@ fn product_proof_stable_canaries_execute_exactly_once() {
 
 #[test]
 fn cargo_install_adze_cli_claims_stay_release_surface_bounded() {
+    // The first pages a user opens are checked by
+    // `first_pages_start_from_the_released_packages` instead.
     let docs = [
-        ("README.md", include_str!("../../README.md")),
         ("cli/README.md", include_str!("../README.md")),
-        (
-            "docs/tutorials/quickstart-10-minutes.md",
-            include_str!("../../docs/tutorials/quickstart-10-minutes.md"),
-        ),
-        (
-            "docs/tutorials/getting-started.md",
-            include_str!("../../docs/tutorials/getting-started.md"),
-        ),
-        (
-            "book/src/getting-started/quickstart.md",
-            include_str!("../../book/src/getting-started/quickstart.md"),
-        ),
         (
             "book/src/reference/cli-reference.md",
             include_str!("../../book/src/reference/cli-reference.md"),
@@ -821,7 +825,7 @@ fn cargo_install_adze_cli_claims_stay_release_surface_bounded() {
             let context = surrounding_context(text, idx, 6).to_ascii_lowercase();
             assert!(
                 install_claim_context_is_bounded(&context),
-                "`cargo install adze-cli` must stay explicitly bounded as a release-surface claim until a crates.io receipt exists.\nfile: {path}\nline: {}\ncontext:\n{}",
+                "`cargo install adze-cli` must name its crates.io receipt or stay bounded as a release-surface claim.\nfile: {path}\nline: {}\ncontext:\n{}",
                 idx + 1,
                 surrounding_context(text, idx, 6)
             );
@@ -929,75 +933,71 @@ fn cli_readme_adze_init_commands_stay_release_surface_bounded() {
 }
 
 #[test]
-fn co_release_dependency_snippets_stay_release_surface_bounded() {
-    let docs = [
-        ("README.md", include_str!("../../README.md")),
-        ("FAQ.md", include_str!("../../FAQ.md")),
-        ("QUICK_START.md", include_str!("../../QUICK_START.md")),
+fn first_pages_start_from_the_released_packages() {
+    for (path, text, first_step) in [
         (
-            "docs/how-to/use-playground.md",
-            include_str!("../../docs/how-to/use-playground.md"),
+            "README.md",
+            include_str!("../../README.md"),
+            INSTALL_COMMAND,
         ),
+        (
+            "runtime/README.md",
+            include_str!("../../runtime/README.md"),
+            INSTALL_COMMAND,
+        ),
+        (
+            "QUICK_START.md",
+            include_str!("../../QUICK_START.md"),
+            INSTALL_COMMAND,
+        ),
+        (
+            "docs/tutorials/quickstart-10-minutes.md",
+            include_str!("../../docs/tutorials/quickstart-10-minutes.md"),
+            INSTALL_COMMAND,
+        ),
+        ("FAQ.md", include_str!("../../FAQ.md"), RELEASE_RUNTIME_DEP),
         (
             "docs/tutorials/getting-started.md",
             include_str!("../../docs/tutorials/getting-started.md"),
+            RELEASE_RUNTIME_DEP,
         ),
         (
             "docs/tutorials/json-tutorial.md",
             include_str!("../../docs/tutorials/json-tutorial.md"),
-        ),
-        (
-            "book/src/getting-started.md",
-            include_str!("../../book/src/getting-started.md"),
-        ),
-        (
-            "book/src/getting-started/quickstart.md",
-            include_str!("../../book/src/getting-started/quickstart.md"),
+            RELEASE_RUNTIME_DEP,
         ),
         (
             "book/src/getting-started/installation.md",
             include_str!("../../book/src/getting-started/installation.md"),
+            RELEASE_RUNTIME_DEP,
         ),
-        (
-            "book/src/getting-started/migration.md",
-            include_str!("../../book/src/getting-started/migration.md"),
-        ),
-        (
-            "book/src/appendix/faq.md",
-            include_str!("../../book/src/appendix/faq.md"),
-        ),
-        (
-            "book/src/advanced/optimizer-usage.md",
-            include_str!("../../book/src/advanced/optimizer-usage.md"),
-        ),
-        (
-            "book/src/guide/troubleshooting.md",
-            include_str!("../../book/src/guide/troubleshooting.md"),
-        ),
-        (
-            "book/src/guide/migration.md",
-            include_str!("../../book/src/guide/migration.md"),
-        ),
-    ];
-
-    for (path, text) in docs {
-        for (idx, line) in text.lines().enumerate() {
-            if !line.contains("adze-tool =") && !line.contains("cargo add --build adze-tool") {
-                continue;
-            }
-            // The exact checkout-only form has no registry version to qualify.
-            if line.trim() == CHECKOUT_TOOL_DEP {
-                continue;
-            }
-
-            let context = surrounding_context(text, idx, 14).to_ascii_lowercase();
+    ] {
+        let release = text
+            .find(first_step)
+            .unwrap_or_else(|| panic!("{path} must show `{first_step}`"));
+        for checkout_step in ["cargo run -p adze-cli", "../adze-swarm/"] {
             assert!(
-                dependency_claim_context_is_bounded(&context),
-                "versioned or registry-shaped `adze-tool` dependency snippets must stay release-surface bounded until co-release crates have crates.io receipts.\nfile: {path}\nline: {}\ncontext:\n{}",
-                idx + 1,
-                surrounding_context(text, idx, 14)
+                text.find(checkout_step).is_none_or(|at| at > release),
+                "{path} must show the release before `{checkout_step}`"
             );
         }
+        for (index, line) in text.lines().enumerate() {
+            let registry = line.starts_with("adze = \"") || line.starts_with("adze-tool = \"");
+            assert!(
+                !registry || [RELEASE_RUNTIME_DEP, RELEASE_TOOL_DEP].contains(&line),
+                "{path}:{} names another version: {line}",
+                index + 1
+            );
+        }
+    }
+
+    // Rustdoc is the page docs.rs shows, so its setup must match too.
+    let rustdoc = include_str!("../../runtime/src/lib.rs");
+    for dependency in [RELEASE_RUNTIME_DEP, RELEASE_TOOL_DEP] {
+        assert!(
+            rustdoc.contains(&format!("//! {dependency}\n")),
+            "runtime/src/lib.rs must show `{dependency}`"
+        );
     }
 }
 
@@ -1191,29 +1191,29 @@ fn readme_stable_capability_rows(readme: &str) -> Vec<StableCapabilityRow> {
     rows
 }
 
-fn checkout_downstream_manifest(
+fn downstream_manifest(
     package: &str,
     manifest_snippet: &str,
     runtime_path: &str,
     tool_path: &str,
 ) -> String {
-    assert!(
-        manifest_snippet
-            .lines()
-            .any(|line| line == CHECKOUT_RUNTIME_DEP),
-        "checkout example must point the runtime dependency at the local checkout"
-    );
-    assert!(
-        manifest_snippet
-            .lines()
-            .any(|line| line == CHECKOUT_TOOL_DEP),
-        "checkout example must point the build dependency at the local checkout"
-    );
+    for dependency in [RELEASE_RUNTIME_DEP, RELEASE_TOOL_DEP] {
+        assert!(
+            manifest_snippet.lines().any(|line| line == dependency),
+            "the guide must use the released package: {dependency}"
+        );
+    }
 
-    // The test project is in a temporary directory, not a sibling of this checkout.
+    // Build the guide against this checkout, not the published packages.
     let dependencies = manifest_snippet
-        .replace("../adze-swarm/runtime", runtime_path)
-        .replace("../adze-swarm/tool", tool_path);
+        .replace(
+            RELEASE_RUNTIME_DEP,
+            &format!(r#"adze = {{ path = "{runtime_path}" }}"#),
+        )
+        .replace(
+            RELEASE_TOOL_DEP,
+            &format!(r#"adze-tool = {{ path = "{tool_path}" }}"#),
+        );
     format!(
         r#"[package]
 name = "{package}"
@@ -1259,20 +1259,6 @@ fn install_claim_context_is_bounded(context: &str) -> bool {
         "not prove crates.io",
         "not a crates.io install claim",
         "not a stable cli",
-    ]
-    .iter()
-    .any(|marker| context.contains(marker))
-}
-
-fn dependency_claim_context_is_bounded(context: &str) -> bool {
-    [
-        "release-surface",
-        "coordinated publish",
-        "crates.io receipts",
-        "publish/install receipt",
-        "metadata/install receipts",
-        "local/path dependencies",
-        "not, by itself, a crates.io install",
     ]
     .iter()
     .any(|marker| context.contains(marker))

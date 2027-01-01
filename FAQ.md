@@ -49,18 +49,17 @@ for the covered conflict shapes.
 
 ## Getting Started
 
-### How do I use Adze from a checkout?
+### How do I add Adze to my crate?
 
-Use Rust 1.95.0 or newer. In a library next to an `adze-swarm` checkout,
-keep the `[package]` section and add these tables to `Cargo.toml`. Merge
-them with existing tables if necessary.
+Use Rust 1.95.0 or newer. Keep the `[package]` section and add these tables to
+`Cargo.toml`. Merge them with existing tables if necessary.
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]
@@ -68,8 +67,9 @@ pure-rust = ["adze/pure-rust"]
 ```
 
 The local `pure-rust` feature tells the build script which parser to
-generate. It also enables the corresponding runtime feature. Adjust the
-paths if the checkout is elsewhere. Add the
+generate. It also enables the corresponding runtime feature. To use
+unreleased changes, see [how to use a checkout](./docs/tutorials/quickstart-10-minutes.md#use-the-checkout-in-your-own-crate).
+Add the
 [build script](./docs/tutorials/getting-started.md#installation) to generate
 a parser from `src/lib.rs`.
 

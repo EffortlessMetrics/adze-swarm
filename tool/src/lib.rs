@@ -3,7 +3,21 @@
 #![cfg_attr(feature = "strict_docs", deny(missing_docs))]
 #![cfg_attr(not(feature = "strict_docs"), allow(missing_docs))]
 
-//! Build tool for adze parser generation
+//! Build-time parser generation for [`adze`](https://docs.rs/adze) grammars.
+//!
+//! Add this crate to `[build-dependencies]` and call [`try_build_parsers`] from
+//! `build.rs` with the file that holds your `#[adze::grammar]` module:
+//!
+//! ```ignore
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+//!     adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! To build a parser from a Tree-sitter `grammar.js` instead, use
+//! [`build_parser_from_grammar_js`].
 
 use serde_json::Value;
 use syn::{Item, parse_quote};

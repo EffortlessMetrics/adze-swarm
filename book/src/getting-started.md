@@ -1,11 +1,11 @@
 # Getting started
 
-Adze generates a parser from annotated Rust types. Start with a checkout and
-build a small arithmetic parser that returns an `Expr` you can use in Rust.
+Adze generates a parser from annotated Rust types. Start with
+a small arithmetic parser that returns an `Expr` you can use in Rust.
 
 - [Quick Start](getting-started/quickstart.md) walks through a fresh crate,
   its grammar, and tests for valid and invalid input.
-- [Set up Adze from a checkout](getting-started/installation.md) shows how to
+- [Add Adze to a crate](getting-started/installation.md) shows how to
   add the runtime and build tool to an existing crate.
 - [Grammar definition](guide/grammar-definition.md) explains how to write
   tokens, alternatives, and precedence rules.
