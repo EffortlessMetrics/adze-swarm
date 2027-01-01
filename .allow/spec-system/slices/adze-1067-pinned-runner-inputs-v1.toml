@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1067.pinned-runner-inputs.v1"
+generation = 1
+source_issue = "issue:1067"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The dormant compiled-runner cache builds from a private copy of the scanned grammar files, under a recorded lockfile with --locked, with only listed environment variables, and its key covers those bytes, the Cargo configuration files, the rustc -vV output and the generated project. Path and git dependencies, C scanners beside the grammar, files outside the grammar directory, compiler wrappers and configuration that brings in unread files refuse the cache. Production cache admission stays disabled, so adze parse behaves as before."
+non_goals = ["No cache enablement, no change to the cache store or process custody, no cleanup receipt, no removal of dormant build scratch, no public format, supported platform, CI selection or release change."]
+return_conditions = ["Recheck the native contract and the refusal controls after changing the runner templates, the grammar scan, the passed variables or the way Cargo is started, or before any proposal to admit a cached runner."]
+owned_seams = ["cli/src/runner_build_inputs.rs", ".allow/spec-system/slices/adze-1067-pinned-runner-inputs-v1.toml"]
+shared_seams = ["cli/src/main.rs", "cli/src/runner_cache.rs", "cli/src/runner_invocation.rs", "cli/tests/runner_cache_process_contract.rs", "cli/README.md"]
+forbidden_seams = ["cli/src/runner_cache_store.rs", "cli/src/runner_warden.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

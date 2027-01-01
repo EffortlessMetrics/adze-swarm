@@ -48,6 +48,7 @@ imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(reserved, "/grammar_reserved/parser_reserved.rs");
 imported!(queried, "/grammar_queried/parser_queried.rs");
+imported!(choices, "/grammar_choices/parser_choices.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(shell, "/grammar_shell/parser_shell.rs");
@@ -88,6 +89,7 @@ unsafe extern "C" {
     fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_queried() -> *const ();
+    fn tree_sitter_choices() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_reserved() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
@@ -235,6 +237,12 @@ macro_rules! same {
             // A limit makes the parser follow every reading at once.
             let every = with_ambiguity_limit(usize::MAX - 1, || $module::parse_document(source));
             let every = every.unwrap();
+            for document in [&document, &every] {
+                if document.outcome() == ParseOutcome::Complete {
+                    assert_eq!(document.validate_fields(), Ok(()), "{source:?}");
+                    assert_eq!(document.validate_children(), Ok(()), "{source:?}");
+                }
+            }
             assert_eq!(imported(&every), expected, "{source:?}");
             assert_eq!(document.ambiguities(), every.ambiguities(), "{source:?}");
             let compatible = Language::from_generated(
@@ -546,6 +554,28 @@ fn a_field_is_found_where_several_forms_fit_the_children() {
         "(call function: (member member: (name) @f))",
     ];
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+}
+
+/// The schema lists a supertype, and not what else can stand for it.
+#[test]
+fn documents_with_every_form_of_a_supertype_pass_their_checks() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_choices) };
+    let sources = [
+        "[a]",
+        "[_]",
+        "[#!]",
+        "[{a b}]",
+        "[1]",
+        "(_;a)",
+        "(#!;a)",
+        "({a b};c)",
+        "(1;a)",
+        "<#!a>",
+        "a _ 1 #! {a b} [1]",
+    ];
+    for source in sources {
+        same!(choices, language, source);
+    }
 }
 
 /// An error elsewhere does not take the fields away.
