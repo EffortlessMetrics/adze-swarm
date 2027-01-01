@@ -204,14 +204,7 @@ fn collect_kinds(node: &PatternNode, record: &mut impl FnMut(SymbolId)) {
     match &node.test {
         NodeTest::Kind => record(node.symbol),
         NodeTest::OneOf(branches) => below = branches,
-        NodeTest::AnyNamed
-        | NodeTest::Any
-        | NodeTest::Token(_)
-        | NodeTest::Error
-        | NodeTest::Siblings => {}
-    }
-    if let Some(supertype) = node.supertype {
-        record(supertype);
+        NodeTest::AnyNamed | NodeTest::Any | NodeTest::Token(_) => {}
     }
     for child in below {
         match child {

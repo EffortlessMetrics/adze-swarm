@@ -14,24 +14,12 @@ Changes for the release after 0.10.0.
   unchanged, and a limit set inside another one can only lower it.
   `Driver::lower_shared_link_limit` in `adze-glr-core` does the same for direct
   users of the driver (#879).
-- `ts_compat::Parser` can move to another thread, as Tree-sitter's parser can.
-  `adze::parser_v4::Parser` can too. The new section [Parsing from several
-  threads](./docs/reference/api.md#parsing-from-several-threads) says which
-  values threads can share and what a scanner must do (#879).
 - `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
   a leaf with the same pattern makes the parser refuse valid input. The warning
   names both leaves and the optional part, and shows how to write the two forms
   as an enum. The parser itself is unchanged. See
   [Equal patterns after an optional part](./docs/reference/diagnostics-and-recovery.md#equal-patterns-after-an-optional-part)
   (#876).
-- `compile_query_for_document` and `compile_query_validated` read the syntax that
-  published highlight, tag and local query files use: siblings in a group such as
-  `((comment)* @doc . (function))`, a quantifier at the start of a pattern,
-  `!field`, several captures on a node, `(ERROR)`, `(supertype/kind)`, `?` on a
-  required child, `#not-any-of?` and literals without quotes. Other predicates
-  that end in `?` or `!`, such as `#lua-match?`, are kept with the pattern for the
-  caller to apply. `#any-eq?`, `#any-not-eq?`, `#any-match?` and
-  `#any-not-match?` are still refused (#876).
 
 ### Changed
 
@@ -152,13 +140,13 @@ Changes for the release after 0.10.0.
   longer tries equal stacks twice, and naming the unusable text for its
   message is done once. A 47 KB file in an imported SQL grammar that refuses most
   of it took 38 seconds and now takes about 2 on the same machine (#875).
-- Three kinds of long input no longer take time by the square of their length.
-  With `glr`, 64 KB of unusable tokens took 3 seconds and now take 0.3, and 32
-  KB of open brackets in an imported C grammar took 18 seconds and now take 1.
-  In some imported grammars, such as Bash, 32,000 blank lines at the end of the
-  text took 7 seconds and now take about a millisecond. A run of white space
-  inside damaged text is now one node of the tree instead of one for each
-  character (#875).
+- Very long damaged text and long white space take time in proportion to their
+  length. With `glr`, 64 KB of unusable tokens took 3 seconds and now take 0.3,
+  and 32 KB of open brackets in an imported C grammar took 18 seconds and now
+  take 1. In some imported grammars, such as Bash, white space at the end of the
+  text took time by the square of its length. A run of white space inside
+  damaged text is now one node of the tree instead of one for each character
+  (#875).
 - Damaged text parses in about half the time in large grammars, and generated
   lexers do less work for valid text too. A lexer only tries the tokens that can
   begin with the next byte, and the list of expected tokens takes less time. The
@@ -214,17 +202,6 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
-- `parse_document` works for an imported Swift grammar. It refused every text with
-  `invalid generated field projection`, as for any grammar with a field that holds
-  a hidden rule whose parts include another hidden rule with several forms (#876).
-- In queries for imported grammars, a pattern can name a comment that has parts
-  inside any node, as in `(block (line_comment) @c)` for Rust, and a field that
-  lies inside a supertype, as in `(chunk local_declaration: (_) @d)` for Lua.
-  Both were refused. `_` no longer selects a token that has a field but no node
-  in Tree-sitter (#876).
-- A supertype in a query, such as `(expression) @e` or
-  `(type/identifier) @t`, selects a node only where the grammar reads it as that
-  supertype. It selected every node of the kinds that the supertype lists (#876).
 - A query pattern with a field finds its nodes in imported grammars where
   several forms of a rule fit the same children, or where a field holds a
   supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or

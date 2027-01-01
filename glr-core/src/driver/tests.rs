@@ -466,10 +466,9 @@ fn recovery_takes_linear_time_on_a_long_run_of_unusable_tokens() {
 }
 
 /// Both readings of `o` stay open to the end, on two stacks that share only the
-/// bottom. Every trial there walked down all of the second one. So many parts are
-/// missing that no repair is left, and only the time it takes to see that matters.
+/// bottom. Every trial there walked down all of the second one.
 #[test]
-fn recovery_soon_gives_up_on_deep_nesting_with_two_readings() {
+fn recovery_closes_deep_nesting_with_two_readings() {
     let grammar = GrammarBuilder::new("two_readings")
         .token("o", "o")
         .token("c", "c")
@@ -486,10 +485,12 @@ fn recovery_soon_gives_up_on_deep_nesting_with_two_readings() {
         .start("S");
     let input = "o".repeat(100_000);
     let started = std::time::Instant::now();
-    let failure = recover_in(grammar, &input, |at| at + 1)
-        .err()
-        .expect("100,000 missing parts are not inserted");
-    assert!(failure.mistakes.is_empty());
+    let parsed = recover_in(grammar, &input, |at| at + 1);
+    let errors = match parsed {
+        Ok(parsed) => parsed.errors.len(),
+        Err(failure) => failure.mistakes.len() + 1,
+    };
+    assert_eq!(errors, 1);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 

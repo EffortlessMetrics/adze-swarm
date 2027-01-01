@@ -45,7 +45,6 @@ adze json_projection_scaling all-features
 adze legacy_table_start all-features
 adze native_failure_facts_1030 all-features
 adze nested_generics all-features
-adze parallel_parsing all-features
 adze parse_tree_snapshots all-features
 adze pr58_validation_test all-features
 adze projection_equivalence all-features

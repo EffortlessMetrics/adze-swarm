@@ -283,21 +283,6 @@ grammar whose function names it contains, directly or in a file it includes.
 A Tree-sitter backend gives it to every grammar in the crate, so give each
 grammar with a scanner its own crate there.
 
-## Scanners and threads
-
-A generated parser creates a scanner for each parse and drops it at the end, so
-many threads can parse at once. The scanner's code can therefore run on several
-threads at the same time, each with its own instance:
-
-- Keep all state in the instance. In C, that is the payload that `create` returns.
-  A `static` variable that the scanner changes is shared by all parses. That is a
-  data race, and it also leaks state from one file into the next.
-- Free in `destroy` everything that the instance owns.
-- `adze::scanner_registry` is shared by the whole program. It keeps one scanner type
-  or set of callbacks for each grammar name, and each parse creates its own instance
-  from it. Register scanners before the first parse, and give two
-  grammars with registered scanners different names.
-
 ## Register a C scanner
 
 `adze::scanner_registry::register_c_scanner` takes five callbacks in a

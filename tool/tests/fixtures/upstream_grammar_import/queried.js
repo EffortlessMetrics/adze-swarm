@@ -6,9 +6,9 @@ module.exports = grammar({
   name: 'queried',
   extras: $ => [/\s/, $.comment],
   word: $ => $.name,
-  supertypes: $ => [$.value, $.target, $.part],
+  supertypes: $ => [$.value, $.target],
   rules: {
-    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step, $.unit, $.pick)),
+    source: $ => repeat(choice($.define, $.entry, $.call, $.loop)),
     define: $ => seq('def', field('name', $.name), optional(field('kind', $.name)), ';'),
     entry: $ => choice(
       seq('[', field('name', $.value), ']', '=', field('value', $.value), ';'),
@@ -17,19 +17,6 @@ module.exports = grammar({
     ),
     call: $ => seq(alias($._dollars, '$'), field('function', $.target), $.list, ';'),
     loop: $ => seq('for', field('name', $.target), 'in', field('range', $.value), ';'),
-    // A rule with one form. An alias shows the hidden rule in the field.
-    step: $ => seq('>', field('from', alias($._pair, $.pair)), field('to', $.name), field('end', $._stop)),
-    _stop: _ => /;/,
-    // The fields stand inside a supertype.
-    unit: $ => seq('unit', $.part, ';'),
-    part: $ => choice(field('size', $.number), field('label', $.name)),
-    // The forms differ only in the field and the supertype behind it.
-    pick: $ => choice(
-      prec(1, seq('pick', field('key', $.name), ';')),
-      seq('pick', field('value', $.value), ';'),
-    ),
-    _pair: $ => seq($._sign, $.list),
-    _sign: _ => choice('<', '>'),
     list: $ => seq('(', optional(seq($.value, repeat(seq(',', $.value)))), ')'),
     value: $ => choice($.target, $.number, $.sum, $.list),
     target: $ => choice($.name, $.member),

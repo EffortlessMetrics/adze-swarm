@@ -60,11 +60,6 @@ and the grammar symbol under it does not.
 `(_)` matches any named node and `_` any node. `[ ... ]` matches what any of its
 branches matches, and a capture or quantifier after it applies to each branch.
 
-A supertype matches the nodes that stand for it in their place, and
-`(supertype/kind)` those of one kind. In checked compilation `(ERROR)` matches an
-error node, `!field` a node without that field, and a group at the start of a
-pattern a sequence of siblings below any node.
-
 ### B4. Captures are stable by query capture index
 
 Captures must preserve query capture indexes and be returned in capture-index
@@ -125,12 +120,6 @@ The supported predicate family is:
 | `#match?` | regex match anywhere in the captured source text |
 | `#not-match?` | regex matches in no captured text; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
-| `#not-any-of?` | captured source text equals none of the listed literals; missing captures fail closed |
-
-Checked compilation keeps any other predicate whose name ends in `?` or `!` with
-its pattern and does not evaluate it. The caller reads and applies it. It rejects
-`#any-eq?`, `#any-not-eq?`, `#any-match?` and `#any-not-match?`, because ignoring
-them would give wrong matches without notice.
 
 When source text is unavailable, text predicates must fail closed. They must not
 return matches on node kind alone. Missing captures, invalid regexes, and node
@@ -156,7 +145,7 @@ captures overlap the configured range.
 ### B12. Errors are explicit
 
 Query compilation should reject unsupported syntax, unknown node kinds, unknown
-fields, invalid captures, predicates that B9 does not admit, and invalid regexes with structured
+fields, invalid captures, invalid predicates, and invalid regexes with structured
 errors where available.
 
 ## Normative Requirements

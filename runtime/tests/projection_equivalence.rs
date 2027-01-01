@@ -529,16 +529,14 @@ fn query_captures_name_the_same_document_nodes() {
         }
     }
 
-    // This document has no error.
-    let errors = compile_query_for_document("(ERROR) @error", &document).unwrap();
-    assert!(errors.matches_document(&document).unwrap().is_empty());
-
-    // The gap recorded in `facts::MATRIX`: this form does not compile, so no
+    // The gap recorded in `facts::MATRIX`: these forms do not compile, so no
     // capture exists to compare.
-    assert!(
-        compile_query_for_document("(MISSING) @missing", &document).is_err(),
-        "(MISSING) now compiles; give it a capture row"
-    );
+    for pattern in ["(ERROR) @error", "(MISSING) @missing"] {
+        assert!(
+            compile_query_for_document(pattern, &document).is_err(),
+            "{pattern} now compiles; give it a capture row"
+        );
+    }
 }
 
 /// JSON nodes in preorder, each with the field name on its incoming edge.

@@ -20,9 +20,7 @@ pub struct Query {
     pub property_predicates: Vec<PropertyPredicate>,
     /// Resolved subtype targets per supertype symbol, from the canonical
     /// schema (node-types `subtypes`). A pattern naming a supertype matches
-    /// any node whose kind is listed here for that supertype. A kind that is
-    /// not a supertype lists the other kinds that the tree shows under its
-    /// name.
+    /// any node whose kind is listed here for that supertype.
     pub subtype_targets: HashMap<SymbolId, Vec<SymbolId>>,
     /// Identity of the language schema this query was compiled against.
     ///
@@ -68,11 +66,6 @@ pub enum NodeTest {
     Token(String),
     /// What any one of these patterns matches, written `[...]`.
     OneOf(Vec<PatternChild>),
-    /// Text that the parser could not read, written `(ERROR)`.
-    Error,
-    /// No node of its own: [`PatternNode::children`] are siblings under any
-    /// node, written `((a) (b))` or `(a)+` at the top of a query.
-    Siblings,
 }
 
 /// A node in a query pattern
@@ -95,15 +88,8 @@ pub struct PatternNode {
     /// Fields inside a mirrored pattern appear only in its `children`. A
     /// full mirror at every level would double the pattern at each one.
     pub fields: IndexMap<String, PatternNode>,
-    /// Fields that the node must not have, written `!name`.
-    pub absent_fields: Vec<String>,
-    /// The supertype that the node has to stand for in its place, written
-    /// `(supertype/kind)`.
-    pub supertype: Option<SymbolId>,
     /// Capture name (if this node is captured)
     pub capture: Option<u32>,
-    /// Further capture names of the same node, as in `(comment) @a @b`.
-    pub more_captures: Vec<u32>,
     /// Whether this is a named node
     pub is_named: bool,
     /// Quantifier
@@ -305,10 +291,7 @@ impl PatternNode {
             symbol,
             children: Vec::new(),
             fields: IndexMap::new(),
-            absent_fields: Vec::new(),
-            supertype: None,
             capture: None,
-            more_captures: Vec::new(),
             is_named,
             quantifier: Quantifier::One,
         }
@@ -401,10 +384,7 @@ impl PatternNode {
             symbol: self.symbol,
             children,
             fields,
-            absent_fields: self.absent_fields.clone(),
-            supertype: self.supertype,
             capture: self.capture,
-            more_captures: self.more_captures.clone(),
             is_named: self.is_named,
             quantifier: self.quantifier,
         }
