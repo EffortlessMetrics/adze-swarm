@@ -393,18 +393,17 @@ Of 102 published grammars that were tried, 101 import. The exception is the olde
 of two Perl grammars.
 
 Of the two published Perl grammars, the maintained one is accepted (crate
-`ts-parser-perl` 2.1.4). Its parser accepts all of 1,487 files that Tree-sitter
-accepts, and 963 trees are equal. In the other 524, documentation follows
-`__END__` or `__DATA__`. Tree-sitter has a `pod` node there, and Adze has it in the
-`data_section`, for the reason below. All trees up to that place are equal.
+`ts-parser-perl` 2.1.4). All of 1,487 files that Tree-sitter accepts have an equal
+tree. The import refuses the older one (crate `tree-sitter-perl` 1.1.2), with an
+error that names the reason.
 
-The import refuses the older grammar (crate `tree-sitter-perl` 1.1.2), with an
-error that names the reason. Both have tokens that can match nothing where the
-scanner could find a token behind the empty one. Tree-sitter's lexer returns the
-empty token first and asks the scanner afterwards. Adze's lexer returns no empty
-tokens, so it would ask too early. Where no scanner token follows, as in Verilog,
-such a token is accepted, and the tokens that Tree-sitter would not read beside
-it are not read here either.
+Both have tokens that can match nothing. Tree-sitter's lexer returns such a token
+empty where nothing else fits, and only then asks the scanner for the tokens that
+follow. Adze's lexer returns no empty tokens. The generated parser asks the
+scanner for those tokens in a second step instead, once the lexer has found no
+text. Tokens of the lexer that Tree-sitter would not read beside the empty one are
+left out. Where both kinds follow, as in the older Perl grammar, the order can
+differ, so the import refuses the grammar.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A

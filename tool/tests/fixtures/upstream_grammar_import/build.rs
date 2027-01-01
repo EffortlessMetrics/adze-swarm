@@ -175,6 +175,15 @@ fn main() {
         &out,
     );
 
+    let colon = ("$.right, '>'", "$.right, ':', '>'");
+    forked(
+        "tails",
+        "tails/grammar.js",
+        "tails/scanner.c",
+        colon,
+        &out,
+    );
+
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");
     import(Path::new(&std::env::var_os("UPSTREAM_JSON").unwrap()), &out);

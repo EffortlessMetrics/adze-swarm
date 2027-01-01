@@ -16,7 +16,7 @@ use super::{ERROR_SYMBOL, ExtraReader, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Forest, LexMode, ParseTable};
-use adze_ir::{RuleId, StateId, SymbolId};
+use adze_ir::{ExternalToken, RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -497,6 +497,15 @@ impl Source for Tokens<'_> {
         if let Some(found) = scan(&asked) {
             return Some(found);
         }
+        // The scanner gives these only where the lexer finds no text. Another
+        // stack can have asked for them here.
+        let mode = states.table.lex_mode(state);
+        let eof = u32::from(states.table.eof_symbol.0);
+        let mut here = self.at.get(&end).into_iter().flatten();
+        let lexed = here.any(|token| token.symbol != eof && self.readings.has(end, mode, *token));
+        if !lexed && let Some(found) = scan(&states.asked_later(state)) {
+            return Some(found);
+        }
         // The scanner is known to give nothing to a stack like this one.
         let declined = self.scans.at(end, scanner, &asked) == Some(None);
         // So a token that it gave to another stack does not change its state.
@@ -697,6 +706,34 @@ impl<'a> States<'a> {
         let part = start.zip(end).map(|(start, end)| start..end);
         part.and_then(|part| self.twins.get(part))
             .unwrap_or_default()
+    }
+
+    /// The tokens that the scanner is asked for in `state` once the lexer has
+    /// found nothing. They follow a token that can match nothing. Empty if there
+    /// are none but those of [`States::asked`].
+    fn asked_later(&self, state: StateId) -> Vec<bool> {
+        self.asked_later_in(state, &[state])
+    }
+
+    /// [`States::asked_later`] for several of the twins of `state`.
+    fn asked_later_in(&self, state: StateId, twins: &[StateId]) -> Vec<bool> {
+        let externals = &self.table.grammar.externals;
+        if externals.len() != self.table.external_token_count {
+            return Vec::new();
+        }
+        // This looks at the actions of all twins.
+        let used = |token: &ExternalToken| !self.actions(state, token.symbol_id).is_empty();
+        let all: Vec<bool> = externals.iter().map(used).collect();
+        let asks_less = |twin: &StateId| {
+            let first = self.asked(*twin);
+            let mut slots = all.iter().enumerate();
+            slots.any(|(slot, used)| *used && first.get(slot) != Some(&true))
+        };
+        if twins.iter().any(asks_less) {
+            all
+        } else {
+            Vec::new()
+        }
     }
 
     /// The tokens that the scanner is asked for in `state`.

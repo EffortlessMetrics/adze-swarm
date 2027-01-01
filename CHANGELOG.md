@@ -106,8 +106,18 @@ Changes for the release after 0.10.0.
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
-  468 have an equal tree. A grammar is refused only if an external scanner could
-  find a token behind the empty one, as in Perl (#876).
+  468 have an equal tree. A grammar is refused only if both the lexer and an
+  external scanner could find a token behind the empty one, as in the older Perl
+  grammar (#876).
+- Where a token of an imported grammar can match nothing, the parser asks the
+  external scanner first only for tokens that fit in front of it, and for those
+  behind it once the lexer has found no text, as Tree-sitter does. In the
+  maintained Perl grammar, documentation behind `__END__` is now a `pod` node, and
+  all of 1,487 real files have an equal tree (#876).
+- With `glr`, valid text on a very long line of an imported grammar can take less
+  time. Where nothing in a state fits, but the lexer finds a token of another
+  state, the external scanner no longer reads to the end of the line. A line of
+  56 KB in Scala takes 0.2 s instead of 1 s (#876).
 - The import accepts the published grammar of SystemVerilog. The lexer merges
   equal states before it checks the size of a token, also in patterns with a
   loop. Of 1,970 real files that Tree-sitter accepts, 1,964 have an equal tree
