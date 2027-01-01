@@ -20,6 +20,7 @@ use self::{
 use crate::tree_sitter_tables::{
     Diagnostic,
     grammars::{InlinedProductionMap, LexicalGrammar, SyntaxGrammar},
+    lookup::{InternalError, InternalResult, Lookup, try_any},
     nfa::{CharacterSet, NfaCursor},
     node_types::VariableInfo,
     rules::{AliasMap, Symbol, SymbolType, TokenSet},
@@ -43,10 +44,11 @@ pub(crate) fn build_tables(
     str_pool: &StrPool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> BuildTableResult<Tables> {
-    let item_key_map = ItemKeyMap::new(syntax_grammar, str_pool);
+    let item_key_map = ItemKeyMap::new(syntax_grammar, str_pool)?;
     let item_set_builder =
-        ParseItemSetBuilder::new(syntax_grammar, lexical_grammar, inlines, &item_key_map);
-    let following_tokens = get_following_tokens(syntax_grammar, lexical_grammar, &item_set_builder);
+        ParseItemSetBuilder::new(syntax_grammar, lexical_grammar, inlines, &item_key_map)?;
+    let following_tokens =
+        get_following_tokens(syntax_grammar, lexical_grammar, &item_set_builder)?;
     let mut parse_table = build_parse_table(
         syntax_grammar,
         lexical_grammar,
@@ -55,15 +57,15 @@ pub(crate) fn build_tables(
         str_pool,
         diagnostics,
     )?;
-    let token_conflict_map = TokenConflictMap::new(lexical_grammar, &following_tokens);
+    let token_conflict_map = TokenConflictMap::new(lexical_grammar, &following_tokens)?;
     let coincident_token_index =
-        CoincidentTokenIndex::new(&parse_table, lexical_grammar, syntax_grammar.word_token);
+        CoincidentTokenIndex::new(&parse_table, lexical_grammar, syntax_grammar.word_token)?;
     let keywords = identify_keywords(
         lexical_grammar,
         syntax_grammar.word_token,
         &token_conflict_map,
         &coincident_token_index,
-    );
+    )?;
     populate_error_state(
         &mut parse_table,
         syntax_grammar,
@@ -71,8 +73,8 @@ pub(crate) fn build_tables(
         &coincident_token_index,
         &token_conflict_map,
         &keywords,
-    );
-    populate_used_symbols(&mut parse_table, syntax_grammar, lexical_grammar);
+    )?;
+    populate_used_symbols(&mut parse_table, syntax_grammar, lexical_grammar)?;
     let mut parse_table = ActionListPool::intern_table(parse_table);
     minimize_parse_table(
         &mut parse_table,
@@ -81,7 +83,7 @@ pub(crate) fn build_tables(
         simple_aliases,
         &token_conflict_map,
         &keywords,
-    );
+    )?;
     let lex_tables = build_lex_table(
         &mut parse_table,
         syntax_grammar,
@@ -89,12 +91,12 @@ pub(crate) fn build_tables(
         &keywords,
         &coincident_token_index,
         &token_conflict_map,
-    );
-    populate_external_lex_states(&mut parse_table, syntax_grammar);
-    mark_fragile_tokens(&mut parse_table, &token_conflict_map);
+    )?;
+    populate_external_lex_states(&mut parse_table, syntax_grammar)?;
+    mark_fragile_tokens(&mut parse_table, &token_conflict_map)?;
     parse_table
         .action_lists
-        .canonicalize(&mut parse_table.states);
+        .canonicalize(&mut parse_table.states)?;
 
     if parse_table.states.len() > u16::MAX as usize {
         Err(ParseTableBuilderError::StateCount(parse_table.states.len()))?;
@@ -112,25 +114,24 @@ fn get_following_tokens(
     syntax_grammar: &SyntaxGrammar,
     lexical_grammar: &LexicalGrammar,
     builder: &ParseItemSetBuilder,
-) -> Vec<TokenSet> {
+) -> InternalResult<Vec<TokenSet>> {
     let n_terminals = lexical_grammar.variables.len();
     let n_externals = syntax_grammar.external_tokens.len();
     let mut result = vec![TokenSet::with_capacity(n_terminals, n_externals); n_terminals];
-    let all_tokens = (0..result.len())
-        .map(Symbol::terminal)
-        .collect::<TokenSet>();
+    let all_tokens = TokenSet::all_terminals(n_terminals);
     for production in &syntax_grammar.productions {
-        let steps = &syntax_grammar.steps[production.step_range()];
-        for i in 1..steps.len() {
-            let left_tokens = builder.last_set(steps[i - 1].symbol());
-            let right_tokens = builder.first_set(steps[i].symbol());
-            let right_reserved_tokens = builder.reserved_first_set(steps[i].symbol());
-            for left_token in left_tokens.iter() {
-                if left_token.is_terminal() {
-                    result[left_token.index as usize].insert_all_terminals(right_tokens);
-                    if let Some(reserved_tokens) = right_reserved_tokens {
-                        result[left_token.index as usize].insert_all_terminals(reserved_tokens);
-                    }
+        let steps = syntax_grammar
+            .steps
+            .part(production.step_range(), "step of a production")?;
+        for (left, right) in steps.iter().zip(steps.iter().skip(1)) {
+            let left_tokens = builder.last_set(left.symbol())?;
+            let right_tokens = builder.first_set(right.symbol())?;
+            let right_reserved_tokens = builder.reserved_first_set(right.symbol())?;
+            for left_token in left_tokens.terminals() {
+                let following = result.at_mut(left_token.index, "token")?;
+                following.insert_all_terminals(right_tokens);
+                if let Some(reserved_tokens) = right_reserved_tokens {
+                    following.insert_all_terminals(reserved_tokens);
                 }
             }
         }
@@ -138,12 +139,12 @@ fn get_following_tokens(
     for extra in &syntax_grammar.extra_symbols {
         if extra.is_terminal() {
             for entry in &mut result {
-                entry.insert(*extra);
+                entry.insert(*extra)?;
             }
-            result[extra.index as usize] = all_tokens.clone();
+            *result.at_mut(extra.index, "token")? = all_tokens.clone();
         }
     }
-    result
+    Ok(result)
 }
 
 fn populate_error_state(
@@ -153,26 +154,23 @@ fn populate_error_state(
     coincident_token_index: &CoincidentTokenIndex,
     token_conflict_map: &TokenConflictMap,
     keywords: &TokenSet,
-) {
-    let state = &mut parse_table.states[0];
+) -> InternalResult<()> {
+    let state = parse_table.states.at_mut(0u32, "state")?;
     let n = lexical_grammar.variables.len();
 
     // First identify the *conflict-free tokens*: tokens that do not overlap with
     // any other token in any way, besides matching exactly the same string.
-    let conflict_free_tokens = (0..n)
-        .filter_map(|i| {
-            let conflicts_with_other_tokens = (0..n).any(|j| {
-                j != i
-                    && !coincident_token_index.contains(Symbol::terminal(i), Symbol::terminal(j))
-                    && token_conflict_map.does_match_shorter_or_longer(i, j)
-            });
-            if conflicts_with_other_tokens {
-                None
-            } else {
-                Some(Symbol::terminal(i))
-            }
-        })
-        .collect::<TokenSet>();
+    let mut conflict_free_tokens = TokenSet::new();
+    for i in 0..n {
+        let conflicts_with_other_tokens = try_any(0..n, |j| {
+            Ok(j != i
+                && !coincident_token_index.contains(Symbol::terminal(i), Symbol::terminal(j))?
+                && token_conflict_map.does_match_shorter_or_longer(i, j)?)
+        })?;
+        if !conflicts_with_other_tokens {
+            conflict_free_tokens.insert_terminal(i);
+        }
+    }
 
     let recover_entry = ParseTableEntry {
         reusable: false,
@@ -186,10 +184,10 @@ fn populate_error_state(
         if !conflict_free_tokens.contains(symbol)
             && !keywords.contains(symbol)
             && syntax_grammar.word_token != Some(symbol)
-            && conflict_free_tokens.iter().any(|t| {
-                !coincident_token_index.contains(symbol, t)
-                    && token_conflict_map.does_conflict(symbol.index as usize, t.index as usize)
-            })
+            && try_any(conflict_free_tokens.iter(), |t| {
+                Ok(!coincident_token_index.contains(symbol, t)?
+                    && token_conflict_map.does_conflict(symbol.index as usize, t.index as usize)?)
+            })?
         {
             continue;
         }
@@ -210,26 +208,29 @@ fn populate_error_state(
     }
 
     state.terminal_entries.insert(Symbol::end(), recover_entry);
+    Ok(())
 }
 
 fn populate_used_symbols(
     parse_table: &mut ParseTable<ParseTableEntry>,
     syntax_grammar: &SyntaxGrammar,
     lexical_grammar: &LexicalGrammar,
-) {
+) -> InternalResult<()> {
     let mut terminal_usages = vec![false; lexical_grammar.variables.len()];
     let mut non_terminal_usages = vec![false; syntax_grammar.variables.len()];
     let mut external_usages = vec![false; syntax_grammar.external_tokens.len()];
     for state in &parse_table.states {
         for symbol in state.terminal_entries.keys() {
             match symbol.kind {
-                SymbolType::Terminal => terminal_usages[symbol.index as usize] = true,
-                SymbolType::External => external_usages[symbol.index as usize] = true,
+                SymbolType::Terminal => *terminal_usages.at_mut(symbol.index, "token")? = true,
+                SymbolType::External => {
+                    *external_usages.at_mut(symbol.index, "external token")? = true;
+                }
                 _ => {}
             }
         }
         for symbol in state.nonterminal_entries.keys() {
-            non_terminal_usages[symbol.index as usize] = true;
+            *non_terminal_usages.at_mut(symbol.index, "rule")? = true;
         }
     }
     parse_table.symbols.push(Symbol::end());
@@ -258,9 +259,13 @@ fn populate_used_symbols(
             parse_table.symbols.push(Symbol::non_terminal(i));
         }
     }
+    Ok(())
 }
 
-fn populate_external_lex_states(parse_table: &mut ParseTable, syntax_grammar: &SyntaxGrammar) {
+fn populate_external_lex_states(
+    parse_table: &mut ParseTable,
+    syntax_grammar: &SyntaxGrammar,
+) -> InternalResult<()> {
     let mut external_tokens_by_corresponding_internal_token = FxHashMap::default();
     for (i, external_token) in syntax_grammar.external_tokens.iter().enumerate() {
         if let Some(symbol) = external_token.corresponding_internal_token {
@@ -268,32 +273,37 @@ fn populate_external_lex_states(parse_table: &mut ParseTable, syntax_grammar: &S
         }
     }
 
+    let ParseTable {
+        states,
+        external_lex_states,
+        ..
+    } = parse_table;
     // Ensure that external lex state 0 represents the absence of any
     // external tokens.
-    parse_table.external_lex_states.push(TokenSet::new());
+    external_lex_states.push(TokenSet::new());
 
-    for i in 0..parse_table.states.len() {
+    for state in states {
         let mut external_tokens = TokenSet::new();
-        for token in parse_table.states[i].terminal_entries.keys() {
+        for token in state.terminal_entries.keys() {
             if token.is_external() {
-                external_tokens.insert(*token);
+                external_tokens.insert(*token)?;
             } else if token.is_terminal()
                 && let Some(index) =
                     external_tokens_by_corresponding_internal_token.get(&token.index)
             {
-                external_tokens.insert(Symbol::external(*index));
+                external_tokens.insert(Symbol::external(*index))?;
             }
         }
 
-        parse_table.states[i].external_lex_state_id = parse_table
-            .external_lex_states
+        state.external_lex_state_id = external_lex_states
             .iter()
             .position(|tokens| *tokens == external_tokens)
             .unwrap_or_else(|| {
-                parse_table.external_lex_states.push(external_tokens);
-                parse_table.external_lex_states.len() - 1
+                external_lex_states.push(external_tokens);
+                external_lex_states.len() - 1
             }) as u32;
     }
+    Ok(())
 }
 
 fn identify_keywords(
@@ -301,7 +311,7 @@ fn identify_keywords(
     word_token: Option<Symbol>,
     token_conflict_map: &TokenConflictMap,
     coincident_token_index: &CoincidentTokenIndex,
-) -> TokenSet {
+) -> InternalResult<TokenSet> {
     let word_token = match word_token {
         Some(token) if token.is_terminal() => token,
         // An external token has no lexical rule to compare with keywords.
@@ -309,82 +319,67 @@ fn identify_keywords(
             kind: SymbolType::External,
             ..
         })
-        | None => return TokenSet::new(),
-        // INVARIANT: Token extraction rejects a non-terminal word token.
-        Some(_) => unreachable!(),
+        | None => return Ok(TokenSet::new()),
+        // Token extraction rejects a non-terminal word token.
+        Some(_) => return Err(InternalError::Broken("the word token is not a token")),
     };
-    let mut cursor = NfaCursor::new(&lexical_grammar.nfa, Vec::new());
+    let mut cursor = NfaCursor::new(&lexical_grammar.nfa);
 
     // First find all of the candidate keyword tokens: tokens that start with
     // letters or underscore and can match the same string as a word token.
-    let keyword_candidates = lexical_grammar
-        .variables
-        .iter()
-        .enumerate()
-        .filter_map(|(i, variable)| {
-            cursor.reset(vec![variable.start_state]);
-            if all_chars_are_alphabetical(&cursor)
-                && token_conflict_map.does_match_same_string(i, word_token.index as usize)
-                && !token_conflict_map.does_match_different_string(i, word_token.index as usize)
-            {
-                Some(Symbol::terminal(i))
-            } else {
-                None
-            }
-        })
-        .collect::<TokenSet>();
+    let word = word_token.index as usize;
+    let mut keyword_candidates = TokenSet::new();
+    for (i, variable) in lexical_grammar.variables.iter().enumerate() {
+        cursor.reset(vec![variable.start_state])?;
+        if all_chars_are_alphabetical(&cursor)
+            && token_conflict_map.does_match_same_string(i, word)?
+            && !token_conflict_map.does_match_different_string(i, word)?
+        {
+            keyword_candidates.insert_terminal(i);
+        }
+    }
 
     // Exclude keyword candidates that shadow another keyword candidate.
-    let keywords = keyword_candidates
-        .iter()
-        .filter(|token| {
-            for other_token in keyword_candidates.iter() {
-                if other_token != *token
-                    && token_conflict_map
-                        .does_match_same_string(other_token.index as usize, token.index as usize)
-                {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect::<TokenSet>();
+    let mut keywords = TokenSet::new();
+    for token in keyword_candidates.iter() {
+        let shadows_another = try_any(keyword_candidates.iter(), |other_token| {
+            Ok(other_token != token
+                && token_conflict_map
+                    .does_match_same_string(other_token.index as usize, token.index as usize)?)
+        })?;
+        if !shadows_another {
+            keywords.insert(token)?;
+        }
+    }
 
     // Exclude keyword candidates for which substituting the keyword capture
     // token would introduce new lexical conflicts with other tokens.
-
-    keywords
-        .iter()
-        .filter(|token| {
-            for other_index in 0..lexical_grammar.variables.len() {
-                if keyword_candidates.contains(Symbol::terminal(other_index)) {
-                    continue;
-                }
-
-                // If the word token was already valid in every state containing
-                // this keyword candidate, then substituting the word token won't
-                // introduce any new lexical conflicts.
-                if coincident_token_index
-                    .all_coincident_states_have_word(*token, Symbol::terminal(other_index))
-                {
-                    continue;
-                }
-
-                if !token_conflict_map.has_same_conflict_status(
+    let mut result = TokenSet::new();
+    for token in keywords.iter() {
+        let adds_conflicts = try_any(0..lexical_grammar.variables.len(), |other_index| {
+            // If the word token was already valid in every state containing
+            // this keyword candidate, then substituting the word token won't
+            // introduce any new lexical conflicts.
+            Ok(!keyword_candidates.contains_terminal(other_index)
+                && !coincident_token_index
+                    .all_coincident_states_have_word(token, Symbol::terminal(other_index))?
+                && !token_conflict_map.has_same_conflict_status(
                     token.index as usize,
-                    word_token.index as usize,
+                    word,
                     other_index,
-                ) {
-                    return false;
-                }
-            }
-
-            true
-        })
-        .collect()
+                )?)
+        })?;
+        if !adds_conflicts {
+            result.insert(token)?;
+        }
+    }
+    Ok(result)
 }
 
-fn mark_fragile_tokens(parse_table: &mut ParseTable, token_conflict_map: &TokenConflictMap) {
+fn mark_fragile_tokens(
+    parse_table: &mut ParseTable,
+    token_conflict_map: &TokenConflictMap,
+) -> InternalResult<()> {
     let mut valid_terminal_indices = Vec::new();
     for state in &mut parse_table.states {
         valid_terminal_indices.clear();
@@ -394,16 +389,16 @@ fn mark_fragile_tokens(parse_table: &mut ParseTable, token_conflict_map: &TokenC
             }
         }
         for (token, id) in &mut state.terminal_entries {
-            if token.is_terminal() {
-                for &i in &valid_terminal_indices {
-                    if token_conflict_map.does_overlap(i as usize, token.index as usize) {
-                        id.set_reusable(false);
-                        break;
-                    }
-                }
+            if token.is_terminal()
+                && try_any(&valid_terminal_indices, |&i| {
+                    token_conflict_map.does_overlap(i as usize, token.index as usize)
+                })?
+            {
+                id.set_reusable(false);
             }
         }
     }
+    Ok(())
 }
 
 fn all_chars_are_alphabetical(cursor: &NfaCursor) -> bool {

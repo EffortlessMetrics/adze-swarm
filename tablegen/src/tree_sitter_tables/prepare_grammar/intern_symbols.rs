@@ -4,6 +4,7 @@ use thiserror::Error;
 use crate::tree_sitter_tables::{
     Diagnostic,
     grammars::{InputGrammar, VariableType},
+    lookup::{InternalError, InternalResult, Lookup},
     rules::{Rule, RuleId, RulePool, Symbol},
     strpool::StrId,
 };
@@ -12,6 +13,8 @@ pub(crate) type InternSymbolsResult<T> = Result<T, InternSymbolsError>;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum InternSymbolsError {
+    #[error("A grammar must have at least one rule.")]
+    NoRules,
     #[error("A grammar's start rule must be visible.")]
     HiddenStartRule,
     #[error("Undefined symbol `{0}`")]
@@ -22,6 +25,8 @@ pub(crate) enum InternSymbolsError {
     UndefinedConflict(String),
     #[error("Undefined symbol `{0}` as grammar's word token")]
     UndefinedWordToken(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 /// The non-pool outputs of the intern pass. The rule bodies are rewritten in place
@@ -60,24 +65,27 @@ pub(super) fn intern_symbols(
         name_of_symbol.insert(v.name, Symbol::non_terminal(i));
     }
     for (i, &root) in external_roots.iter().enumerate() {
-        if let Rule::NamedSymbol(sid) = pool.node(root) {
+        if let Rule::NamedSymbol(sid) = pool.node(root)? {
             name_of_symbol
                 .entry(sid)
                 .or_insert_with(|| Symbol::external(i));
         }
     }
-    if variable_type_for_name(pool.resolve(variables[0].name)) == VariableType::Hidden {
+    let start_rule = variables.first().ok_or(InternSymbolsError::NoRules)?;
+    if variable_type_for_name(pool.resolve(start_rule.name)) == VariableType::Hidden {
         Err(InternSymbolsError::HiddenStartRule)?;
     }
 
     // External names/kinds read before the in-place rewrite consumes them.
     let external_tokens = external_roots
         .iter()
-        .map(|&root| match pool.node(root) {
-            Rule::NamedSymbol(sid) => (Some(sid), variable_type_for_name(pool.resolve(sid))),
-            _ => (None, VariableType::Anonymous),
+        .map(|&root| {
+            Ok(match pool.node(root)? {
+                Rule::NamedSymbol(sid) => (Some(sid), variable_type_for_name(pool.resolve(sid))),
+                _ => (None, VariableType::Anonymous),
+            })
         })
-        .collect::<Vec<(Option<StrId>, VariableType)>>();
+        .collect::<InternalResult<Vec<(Option<StrId>, VariableType)>>>()?;
 
     let mut kinds = variables
         .iter()
@@ -161,7 +169,7 @@ pub(super) fn intern_symbols(
 
     for s in &supertypes {
         if s.is_non_terminal() {
-            kinds[s.index as usize] = VariableType::Hidden;
+            *kinds.at_mut(s.index, "rule")? = VariableType::Hidden;
         }
     }
 
@@ -188,7 +196,7 @@ fn intern_root(
     stack.push(root);
 
     while let Some(id) = stack.pop() {
-        match pool.node(id) {
+        match pool.node(id)? {
             Rule::NamedSymbol(sid) => match name_of_symbol.get(&sid).copied() {
                 Some(s) => pool.set_node(
                     id,
@@ -196,26 +204,24 @@ fn intern_root(
                         kind: s.kind,
                         index: s.index,
                     },
-                ),
+                )?,
                 None => Err(InternSymbolsError::Undefined(pool.resolve(sid).to_string()))?,
             },
             Rule::Seq(range) | Rule::Choice(range) => {
-                let children = pool.child_slice(range);
+                let children = pool.child_slice(range)?;
                 // In the case of a seq or choice rule of 1 element in a hidden rule, weird
                 // inconsistent behavior with queries can occur. So we should warn the user about it.
-                if children.len() == 1
-                    && matches!(pool.node(children[0]), Rule::String(_) | Rule::Pattern(..))
+                if let &[child] = children
+                    && matches!(pool.node(child)?, Rule::String(_) | Rule::Pattern(..))
                 {
                     let name = var_name.map(|s| pool.resolve(s).to_string());
-                    diagnostics.push(if matches!(pool.node(id), Rule::Choice(_)) {
+                    diagnostics.push(if matches!(pool.node(id)?, Rule::Choice(_)) {
                         Diagnostic::UnaryChoice { name }
                     } else {
                         Diagnostic::UnarySeq { name }
                     });
                 }
-                let base = stack.len();
-                stack.extend_from_slice(pool.child_slice(range));
-                stack[base..].reverse();
+                stack.extend(children.iter().rev());
             }
             Rule::Repeat(inner)
             | Rule::Metadata { rule: inner, .. }
@@ -252,7 +258,7 @@ mod tests {
             let y = pool.named_symbol(y_str);
             let z = pool.named_symbol(z_str);
             let a = pool.intern("a");
-            let x_root = pool.choice(&[y, z]);
+            let x_root = pool.choice(&[y, z]).unwrap();
             let y_root = pool.named_symbol(z_str);
             let z_root = pool.string(a);
 
@@ -276,24 +282,25 @@ mod tests {
         let meta = intern_symbols(&mut grammar, &mut Vec::new()).unwrap();
 
         // x's body was `choice(y, _z)` -> `choice(nt1, nt2)`
-        let x_root = grammar.pool.node(grammar.variables[0].root);
+        let x_root = grammar.pool.node(grammar.variables[0].root).unwrap();
         let Rule::Choice(range) = x_root else {
             panic!("Expected choice, got {x_root:#?}");
         };
         let x_children = grammar
             .pool
             .child_slice(range)
+            .unwrap()
             .iter()
-            .map(|&c| grammar.pool.node(c))
+            .map(|&c| grammar.pool.node(c).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(x_children, vec![nt(1), nt(2)]);
 
         // y's body was _z -> nt2
-        assert_eq!(grammar.pool.node(grammar.variables[1].root), nt(2));
+        assert_eq!(grammar.pool.node(grammar.variables[1].root).unwrap(), nt(2));
 
         // z's body (a string) is untouched, it remains hidden
         assert!(matches!(
-            grammar.pool.node(grammar.variables[2].root),
+            grammar.pool.node(grammar.variables[2].root).unwrap(),
             Rule::String(_)
         ));
         assert_eq!(
@@ -318,7 +325,7 @@ mod tests {
             let x_ns = pool.named_symbol(x_str);
             let y_ns = pool.named_symbol(y_str);
             let z_ns = pool.named_symbol(z_str);
-            let w_root = pool.choice(&[x_ns, y_ns, z_ns]);
+            let w_root = pool.choice(&[x_ns, y_ns, z_ns]).unwrap();
             let (a, b) = (pool.intern("a"), pool.intern("b"));
             let x_root = pool.string(a);
             let y_root = pool.string(b);
@@ -346,31 +353,35 @@ mod tests {
         let meta = intern_symbols(&mut grammar, &mut Vec::new()).unwrap();
 
         // w: x -> nt1, y -> nt2 (var shadows the external), z -> ext1
-        let w_root = grammar.pool.node(grammar.variables[0].root);
+        let w_root = grammar.pool.node(grammar.variables[0].root).unwrap();
         let Rule::Choice(range) = w_root else {
             panic!("Expected choice, got {w_root:#?}");
         };
         let w_children = grammar
             .pool
             .child_slice(range)
+            .unwrap()
             .iter()
-            .map(|&c| grammar.pool.node(c))
+            .map(|&c| grammar.pool.node(c).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(w_children, vec![nt(1), nt(2), ext(1)]);
 
         // x and y bodies (bare strings) are left alone
         assert!(matches!(
-            grammar.pool.node(grammar.variables[1].root),
+            grammar.pool.node(grammar.variables[1].root).unwrap(),
             Rule::String(_)
         ));
         assert!(matches!(
-            grammar.pool.node(grammar.variables[2].root),
+            grammar.pool.node(grammar.variables[2].root).unwrap(),
             Rule::String(_)
         ));
 
         // The external roots resolve the same way: y -> nt2 (shadow), z -> ext1
-        assert_eq!(grammar.pool.node(grammar.external_roots[0]), nt(2));
-        assert_eq!(grammar.pool.node(grammar.external_roots[1]), ext(1));
+        assert_eq!(grammar.pool.node(grammar.external_roots[0]).unwrap(), nt(2));
+        assert_eq!(
+            grammar.pool.node(grammar.external_roots[1]).unwrap(),
+            ext(1)
+        );
 
         // external token metadata carries the correct names and kinds
         let externals = meta
@@ -420,7 +431,7 @@ mod tests {
             let v2_root = {
                 let (a, b) = (pool.intern("a"), pool.intern("b"));
                 let (sa, sb) = (pool.string(a), pool.string(b));
-                pool.choice(&[sa, sb])
+                pool.choice(&[sa, sb]).unwrap()
             };
             let variables = vec![
                 Variable {

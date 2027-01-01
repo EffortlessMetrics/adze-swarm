@@ -8,6 +8,7 @@ use crate::tree_sitter_tables::strpool::StrPool;
 
 use super::{
     grammars::{LexicalGrammar, SyntaxGrammar, VariableType},
+    lookup::{InternalError, InternalResult, Lookup, try_retain},
     rules::{Alias, AliasMap, Symbol, SymbolType},
     strpool::StrId,
 };
@@ -102,6 +103,8 @@ pub(crate) enum VariableInfoError {
     InvalidSupertype(InvalidSupertypeError),
     #[error("Named alias `{0}` conflicts with a supertype of the same name.")]
     SupertypeAliasCollision(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -158,7 +161,7 @@ pub(crate) fn get_variable_info(
 ) -> VariableInfoResult<Vec<VariableInfo>> {
     validate_supertype_aliases(syntax_grammar, default_aliases, str_pool)?;
     let mut result =
-        compute_variable_info_fixed_point(syntax_grammar, lexical_grammar, default_aliases);
+        compute_variable_info_fixed_point(syntax_grammar, lexical_grammar, default_aliases)?;
     validate_supertype_structure(
         &result,
         syntax_grammar,
@@ -166,7 +169,7 @@ pub(crate) fn get_variable_info(
         default_aliases,
         str_pool,
     )?;
-    strip_hidden_child_types(&mut result, syntax_grammar, lexical_grammar);
+    strip_hidden_child_types(&mut result, syntax_grammar, lexical_grammar)?;
     Ok(result)
 }
 
@@ -178,9 +181,9 @@ fn validate_supertype_aliases(
     default_aliases: &AliasMap,
     str_pool: &StrPool,
 ) -> VariableInfoResult<()> {
-    let aliases_by_symbol = get_aliases_by_symbol(syntax_grammar, default_aliases);
+    let aliases_by_symbol = get_aliases_by_symbol(syntax_grammar, default_aliases)?;
     for supertype_symbol in &syntax_grammar.supertype_symbols {
-        let supertype = &syntax_grammar.variables[supertype_symbol.index as usize];
+        let supertype = syntax_grammar.variable(supertype_symbol.index)?;
         let collision = Alias {
             value: supertype.name,
             is_named: true,
@@ -206,15 +209,7 @@ fn compute_variable_info_fixed_point(
     syntax_grammar: &SyntaxGrammar,
     lexical_grammar: &LexicalGrammar,
     default_aliases: &AliasMap,
-) -> Vec<VariableInfo> {
-    let child_type_is_visible = |t: &ChildType| {
-        variable_type_for_child_type(t, syntax_grammar, lexical_grammar) >= VariableType::Anonymous
-    };
-
-    let child_type_is_named = |t: &ChildType| {
-        variable_type_for_child_type(t, syntax_grammar, lexical_grammar) == VariableType::Named
-    };
-
+) -> InternalResult<Vec<VariableInfo>> {
     let mut did_change = true;
     let mut all_initialized = false;
     let mut result = vec![VariableInfo::default(); syntax_grammar.variables.len()];
@@ -222,13 +217,13 @@ fn compute_variable_info_fixed_point(
         did_change = false;
 
         for i in 0..syntax_grammar.variables.len() {
-            let mut variable_info = result[i].clone();
+            let mut variable_info = result.at(i, "rule")?.clone();
 
             // Examine each of the variable's productions. The variable's child types can be
             // immediately combined across all productions, but the child quantities must be
             // recorded separately for each production.
-            for prod_id in syntax_grammar.variable_prod_ids(i) {
-                let production = syntax_grammar.production(prod_id);
+            for production in syntax_grammar.variable_productions(i)? {
+                let production = production?;
                 let mut production_field_quantities = FxHashMap::default();
                 let mut production_children_quantity = ChildQuantity::zero();
                 let mut production_children_without_fields_quantity = ChildQuantity::zero();
@@ -241,8 +236,10 @@ fn compute_variable_info_fixed_point(
                 for step in production.steps {
                     let child_symbol = step.symbol();
                     let child_type = step.child_type(default_aliases);
+                    let child_variable_type =
+                        variable_type_for_child_type(&child_type, syntax_grammar, lexical_grammar)?;
 
-                    let child_is_hidden = !child_type_is_visible(&child_type)
+                    let child_is_hidden = child_variable_type < VariableType::Anonymous
                         && !syntax_grammar.supertype_symbols.contains(&child_symbol);
 
                     // Maintain the set of all child types for this variable, and the quantity of
@@ -266,7 +263,7 @@ fn compute_variable_info_fixed_point(
                         // Inherit the types and quantities of hidden children associated with
                         // fields.
                         if child_is_hidden && child_symbol.is_non_terminal() {
-                            let child_variable_info = &result[child_symbol.index as usize];
+                            let child_variable_info = result.at(child_symbol.index, "rule")?;
                             did_change |= extend_sorted(
                                 &mut field_info.types,
                                 &child_variable_info.children.types,
@@ -277,7 +274,7 @@ fn compute_variable_info_fixed_point(
                         }
                     }
                     // Maintain the set of named children without fields within this variable.
-                    else if child_type_is_named(&child_type) {
+                    else if child_variable_type == VariableType::Named {
                         production_children_without_fields_quantity.append(ChildQuantity::one());
                         did_change |= extend_sorted(
                             &mut variable_info.children_without_fields.types,
@@ -288,7 +285,7 @@ fn compute_variable_info_fixed_point(
                     // Inherit all child information from hidden children.
                     if child_is_hidden && child_symbol.is_non_terminal() {
                         did_change |= inherit_hidden_child_info(
-                            &result[child_symbol.index as usize],
+                            result.at(child_symbol.index, "rule")?,
                             step.field().is_none(),
                             &mut variable_info,
                             &mut production_field_quantities,
@@ -329,13 +326,13 @@ fn compute_variable_info_fixed_point(
                 }
             }
 
-            result[i] = variable_info;
+            *result.at_mut(i, "rule")? = variable_info;
         }
 
         all_initialized = true;
     }
 
-    result
+    Ok(result)
 }
 
 /// Propagate fields, children, and children-without-fields from a hidden
@@ -404,34 +401,37 @@ fn validate_supertype_structure(
     default_aliases: &AliasMap,
     str_pool: &StrPool,
 ) -> VariableInfoResult<()> {
-    let child_type_is_visible = |t: &ChildType| {
-        variable_type_for_child_type(t, syntax_grammar, lexical_grammar) >= VariableType::Anonymous
-    };
-
     for supertype_symbol in &syntax_grammar.supertype_symbols {
-        if result[supertype_symbol.index as usize].has_multi_step_production {
-            let variable = &syntax_grammar.variables[supertype_symbol.index as usize];
+        if result
+            .at(supertype_symbol.index, "rule")?
+            .has_multi_step_production
+        {
+            let variable = syntax_grammar.variable(supertype_symbol.index)?;
             // A symbol can have a multi-step production either directly or via an inlined
             // anonymous child. In the latter case, we can report a more specific error.
-
-            let hidden_child_name = syntax_grammar
-                .variable_prod_ids(supertype_symbol.index as usize)
-                .filter(|&prod_id| syntax_grammar.production(prod_id).steps.len() == 1)
-                .find_map(|prod_id| {
-                    let step = syntax_grammar.production(prod_id).steps[0];
-                    let child_symbol = step.symbol();
-                    let child_type = step.child_type(default_aliases);
-                    let child_is_hidden = !child_type_is_visible(&child_type)
+            let mut hidden_child_name = None;
+            for production in
+                syntax_grammar.variable_productions(supertype_symbol.index as usize)?
+            {
+                let [step] = production?.steps else {
+                    continue;
+                };
+                let child_symbol = step.symbol();
+                let child_type = step.child_type(default_aliases);
+                let child_is_hidden =
+                    !child_type_is_visible(&child_type, syntax_grammar, lexical_grammar)?
                         && !syntax_grammar.supertype_symbols.contains(&child_symbol);
-                    (child_is_hidden
-                        && child_symbol.is_non_terminal()
-                        && result[child_symbol.index as usize].has_multi_step_production)
-                        .then(|| {
-                            str_pool
-                                .resolve(syntax_grammar.variables[child_symbol.index as usize].name)
-                                .to_string()
-                        })
-                });
+                if child_is_hidden
+                    && child_symbol.is_non_terminal()
+                    && result
+                        .at(child_symbol.index, "rule")?
+                        .has_multi_step_production
+                {
+                    let child = syntax_grammar.variable(child_symbol.index)?;
+                    hidden_child_name = Some(str_pool.resolve(child.name).to_string());
+                    break;
+                }
+            }
 
             Err(VariableInfoError::InvalidSupertype(InvalidSupertypeError {
                 supertype: str_pool.resolve(variable.name).to_string(),
@@ -448,33 +448,31 @@ fn strip_hidden_child_types(
     result: &mut [VariableInfo],
     syntax_grammar: &SyntaxGrammar,
     lexical_grammar: &LexicalGrammar,
-) {
-    let child_type_is_visible = |t: &ChildType| {
-        variable_type_for_child_type(t, syntax_grammar, lexical_grammar) >= VariableType::Anonymous
+) -> InternalResult<()> {
+    let retain_visible = |types: &mut Vec<ChildType>| {
+        try_retain(types, |t| {
+            child_type_is_visible(t, syntax_grammar, lexical_grammar)
+        })
     };
 
     for supertype_symbol in &syntax_grammar.supertype_symbols {
-        result[supertype_symbol.index as usize]
-            .children
-            .types
-            .retain(child_type_is_visible);
+        let info = result.at_mut(supertype_symbol.index, "rule")?;
+        retain_visible(&mut info.children.types)?;
     }
     for variable_info in result.iter_mut() {
         for field_info in variable_info.fields.values_mut() {
-            field_info.types.retain(child_type_is_visible);
+            retain_visible(&mut field_info.types)?;
         }
         variable_info.fields.retain(|_, v| !v.types.is_empty());
-        variable_info
-            .children_without_fields
-            .types
-            .retain(child_type_is_visible);
+        retain_visible(&mut variable_info.children_without_fields.types)?;
     }
+    Ok(())
 }
 
 fn get_aliases_by_symbol(
     syntax_grammar: &SyntaxGrammar,
     default_aliases: &AliasMap,
-) -> FxHashMap<Symbol, BTreeSet<Option<Alias>>> {
+) -> InternalResult<FxHashMap<Symbol, BTreeSet<Option<Alias>>>> {
     let mut aliases_by_symbol = FxHashMap::default();
     for (symbol, &alias) in default_aliases {
         aliases_by_symbol.insert(*symbol, {
@@ -492,8 +490,8 @@ fn get_aliases_by_symbol(
         }
     }
     for i in 0..syntax_grammar.variables.len() {
-        for prod_id in syntax_grammar.variable_prod_ids(i) {
-            for step in syntax_grammar.production(prod_id).steps {
+        for production in syntax_grammar.variable_productions(i)? {
+            for step in production?.steps {
                 aliases_by_symbol
                     .entry(step.symbol())
                     .or_insert_with(BTreeSet::new)
@@ -510,15 +508,15 @@ fn get_aliases_by_symbol(
         Symbol::non_terminal(0),
         std::iter::once(&None).copied().collect(),
     );
-    aliases_by_symbol
+    Ok(aliases_by_symbol)
 }
 
 pub(crate) fn get_supertype_symbol_map(
     syntax_grammar: &SyntaxGrammar,
     default_aliases: &AliasMap,
     variable_info: &[VariableInfo],
-) -> BTreeMap<Symbol, Vec<ChildType>> {
-    let aliases_by_symbol = get_aliases_by_symbol(syntax_grammar, default_aliases);
+) -> InternalResult<BTreeMap<Symbol, Vec<ChildType>>> {
+    let aliases_by_symbol = get_aliases_by_symbol(syntax_grammar, default_aliases)?;
     let mut supertype_symbol_map = BTreeMap::new();
 
     let mut symbols_by_alias = FxHashMap::default();
@@ -538,7 +536,16 @@ pub(crate) fn get_supertype_symbol_map(
             supertype_symbol_map.insert(symbol, subtypes);
         }
     }
-    supertype_symbol_map
+    Ok(supertype_symbol_map)
+}
+
+fn child_type_is_visible(
+    child_type: &ChildType,
+    syntax_grammar: &SyntaxGrammar,
+    lexical_grammar: &LexicalGrammar,
+) -> InternalResult<bool> {
+    let variable_type = variable_type_for_child_type(child_type, syntax_grammar, lexical_grammar)?;
+    Ok(variable_type >= VariableType::Anonymous)
 }
 
 /// Determine the visibility of a child type in the node-types output.
@@ -551,8 +558,8 @@ fn variable_type_for_child_type(
     child_type: &ChildType,
     syntax_grammar: &SyntaxGrammar,
     lexical_grammar: &LexicalGrammar,
-) -> VariableType {
-    match child_type {
+) -> InternalResult<VariableType> {
+    Ok(match child_type {
         ChildType::Aliased(alias) => alias.kind(),
         ChildType::Normal(symbol) => {
             let is_supertype = syntax_grammar.supertype_symbols.contains(symbol);
@@ -567,16 +574,18 @@ fn variable_type_for_child_type(
             } else if is_inline {
                 VariableType::Hidden
             } else {
-                let symbol_index = symbol.index as usize;
                 match symbol.kind {
-                    SymbolType::NonTerminal => syntax_grammar.variables[symbol_index].kind,
-                    SymbolType::Terminal => lexical_grammar.variables[symbol_index].kind,
-                    SymbolType::External => syntax_grammar.external_tokens[symbol_index].kind,
+                    SymbolType::NonTerminal => syntax_grammar.variable(symbol.index)?.kind,
+                    SymbolType::Terminal => lexical_grammar.variable(symbol.index)?.kind,
+                    SymbolType::External => {
+                        let externals = &syntax_grammar.external_tokens;
+                        externals.at(symbol.index, "external token")?.kind
+                    }
                     _ => VariableType::Hidden,
                 }
             }
         }
-    }
+    })
 }
 
 fn extend_sorted<'a, T>(vec: &mut Vec<T>, values: impl IntoIterator<Item = &'a T>) -> bool

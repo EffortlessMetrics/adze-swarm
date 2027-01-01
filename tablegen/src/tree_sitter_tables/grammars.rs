@@ -7,6 +7,7 @@ use crate::tree_sitter_tables::{
 };
 
 use super::{
+    lookup::{InternalResult, Lookup, Number},
     nfa::Nfa,
     rules::{Symbol, TokenSet},
 };
@@ -254,6 +255,19 @@ pub(crate) struct ProductionStore {
     pub(crate) var_prods: Vec<(u32, u32)>,
 }
 
+impl ProductionStore {
+    /// The productions of a variable, for an entry of `var_prods`.
+    pub(crate) fn productions_in(&self, (start, end): (u32, u32)) -> InternalResult<&[Production]> {
+        self.productions
+            .part(start as usize..end as usize, "production")
+    }
+
+    pub(crate) fn steps_of(&self, production: &Production) -> InternalResult<&[ProductionStep]> {
+        self.steps
+            .part(production.step_range(), "step of a production")
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct InlinedProductionMap {
     pub(crate) map: FxHashMap<(u32, u32), Vec<u32>>,
@@ -290,21 +304,36 @@ pub(crate) struct SyntaxGrammar {
 }
 
 impl SyntaxGrammar {
-    #[must_use]
-    pub(crate) fn production(&self, id: u32) -> ProdRef<'_> {
-        let p = self.productions[id as usize];
-        ProdRef {
-            steps: &self.steps[p.step_range()],
+    pub(crate) fn variable(&self, index: impl Number) -> InternalResult<&SyntaxVariable> {
+        self.variables.at(index, "rule")
+    }
+
+    #[inline]
+    pub(crate) fn production(&self, id: u32) -> InternalResult<ProdRef<'_>> {
+        let p = self.productions.at(id, "production")?;
+        Ok(ProdRef {
+            steps: self.steps.part(p.step_range(), "step of a production")?,
             dynamic_precedence: p.dynamic_precedence,
             requires_eof_lookahead: p.requires_eof_lookahead,
-        }
+        })
     }
 
     /// The pooled production ids belonging to a variable
-    #[must_use]
-    pub(crate) fn variable_prod_ids(&self, variable_index: usize) -> std::ops::Range<u32> {
-        let (start, end) = self.var_prods[variable_index];
-        start..end
+    pub(crate) fn variable_prod_ids(
+        &self,
+        variable_index: usize,
+    ) -> InternalResult<std::ops::Range<u32>> {
+        let &(start, end) = self.var_prods.at(variable_index, "rule")?;
+        Ok(start..end)
+    }
+
+    /// The productions that belong to a variable.
+    pub(crate) fn variable_productions(
+        &self,
+        variable_index: usize,
+    ) -> InternalResult<impl Iterator<Item = InternalResult<ProdRef<'_>>>> {
+        let ids = self.variable_prod_ids(variable_index)?;
+        Ok(ids.map(|id| self.production(id)))
     }
 }
 
@@ -331,6 +360,10 @@ impl VariableType {
 }
 
 impl LexicalGrammar {
+    pub(crate) fn variable(&self, index: impl Number) -> InternalResult<&LexicalVariable> {
+        self.variables.at(index, "token")
+    }
+
     pub(crate) fn variable_indices_for_nfa_states<'a>(
         &'a self,
         state_ids: &'a [u32],

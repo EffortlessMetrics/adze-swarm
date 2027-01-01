@@ -6,6 +6,7 @@
 use crate::tree_sitter_tables::{
     bitvec::{BitVec, SetBitsIter},
     grammars::VariableType,
+    lookup::{InternalError, InternalResult, Lookup, try_any},
     strpool::{StrId, StrPool},
 };
 
@@ -175,13 +176,13 @@ pub(crate) struct RulePool {
 }
 
 impl RulePool {
-    #[must_use]
-    pub(crate) fn node(&self, id: RuleId) -> Rule {
-        self.nodes[id.index()]
+    pub(crate) fn node(&self, id: RuleId) -> InternalResult<Rule> {
+        self.nodes.at(id.0, "rule").copied()
     }
 
-    pub(crate) fn set_node(&mut self, id: RuleId, node: Rule) {
-        self.nodes[id.index()] = node;
+    pub(crate) fn set_node(&mut self, id: RuleId, node: Rule) -> InternalResult<()> {
+        *self.nodes.at_mut(id.0, "rule")? = node;
+        Ok(())
     }
 
     pub(crate) fn push_node(&mut self, node: Rule) -> RuleId {
@@ -190,9 +191,8 @@ impl RulePool {
         id
     }
 
-    #[must_use]
-    pub(crate) fn child_slice(&self, range: RuleIdRange) -> &[RuleId] {
-        &self.children[range.as_range()]
+    pub(crate) fn child_slice(&self, range: RuleIdRange) -> InternalResult<&[RuleId]> {
+        self.children.part(range.as_range(), "child of a rule")
     }
 
     pub(crate) fn push_children(&mut self, ids: &[RuleId]) -> RuleIdRange {
@@ -204,9 +204,8 @@ impl RulePool {
         }
     }
 
-    #[must_use]
-    pub(crate) fn params(&self, id: ParamsId) -> MetadataParams {
-        self.params[id.0 as usize]
+    pub(crate) fn params(&self, id: ParamsId) -> InternalResult<MetadataParams> {
+        self.params.at(id.0, "metadata of a rule").copied()
     }
 
     pub(crate) fn push_params(&mut self, params: MetadataParams) -> ParamsId {
@@ -215,18 +214,14 @@ impl RulePool {
         id
     }
 
-    pub(crate) fn set_params(&mut self, id: ParamsId, params: MetadataParams) {
-        self.params[id.0 as usize] = params;
-    }
-
     fn metadata_with(&mut self, content: RuleId, f: impl FnOnce(&mut MetadataParams)) -> RuleId {
-        if let Rule::Metadata { params, .. } = self.node(content) {
-            let mut p = self.params(params);
-            if !p.is_token {
-                f(&mut p);
-                self.set_params(params, p);
-                return content;
-            }
+        // A rule that does not exist is an error for the one who reads it.
+        if let Some(Rule::Metadata { params, .. }) = self.nodes.get(content.index())
+            && let Some(p) = self.params.get_mut(params.0 as usize)
+            && !p.is_token
+        {
+            f(p);
+            return content;
         }
         let mut p = MetadataParams::default();
         f(&mut p);
@@ -309,21 +304,30 @@ impl RulePool {
 
     /// Flatten nested choices and de-dup structurally, keeping a `Choice` node
     /// event for a single element
-    pub(crate) fn choice(&mut self, ids: &[RuleId]) -> RuleId {
+    pub(crate) fn choice(&mut self, ids: &[RuleId]) -> InternalResult<RuleId> {
         let mut elements: Vec<RuleId> = Vec::with_capacity(ids.len());
+        self.push_alternatives(ids, &mut elements)?;
+        let range = self.push_children(&elements);
+        Ok(self.push_node(Rule::Choice(range)))
+    }
+
+    /// Add the alternatives in `ids` to `elements`. Nested choices are taken
+    /// apart, and an alternative that `elements` has already is left out.
+    pub(crate) fn push_alternatives(
+        &self,
+        ids: &[RuleId],
+        elements: &mut Vec<RuleId>,
+    ) -> InternalResult<()> {
         let mut stack: Vec<RuleId> = Vec::with_capacity(ids.len());
         stack.extend(ids.iter().rev());
         while let Some(id) = stack.pop() {
-            if let Rule::Choice(range) = self.node(id) {
-                let base = stack.len();
-                stack.extend_from_slice(self.child_slice(range));
-                stack[base..].reverse();
-            } else if !elements.iter().any(|&e| self.subtree_eq(e, id)) {
+            if let Rule::Choice(range) = self.node(id)? {
+                stack.extend(self.child_slice(range)?.iter().rev());
+            } else if !try_any(&*elements, |&other| self.subtree_eq(other, id))? {
                 elements.push(id);
             }
         }
-        let range = self.push_children(&elements);
-        self.push_node(Rule::Choice(range))
+        Ok(())
     }
 
     pub(crate) fn reserved(&mut self, content: RuleId, ctx: StrId) -> RuleId {
@@ -347,13 +351,12 @@ impl RulePool {
         self.str_pool
     }
 
-    #[must_use]
-    pub(crate) fn subtree_hash(&self, root: RuleId) -> u64 {
+    pub(crate) fn subtree_hash(&self, root: RuleId) -> InternalResult<u64> {
         use std::hash::{Hash, Hasher};
         let mut hasher = rustc_hash::FxHasher::default();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
-            let node = self.node(id);
+            let node = self.node(id)?;
             std::mem::discriminant(&node).hash(&mut hasher);
             match node {
                 Rule::Blank | Rule::Eof => {}
@@ -368,13 +371,11 @@ impl RulePool {
                 }
                 Rule::Seq(range) | Rule::Choice(range) => {
                     hasher.write_u32(range.len);
-                    let base = stack.len();
-                    stack.extend_from_slice(self.child_slice(range));
-                    stack[base..].reverse();
+                    stack.extend(self.child_slice(range)?.iter().rev());
                 }
                 Rule::Repeat(inner) => stack.push(inner),
                 Rule::Metadata { params, rule } => {
-                    let p = self.params(params);
+                    let p = self.params(params)?;
                     (p.precedence, p.associativity, p.dynamic_precedence).hash(&mut hasher);
                     p.alias.map(|a| (a.value, a.is_named)).hash(&mut hasher);
                     (p.field, p.is_token, p.is_main_token).hash(&mut hasher);
@@ -386,77 +387,78 @@ impl RulePool {
                 }
             }
         }
-        hasher.finish()
+        Ok(hasher.finish())
     }
 
-    pub(crate) fn subtree_eq(&self, a: RuleId, b: RuleId) -> bool {
+    pub(crate) fn subtree_eq(&self, a: RuleId, b: RuleId) -> InternalResult<bool> {
         let mut stack = vec![(a, b)];
         while let Some((a, b)) = stack.pop() {
-            match (self.node(a), self.node(b)) {
+            match (self.node(a)?, self.node(b)?) {
                 (Rule::Blank, Rule::Blank) | (Rule::Eof, Rule::Eof) => {}
                 (Rule::String(x), Rule::String(y))
                 | (Rule::NamedSymbol(x), Rule::NamedSymbol(y)) => {
                     if x != y {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 (Rule::Pattern(p1, f1), Rule::Pattern(p2, f2)) => {
                     if p1 != p2 || f1 != f2 {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 (n1 @ Rule::Sym { .. }, n2 @ Rule::Sym { .. }) => {
                     if n1 != n2 {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 (Rule::Seq(r1), Rule::Seq(r2)) | (Rule::Choice(r1), Rule::Choice(r2)) => {
                     if r1.len != r2.len {
-                        return false;
+                        return Ok(false);
                     }
                     stack.extend(
-                        self.child_slice(r1)
+                        self.child_slice(r1)?
                             .iter()
                             .copied()
-                            .zip(self.child_slice(r2).iter().copied()),
+                            .zip(self.child_slice(r2)?.iter().copied()),
                     );
                 }
                 (Rule::Repeat(i1), Rule::Repeat(i2)) => stack.push((i1, i2)),
                 #[rustfmt::skip]
                 (Rule::Metadata { params: p1, rule: r1 }, Rule::Metadata { params: p2, rule: r2 }) => {
-                    if self.params(p1) != self.params(p2) {
-                        return false;
+                    if self.params(p1)? != self.params(p2)? {
+                        return Ok(false);
                     }
                     stack.push((r1, r2));
                 }
                 (Rule::Reserved { rule: r1, ctx: c1 }, Rule::Reserved { rule: r2, ctx: c2 }) => {
                     if c1 != c2 {
-                        return false;
+                        return Ok(false);
                     }
                     stack.push((r1, r2));
                 }
-                _ => return false,
+                _ => return Ok(false),
             }
         }
-        true
+        Ok(true)
     }
 
     /// Whether the subtree at `id` can only match the empty string.
-    pub(crate) fn subtree_matches_empty_str(&self, id: RuleId) -> bool {
-        match self.node(id) {
-            Rule::String(sid) => self.resolve(sid).is_empty(),
+    pub(crate) fn subtree_matches_empty_str(&self, id: RuleId) -> InternalResult<bool> {
+        match self.node(id)? {
+            Rule::String(sid) => Ok(self.resolve(sid).is_empty()),
             Rule::Metadata { rule, .. } | Rule::Repeat(rule) | Rule::Reserved { rule, .. } => {
                 self.subtree_matches_empty_str(rule)
             }
-            Rule::Choice(range) => self
-                .child_slice(range)
-                .iter()
-                .any(|&c| self.subtree_matches_empty_str(c)),
-            Rule::Seq(range) => self
-                .child_slice(range)
-                .iter()
-                .all(|&c| self.subtree_matches_empty_str(c)),
-            _ => false,
+            Rule::Choice(range) => try_any(self.child_slice(range)?, |&child| {
+                self.subtree_matches_empty_str(child)
+            }),
+            Rule::Seq(range) => {
+                let can_match_more = try_any(self.child_slice(range)?, |&child| {
+                    Ok(!self.subtree_matches_empty_str(child)?)
+                })?;
+                Ok(!can_match_more)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -468,19 +470,23 @@ impl RulePool {
     ///
     /// For example, if we have an external rule **and** a normal rule both called `foo`,
     /// `foo` should not be thought of as directly used unless it's used within another rule.
-    pub(crate) fn rule_is_referenced(&self, id: RuleId, target: StrId, is_external: bool) -> bool {
-        match self.node(id) {
-            Rule::NamedSymbol(name) => name == target && !is_external,
-            Rule::Choice(range) | Rule::Seq(range) => self
-                .child_slice(range)
-                .iter()
-                .any(|&c| self.rule_is_referenced(c, target, false)),
+    pub(crate) fn rule_is_referenced(
+        &self,
+        id: RuleId,
+        target: StrId,
+        is_external: bool,
+    ) -> InternalResult<bool> {
+        match self.node(id)? {
+            Rule::NamedSymbol(name) => Ok(name == target && !is_external),
+            Rule::Choice(range) | Rule::Seq(range) => try_any(self.child_slice(range)?, |&child| {
+                self.rule_is_referenced(child, target, false)
+            }),
             Rule::Metadata { rule, .. } | Rule::Reserved { rule, .. } => {
                 self.rule_is_referenced(rule, target, is_external)
             }
             Rule::Repeat(inner) => self.rule_is_referenced(inner, target, false),
             Rule::Blank | Rule::Eof | Rule::String(_) | Rule::Pattern(..) | Rule::Sym { .. } => {
-                false
+                Ok(false)
             }
         }
     }
@@ -493,24 +499,25 @@ impl RulePool {
         id: RuleId,
         skip_top_level: bool,
         out: &mut Vec<StrId>,
-    ) {
-        match self.node(id) {
+    ) -> InternalResult<()> {
+        match self.node(id)? {
             Rule::NamedSymbol(name) => {
                 if !skip_top_level {
                     out.push(name);
                 }
             }
             Rule::Choice(range) | Rule::Seq(range) => {
-                for &c in self.child_slice(range) {
-                    self.collect_referenced_ids(c, false, out);
+                for &c in self.child_slice(range)? {
+                    self.collect_referenced_ids(c, false, out)?;
                 }
             }
             Rule::Metadata { rule, .. } | Rule::Reserved { rule, .. } => {
-                self.collect_referenced_ids(rule, skip_top_level, out);
+                self.collect_referenced_ids(rule, skip_top_level, out)?;
             }
-            Rule::Repeat(inner) => self.collect_referenced_ids(inner, false, out),
+            Rule::Repeat(inner) => self.collect_referenced_ids(inner, false, out)?,
             Rule::Blank | Rule::Eof | Rule::String(_) | Rule::Pattern(..) | Rule::Sym { .. } => {}
         }
+        Ok(())
     }
 }
 
@@ -616,11 +623,30 @@ impl TokenSet {
         SetBitsIter::new(self.terminal_bits.as_slice()).map(Symbol::terminal)
     }
 
+    /// A set of these symbols, which must be tokens.
+    pub(crate) fn from_tokens(tokens: impl IntoIterator<Item = Symbol>) -> InternalResult<Self> {
+        let mut result = Self::new();
+        for token in tokens {
+            result.insert(token)?;
+        }
+        Ok(result)
+    }
+
+    /// The set of the first `count` terminals.
+    pub(crate) fn all_terminals(count: usize) -> Self {
+        let mut result = Self::with_capacity(count, 0);
+        for index in 0..count {
+            result.insert_terminal(index);
+        }
+        result
+    }
+
+    /// Whether the set has this symbol. A non-terminal is in no set.
     #[inline]
     #[must_use]
     pub(crate) fn contains(&self, symbol: Symbol) -> bool {
         match symbol.kind {
-            SymbolType::NonTerminal => panic!("Cannot store non-terminals in a TokenSet"),
+            SymbolType::NonTerminal => false,
             SymbolType::Terminal => self.terminal_bits.contains(symbol.index as usize),
             SymbolType::External => self.external_bits.contains(symbol.index as usize),
             SymbolType::End => self.eof,
@@ -641,26 +667,29 @@ impl TokenSet {
         self.terminal_bits.as_slice()
     }
 
-    pub(crate) fn insert(&mut self, other: Symbol) {
-        let vec = match other.kind {
-            SymbolType::NonTerminal => panic!("Cannot store non-terminals in a TokenSet"),
-            SymbolType::Terminal => &mut self.terminal_bits,
-            SymbolType::External => &mut self.external_bits,
-            SymbolType::End => {
-                self.eof = true;
-                return;
-            }
-            SymbolType::EndOfNonTerminalExtra => {
-                self.end_of_nonterminal_extra = true;
-                return;
-            }
-        };
-        vec.insert(other.index as usize);
+    pub(crate) fn insert_terminal(&mut self, index: usize) {
+        self.terminal_bits.insert(index);
     }
 
+    pub(crate) fn insert(&mut self, other: Symbol) -> InternalResult<()> {
+        match other.kind {
+            SymbolType::NonTerminal => {
+                return Err(InternalError::Broken(
+                    "a non-terminal is in a set of tokens",
+                ));
+            }
+            SymbolType::Terminal => self.insert_terminal(other.index as usize),
+            SymbolType::External => self.external_bits.insert(other.index as usize),
+            SymbolType::End => self.eof = true,
+            SymbolType::EndOfNonTerminalExtra => self.end_of_nonterminal_extra = true,
+        }
+        Ok(())
+    }
+
+    /// Returns whether the symbol was in the set.
     pub(crate) fn remove(&mut self, other: Symbol) -> bool {
         let vec = match other.kind {
-            SymbolType::NonTerminal => panic!("Cannot store non-terminals in a TokenSet"),
+            SymbolType::NonTerminal => return false,
             SymbolType::Terminal => &mut self.terminal_bits,
             SymbolType::External => &mut self.external_bits,
             SymbolType::End => {
@@ -719,16 +748,6 @@ impl TokenSet {
         }
         result |= self.insert_all_terminals(other);
         result |= self.insert_all_externals(other);
-        result
-    }
-}
-
-impl FromIterator<Symbol> for TokenSet {
-    fn from_iter<T: IntoIterator<Item = Symbol>>(iter: T) -> Self {
-        let mut result = Self::new();
-        for symbol in iter {
-            result.insert(symbol);
-        }
         result
     }
 }

@@ -3,8 +3,9 @@ use thiserror::Error;
 
 use crate::tree_sitter_tables::{
     grammars::{InputGrammar, Variable, VariableType},
+    lookup::{InternalError, InternalResult, Lookup},
     prepare_grammar::extract_tokens::ExtractedGrammarMeta,
-    rules::{Rule, RuleId, RulePool, Symbol, SymbolType},
+    rules::{Rule, RuleId, RuleIdRange, RulePool, Symbol, SymbolType},
     strpool::{StrId, StrPool},
 };
 
@@ -24,8 +25,12 @@ enum Task {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("Rule `{0}` contains a repetition that can match the empty string at end of input")]
-pub(crate) struct ExpandRepeatsError(pub String);
+pub(crate) enum ExpandRepeatsError {
+    #[error("Rule `{0}` contains a repetition that can match the empty string at end of input")]
+    EmptyAtEnd(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
+}
 
 impl Expander {
     /// Post-order repeat expansion over one root. Children expand first, and `Reserved`
@@ -41,7 +46,7 @@ impl Expander {
         self.stack.push(Task::Visit(root));
         'walk: while let Some(task) = self.stack.pop() {
             match task {
-                Task::Visit(id) => match pool.node(id) {
+                Task::Visit(id) => match pool.node(id)? {
                     Rule::Repeat(content) => {
                         self.stack.push(Task::Expand { id, content });
                         self.stack.push(Task::Visit(content));
@@ -49,27 +54,26 @@ impl Expander {
                     // For choices, sequences, and metadata, descend into the child rules,
                     // replacing any nested repetitions.
                     Rule::Seq(range) | Rule::Choice(range) => {
-                        let base = self.stack.len();
-                        for &c in pool.child_slice(range) {
-                            self.stack.push(Task::Visit(c));
-                        }
-                        self.stack[base..].reverse();
+                        let children = pool.child_slice(range)?.iter().rev();
+                        self.stack.extend(children.map(|&c| Task::Visit(c)));
                     }
                     Rule::Metadata { rule, .. } => self.stack.push(Task::Visit(rule)),
                     _ => {} // For primitive rules, don't change anything.
                 },
                 Task::Expand { id, content } => {
-                    let width = self.zero_width.eval(pool, content);
+                    let width = self.zero_width.eval(pool, content)?;
                     if width.eof_nullable {
-                        return Err(ExpandRepeatsError(pool.resolve(var_name).to_string()));
+                        return Err(ExpandRepeatsError::EmptyAtEnd(
+                            pool.resolve(var_name).to_string(),
+                        ));
                     }
                     // For repetitions, introduce an auxiliary rule that contains the
                     // repeated content, but can also contain a recursive binary tree structure.
-                    let hash = pool.subtree_hash(content);
+                    let hash = pool.subtree_hash(content)?;
                     if let Some(candidates) = self.memo.get(&hash) {
                         for &(node, symbol) in candidates {
-                            if pool.subtree_eq(node, content) {
-                                pool.set_node(id, Rule::from(symbol));
+                            if pool.subtree_eq(node, content)? {
+                                pool.set_node(id, Rule::from(symbol))?;
                                 continue 'walk;
                             }
                         }
@@ -83,9 +87,9 @@ impl Expander {
                     let symbol = Symbol::non_terminal(self.preceding + self.aux.len());
                     self.zero_width.push_variable(width);
                     self.memo.entry(hash).or_default().push((content, symbol));
-                    let root = wrap_in_binary_tree(pool, symbol, content);
+                    let root = wrap_in_binary_tree(pool, symbol, content)?;
                     self.aux.push(Variable { name, root });
-                    pool.set_node(id, Rule::from(symbol));
+                    pool.set_node(id, Rule::from(symbol))?;
                 }
             }
         }
@@ -136,7 +140,7 @@ impl ZeroWidth {
     /// changes nothing. Starting there prevents a cycle from marking itself. A rule
     /// that reaches itself reads back  "matches nothing", so flags are only set by
     /// a path that truly matches zero width.
-    fn new(pool: &RulePool, variables: &[Variable]) -> Self {
+    fn new(pool: &RulePool, variables: &[Variable]) -> InternalResult<Self> {
         let mut this = Self {
             by_variable: vec![Width::default(); variables.len()],
             stack: Vec::new(),
@@ -145,14 +149,14 @@ impl ZeroWidth {
         loop {
             let mut changed = false;
             for (i, v) in variables.iter().enumerate() {
-                let width = this.eval(pool, v.root);
-                changed |= this.by_variable[i].merge(width);
+                let width = this.eval(pool, v.root)?;
+                changed |= this.by_variable.at_mut(i, "rule")?.merge(width);
             }
             if !changed {
                 break;
             }
         }
-        this
+        Ok(this)
     }
 
     /// Record the width of a newly created auxiliary rule.
@@ -161,16 +165,16 @@ impl ZeroWidth {
     }
 
     /// Post-order walk of the subtree at `root`, combining children into their parent.
-    fn eval(&mut self, pool: &RulePool, root: RuleId) -> Width {
+    fn eval(&mut self, pool: &RulePool, root: RuleId) -> InternalResult<Width> {
         self.stack.clear();
         self.values.clear();
         self.stack.push(Visit::Enter(root));
         while let Some(step) = self.stack.pop() {
             match step {
-                Visit::Enter(id) => match pool.node(id) {
+                Visit::Enter(id) => match pool.node(id)? {
                     Rule::Seq(range) | Rule::Choice(range) => {
                         self.stack.push(Visit::Exit(id));
-                        for &c in pool.child_slice(range) {
+                        for &c in pool.child_slice(range)? {
                             self.stack.push(Visit::Enter(c));
                         }
                     }
@@ -218,7 +222,11 @@ impl ZeroWidth {
                             SymbolType::Terminal => Width::default(),
                             // Lookahead marker that `build_parse_table` inserts for nonterminal
                             // extras _after_ this pass runs.
-                            SymbolType::EndOfNonTerminalExtra => unreachable!(),
+                            SymbolType::EndOfNonTerminalExtra => {
+                                return Err(InternalError::Broken(
+                                    "a rule has the symbol for the end of an extra rule",
+                                ));
+                            }
                         };
                         self.values.push(width);
                     }
@@ -227,24 +235,26 @@ impl ZeroWidth {
                     // lexical grammar) rules are walked here.
                     Rule::Pattern(..)
                     // `intern_symbols` resolves every `NamedSymbol` to a `Sym`
-                    | Rule::NamedSymbol(_) => unreachable!(),
+                    | Rule::NamedSymbol(_) => {
+                        return Err(InternalError::Broken(
+                            "a rule still has a pattern or a name in it",
+                        ));
+                    }
                 },
-                Visit::Exit(id) => match pool.node(id) {
+                Visit::Exit(id) => match pool.node(id)? {
                     Rule::Choice(range) => {
-                        let base = self.values.len() - range.len as usize;
                         let mut width = Width::default();
-                        for child in self.values.drain(base..) {
+                        for child in self.values.drain(self.children_start(range)?..) {
                             width.nullable |= child.nullable;
                             width.eof_nullable |= child.eof_nullable;
                         }
                         self.values.push(width);
                     }
                     Rule::Seq(range) => {
-                        let base = self.values.len() - range.len as usize;
                         let mut nullable = true; // matches empty iff every element does
                         let mut any_eof = false; // matches eof if any element does
                         let mut all_zero_width = true; // every element matches empty or via `eof()`
-                        for child in self.values.drain(base..) {
+                        for child in self.values.drain(self.children_start(range)?..) {
                             nullable &= child.nullable;
                             any_eof |= child.eof_nullable;
                             all_zero_width &= child.nullable || child.eof_nullable;
@@ -267,36 +277,43 @@ impl ZeroWidth {
                     Rule::Repeat(_) | Rule::Metadata { .. } | Rule::Reserved { .. } => {}
                     // Every other rule is a leaf. `Enter` pushed its width directly and
                     // never queued an `Exit`.
-                    _ => unreachable!(),
+                    _ => {
+                        return Err(InternalError::Broken("a rule without parts has parts"));
+                    }
                 },
             }
         }
-        self.values.pop().unwrap_or_default()
+        self.values
+            .pop()
+            .ok_or(InternalError::Broken("a rule has no width"))
+    }
+
+    /// Where the widths of these children, which are the last ones, start in `values`.
+    fn children_start(&self, children: RuleIdRange) -> InternalResult<usize> {
+        self.values
+            .len()
+            .checked_sub(children.len as usize)
+            .ok_or(InternalError::Broken("a part of a rule has no width"))
     }
 }
 
 /// Build a repeat aux body of `choice(seq(sym, sym), inner)`
-fn wrap_in_binary_tree(pool: &mut RulePool, symbol: Symbol, inner: RuleId) -> RuleId {
+fn wrap_in_binary_tree(
+    pool: &mut RulePool,
+    symbol: Symbol,
+    inner: RuleId,
+) -> InternalResult<RuleId> {
     let s1 = pool.push_node(Rule::from(symbol));
     let s2 = pool.push_node(Rule::from(symbol));
     let range = pool.push_children(&[s1, s2]);
     let seq = pool.push_node(Rule::Seq(range));
     let mut elements = vec![seq];
-    let mut stack = vec![inner];
-    while let Some(id) = stack.pop() {
-        if let Rule::Choice(range) = pool.node(id) {
-            let base = stack.len();
-            stack.extend_from_slice(pool.child_slice(range));
-            stack[base..].reverse();
-        } else if !elements.iter().any(|&e| pool.subtree_eq(e, id)) {
-            elements.push(id);
-        }
-    }
+    pool.push_alternatives(&[inner], &mut elements)?;
     if elements.len() == 1 {
-        elements[0]
+        Ok(seq)
     } else {
         let range = pool.push_children(&elements);
-        pool.push_node(Rule::Choice(range))
+        Ok(pool.push_node(Rule::Choice(range)))
     }
 }
 
@@ -306,29 +323,32 @@ pub(super) fn expand_repeats(
 ) -> Result<(), ExpandRepeatsError> {
     let mut expander = Expander {
         preceding: grammar.variables.len(),
-        zero_width: ZeroWidth::new(&grammar.pool, &grammar.variables),
+        zero_width: ZeroWidth::new(&grammar.pool, &grammar.variables)?,
         ..Default::default()
     };
     for i in 0..grammar.variables.len() {
-        let Variable { name, root } = grammar.variables[i];
+        let Variable { name, root } = *grammar.variables.at(i, "rule")?;
         let mut aux_repeat_count = 0;
 
         // A hidden variable with a top level repetition becomes its own recursive binary
         // tree instead of gaining an auxiliary rule, and can no longer be inlined.
-        if meta.kinds[i] == VariableType::Hidden
-            && let Rule::Repeat(content) = grammar.pool.node(root)
+        let kind = meta.kinds.at_mut(i, "rule")?;
+        if *kind == VariableType::Hidden
+            && let Rule::Repeat(content) = grammar.pool.node(root)?
         {
             if expander
                 .zero_width
-                .eval(&grammar.pool, content)
+                .eval(&grammar.pool, content)?
                 .eof_nullable
             {
-                return Err(ExpandRepeatsError(grammar.pool.resolve(name).to_string()));
+                return Err(ExpandRepeatsError::EmptyAtEnd(
+                    grammar.pool.resolve(name).to_string(),
+                ));
             }
             expander.expand_root(&mut grammar.pool, content, name, &mut aux_repeat_count)?;
-            grammar.variables[i].root =
-                wrap_in_binary_tree(&mut grammar.pool, Symbol::non_terminal(i), content);
-            meta.kinds[i] = VariableType::Auxiliary;
+            grammar.variables.at_mut(i, "rule")?.root =
+                wrap_in_binary_tree(&mut grammar.pool, Symbol::non_terminal(i), content)?;
+            *kind = VariableType::Auxiliary;
             meta.inline.retain(|s| *s != Symbol::non_terminal(i));
             continue;
         }
@@ -363,7 +383,7 @@ mod tests {
                     let t = term(&mut pool, 12);
                     pool.repeat(t)
                 };
-                pool.choice(&[r1, r2])
+                pool.choice(&[r1, r2]).unwrap()
             };
             let b = term(&mut pool, 13);
             pool.seq(&[a, ch, b])
@@ -396,11 +416,16 @@ mod tests {
             let (a, b) = (term(pool, 10), term(pool, 13));
             let ch = {
                 let (x, y) = (non_term(pool, 1), non_term(pool, 2));
-                pool.choice(&[x, y])
+                pool.choice(&[x, y]).unwrap()
             };
             pool.seq(&[a, ch, b])
         };
-        assert!(grammar.pool.subtree_eq(grammar.variables[0].root, e0));
+        assert!(
+            grammar
+                .pool
+                .subtree_eq(grammar.variables[0].root, e0)
+                .unwrap()
+        );
 
         // rule0_repeat1: choice(seq(nt1, nt1), terminal(11))
         let e1 = {
@@ -410,9 +435,14 @@ mod tests {
                 p.seq(&[x, y])
             };
             let t = term(p, 11);
-            p.choice(&[sq, t])
+            p.choice(&[sq, t]).unwrap()
         };
-        assert!(grammar.pool.subtree_eq(grammar.variables[1].root, e1));
+        assert!(
+            grammar
+                .pool
+                .subtree_eq(grammar.variables[1].root, e1)
+                .unwrap()
+        );
 
         // rule0_repeat2: choice(seq(nt2, nt2), terminal(12))
         let e2 = {
@@ -422,9 +452,14 @@ mod tests {
                 p.seq(&[x, y])
             };
             let t = term(p, 12);
-            p.choice(&[sq, t])
+            p.choice(&[sq, t]).unwrap()
         };
-        assert!(grammar.pool.subtree_eq(grammar.variables[2].root, e2));
+        assert!(
+            grammar
+                .pool
+                .subtree_eq(grammar.variables[2].root, e2)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -448,7 +483,7 @@ mod tests {
                 };
                 pool.seq(&[t, r])
             };
-            pool.choice(&[s1, s2])
+            pool.choice(&[s1, s2]).unwrap()
         };
         let r1 = {
             let t = term(&mut pool, 3);
@@ -491,16 +526,16 @@ mod tests {
                 let (t, n) = (term(p, 2), non_term(p, 2));
                 p.seq(&[t, n])
             };
-            p.choice(&[s1, s2])
+            p.choice(&[s1, s2]).unwrap()
         };
-        assert!(g.pool.subtree_eq(g.variables[0].root, e0));
+        assert!(g.pool.subtree_eq(g.variables[0].root, e0).unwrap());
         // rule1: seq(t3, nt2)
         let e1 = {
             let p = &mut g.pool;
             let (t, n) = (term(p, 3), non_term(p, 2));
             p.seq(&[t, n])
         };
-        assert!(g.pool.subtree_eq(g.variables[1].root, e1));
+        assert!(g.pool.subtree_eq(g.variables[1].root, e1).unwrap());
         // rule0_repeat1: choice(seq(nt2, nt2), terminal(4))
         let e2 = {
             let p = &mut g.pool;
@@ -509,9 +544,9 @@ mod tests {
                 p.seq(&[x, y])
             };
             let t = term(p, 4);
-            p.choice(&[sq, t])
+            p.choice(&[sq, t]).unwrap()
         };
-        assert!(g.pool.subtree_eq(g.variables[2].root, e2));
+        assert!(g.pool.subtree_eq(g.variables[2].root, e2).unwrap());
     }
 
     #[test]
@@ -560,7 +595,7 @@ mod tests {
             let (t, n) = (term(p, 10), non_term(p, 2));
             p.seq(&[t, n])
         };
-        assert!(g.pool.subtree_eq(g.variables[0].root, e0));
+        assert!(g.pool.subtree_eq(g.variables[0].root, e0).unwrap());
         // rule0_repeat2 (outer): choice(seq(nt2, nt2), seq(terminal(11), nt1))
         let e2 = {
             let p = &mut g.pool;
@@ -572,9 +607,9 @@ mod tests {
                 let (t, n) = (term(p, 11), non_term(p, 1));
                 p.seq(&[t, n])
             };
-            p.choice(&[sq1, sq2])
+            p.choice(&[sq1, sq2]).unwrap()
         };
-        assert!(g.pool.subtree_eq(g.variables[2].root, e2));
+        assert!(g.pool.subtree_eq(g.variables[2].root, e2).unwrap());
     }
 
     #[test]
@@ -587,7 +622,7 @@ mod tests {
         let r1 = {
             let ch = {
                 let (a, b) = (term(&mut pool, 11), term(&mut pool, 12));
-                pool.choice(&[a, b])
+                pool.choice(&[a, b]).unwrap()
             };
             pool.repeat(ch)
         };
@@ -613,7 +648,7 @@ mod tests {
 
         // rule0: non_terminal(1) (unchanged)
         assert_eq!(
-            g.pool.node(g.variables[0].root),
+            g.pool.node(g.variables[0].root).unwrap(),
             Rule::Sym {
                 kind: SymbolType::NonTerminal,
                 index: 1
@@ -628,9 +663,9 @@ mod tests {
                 p.seq(&[x, y])
             };
             let (a, b) = (term(p, 11), term(p, 12));
-            p.choice(&[sq, a, b])
+            p.choice(&[sq, a, b]).unwrap()
         };
-        assert!(g.pool.subtree_eq(g.variables[1].root, e1));
+        assert!(g.pool.subtree_eq(g.variables[1].root, e1).unwrap());
     }
 
     #[test]
@@ -657,7 +692,7 @@ mod tests {
         };
         assert_eq!(
             expand_repeats(&mut grammar, &mut meta).unwrap_err(),
-            ExpandRepeatsError("rule0".to_string())
+            ExpandRepeatsError::EmptyAtEnd("rule0".to_string())
         );
     }
 

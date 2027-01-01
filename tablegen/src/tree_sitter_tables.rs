@@ -7,8 +7,8 @@
 //! them, also for text with mistakes. [`LanguageTables::to_rust`] writes them as
 //! Rust source for the `adze-engine` crate.
 //!
-//! The modules below, except `layout`, `lexer` and `emit`, are a port of
-//! `tree-sitter-generate` 0.27.3 by Max Brunsfeld, Amaan Qureshi and
+//! The modules below, except `layout`, `lexer`, `lookup` and `emit`, are a port
+//! of `tree-sitter-generate` 0.27.3 by Max Brunsfeld, Amaan Qureshi and
 //! contributors, which has the MIT license. See `LICENSE-TREE-SITTER`.
 //!
 //! A class such as `\p{L}` has the characters that the Unicode version of the
@@ -29,6 +29,7 @@ mod emit;
 mod grammars;
 mod layout;
 mod lexer;
+mod lookup;
 mod nfa;
 mod node_types;
 mod parse_grammar;
@@ -82,7 +83,8 @@ pub fn generate(
         &grammar.syntax_grammar,
         &grammar.default_aliases,
         &variable_info,
-    );
+    )
+    .map_err(GenerateErrorKind::from)?;
     let tables = build_tables::build_tables(
         &grammar.syntax_grammar,
         &grammar.lexical_grammar,
@@ -112,6 +114,7 @@ enum GenerateErrorKind {
     Supertype(#[from] node_types::VariableInfoError),
     Tables(#[from] build_tables::ParseTableBuilderError),
     Layout(#[from] layout::LayoutError),
+    Internal(#[from] lookup::InternalError),
 }
 
 /// A remark about a part of a grammar that has no effect.
@@ -182,5 +185,39 @@ impl std::fmt::Display for Diagnostic {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grammar_without_rules_is_an_error() {
+        let error = generate(r#"{"name": "a", "rules": {}}"#, None).unwrap_err();
+        assert_eq!(error.to_string(), "A grammar must have at least one rule.");
+    }
+
+    #[test]
+    fn an_extra_rule_that_can_be_empty_is_an_error() {
+        let grammar = r##"{
+            "name": "a",
+            "rules": {
+                "start": {"type": "STRING", "value": "x"},
+                "comment": {"type": "CHOICE", "members": [
+                    {"type": "SEQ", "members": []},
+                    {"type": "SEQ", "members": [
+                        {"type": "STRING", "value": "#"},
+                        {"type": "STRING", "value": "!"}
+                    ]}
+                ]}
+            },
+            "extras": [{"type": "SYMBOL", "name": "comment"}]
+        }"##;
+        let error = generate(grammar, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The extra rule `comment` matches the empty string, which is not allowed."
+        );
     }
 }

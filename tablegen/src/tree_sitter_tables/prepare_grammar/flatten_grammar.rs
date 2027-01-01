@@ -5,6 +5,7 @@ use crate::tree_sitter_tables::{
     grammars::{
         InputGrammar, Production, ProductionStep, ProductionStore, SyntaxGrammar, SyntaxVariable,
     },
+    lookup::{InternalError, InternalResult, Lookup},
     prepare_grammar::extract_tokens::ExtractedGrammarMeta,
     rules::{
         Alias, Associativity, Precedence, Rule, RuleId, RulePool, Symbol, SymbolType, TokenSet,
@@ -32,6 +33,8 @@ unless they are used only as the grammar's start rule.
     RecursiveInline(String),
     #[error("Rule `{0}` has no reachable productions.")]
     NoReachableProductions(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -81,11 +84,11 @@ impl ChoiceCursor {
     /// Find the latest path that we can advance and discard every decision after it.
     /// Returns whether a new path could be found.
     fn advance(&mut self) -> bool {
-        for depth in (0..self.arities.len()).rev() {
+        for (depth, &arity) in self.arities.iter().enumerate().rev() {
             let selected = self.decisions.get(depth).copied().unwrap_or(0);
-            if selected + 1 < self.arities[depth] {
-                self.decisions.resize(depth + 1, 0);
-                self.decisions[depth] = selected + 1;
+            if selected + 1 < arity {
+                self.decisions.resize(depth, 0);
+                self.decisions.push(selected + 1);
                 return true;
             }
         }
@@ -126,14 +129,11 @@ impl FlattenState {
         ));
     }
 
-    fn restore_outer_prec(&mut self, outer: Precedence) {
-        let step = self.steps.last_mut().unwrap();
-        step.set_precedence(outer);
-    }
-
-    fn restore_outer_assoc(&mut self, outer: Option<Associativity>) {
-        let step = self.steps.last_mut().unwrap();
-        step.set_associativity(outer);
+    /// The last step of the path, which the caller has just added.
+    fn last_step(&mut self) -> InternalResult<&mut ProductionStep> {
+        self.steps
+            .last_mut()
+            .ok_or(InternalError::Broken("a path through a rule has no steps"))
     }
 }
 
@@ -147,13 +147,13 @@ fn apply(
     at_end: bool,
     st: &mut FlattenState,
 ) -> FlattenGrammarResult<bool> {
-    match pool.node(node) {
+    match pool.node(node)? {
         Rule::Sym { kind, index } => {
             st.push_step(kind, index, f_ctx);
             Ok(true)
         }
         Rule::Seq(range) => {
-            let children = pool.child_slice(range);
+            let children = pool.child_slice(range)?;
             let mut did_push = false;
             for (i, &child) in children.iter().enumerate() {
                 did_push |= apply(
@@ -177,7 +177,9 @@ fn apply(
                 return Ok(false);
             }
             let selected = st.choices.select(range.len);
-            let child = pool.child_slice(range)[selected as usize];
+            let child = *pool
+                .child_slice(range)?
+                .at(selected, "alternative of a rule")?;
             apply(pool, reserved_ids, child, f_ctx, at_end, st)
         }
         Rule::Eof => {
@@ -186,7 +188,7 @@ fn apply(
             Ok(true)
         }
         Rule::Metadata { params, rule } => {
-            let params = pool.params(params);
+            let params = pool.params(params)?;
             let mut inner_ctx = f_ctx;
             if params.precedence != Precedence::None {
                 inner_ctx.prec = params.precedence;
@@ -211,10 +213,10 @@ fn apply(
             // tail the gap is the reduce and keeps the region's own value.
             if did_push && !at_end {
                 if params.precedence != Precedence::None {
-                    st.restore_outer_prec(f_ctx.prec);
+                    st.last_step()?.set_precedence(f_ctx.prec);
                 }
                 if params.associativity.is_some() {
-                    st.restore_outer_assoc(f_ctx.assoc);
+                    st.last_step()?.set_associativity(f_ctx.assoc);
                 }
             }
             Ok(did_push)
@@ -235,7 +237,7 @@ fn apply(
 /// Append the completed path as a production unless this variable already has an
 /// identical one. A path with `eof()` anywhere but the final step is discarded,
 /// since such a production could never be completed.
-fn emit(st: &mut FlattenState, out: &mut ProductionStore, prod_start: u32) -> bool {
+fn emit(st: &mut FlattenState, out: &mut ProductionStore, prod_start: u32) -> InternalResult<bool> {
     let last = st.steps.len().saturating_sub(1);
     let Some(eof_index) = st
         .steps
@@ -245,7 +247,7 @@ fn emit(st: &mut FlattenState, out: &mut ProductionStore, prod_start: u32) -> bo
         return emit_ready(st, out, prod_start, false);
     };
     if eof_index != last {
-        return false;
+        return Ok(false);
     }
     st.steps.pop();
     emit_ready(st, out, prod_start, true)
@@ -256,13 +258,13 @@ fn emit_ready(
     out: &mut ProductionStore,
     prod_start: u32,
     requires_eof_lookahead: bool,
-) -> bool {
-    for p in &out.productions[prod_start as usize..] {
+) -> InternalResult<bool> {
+    for p in out.productions.iter().skip(prod_start as usize) {
         if p.dynamic_precedence == st.dyn_prec
             && p.requires_eof_lookahead == requires_eof_lookahead
-            && out.steps[p.step_range()] == st.steps[..]
+            && out.steps_of(p)? == st.steps
         {
-            return true;
+            return Ok(true);
         }
     }
     let steps_start = out.steps.len() as u32;
@@ -273,7 +275,7 @@ fn emit_ready(
         dynamic_precedence: st.dyn_prec,
         requires_eof_lookahead,
     });
-    true
+    Ok(true)
 }
 
 pub(super) fn flatten_grammar(
@@ -308,7 +310,7 @@ pub(super) fn flatten_grammar(
                 st,
             )?;
             if !st.dead {
-                dropped_for_eof |= !emit(st, out, prod_start);
+                dropped_for_eof |= !emit(st, out, prod_start)?;
             }
             if !st.choices.advance() {
                 break;
@@ -332,23 +334,19 @@ fn check(
     meta: &ExtractedGrammarMeta,
     out: &ProductionStore,
 ) -> FlattenGrammarResult<()> {
-    for (i, &(p_start, p_end)) in out.var_prods.iter().enumerate() {
+    for (i, (v, &range)) in g.variables.iter().zip(&out.var_prods).enumerate() {
         let symbol = Symbol::non_terminal(i);
         let used = out.steps.iter().any(|s| s.symbol() == symbol);
         let inlined = meta.inline.contains(&symbol);
-        for p in &out.productions[p_start as usize..p_end as usize] {
+        for p in out.productions_in(range)? {
             if used && p.steps_len == 0 && !p.requires_eof_lookahead {
                 Err(FlattenGrammarError::EmptyString(
-                    g.pool.resolve(g.variables[i].name).to_string(),
+                    g.pool.resolve(v.name).to_string(),
                 ))?;
             }
-            if inlined
-                && out.steps[p.step_range()]
-                    .iter()
-                    .any(|s| s.symbol() == symbol)
-            {
+            if inlined && out.steps_of(p)?.iter().any(|s| s.symbol() == symbol) {
                 Err(FlattenGrammarError::RecursiveInline(
-                    g.pool.resolve(g.variables[i].name).to_string(),
+                    g.pool.resolve(v.name).to_string(),
                 ))?;
             }
         }
@@ -360,12 +358,12 @@ pub(super) fn assemble_syntax_grammar(
     g: InputGrammar,
     meta: ExtractedGrammarMeta,
     out: ProductionStore,
-) -> (SyntaxGrammar, StrPool) {
+) -> InternalResult<(SyntaxGrammar, StrPool)> {
     let mut reserved_word_sets = meta
         .reserved_sets
         .iter()
-        .map(|(_, symbols)| symbols.iter().copied().collect())
-        .collect::<Vec<_>>();
+        .map(|(_, symbols)| TokenSet::from_tokens(symbols.iter().copied()))
+        .collect::<InternalResult<Vec<_>>>()?;
     if reserved_word_sets.is_empty() {
         reserved_word_sets.push(TokenSet::default());
     }
@@ -378,7 +376,7 @@ pub(super) fn assemble_syntax_grammar(
 
     let interner = g.pool.into_interner();
 
-    (
+    Ok((
         SyntaxGrammar {
             variables,
             extra_symbols: meta.extra_symbols,
@@ -395,7 +393,7 @@ pub(super) fn assemble_syntax_grammar(
             var_prods: out.var_prods,
         },
         interner,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -417,7 +415,7 @@ mod tests {
                 let s = p.seq(&[nt3, nt4]);
                 p.prec_right(Precedence::Integer(102), s)
             };
-            let choice = p.choice(&[inner, nt5]);
+            let choice = p.choice(&[inner, nt5]).unwrap();
             let pl = {
                 let s = p.seq(&[nt2, choice, nt6]);
                 p.prec_left(Precedence::Integer(101), s)
@@ -478,7 +476,7 @@ mod tests {
                 let s = p.seq(&[nt3, nt4]);
                 p.prec_dynamic(102, s)
             };
-            let choice = p.choice(&[inner, nt5]);
+            let choice = p.choice(&[inner, nt5]).unwrap();
             let pd = {
                 let s = p.seq(&[nt2, choice, nt6]);
                 p.prec_dynamic(101, s)
@@ -573,7 +571,7 @@ mod tests {
                 p.field(n, t3)
             };
             let blank = p.blank();
-            let choice = p.choice(&[blank, f2]);
+            let choice = p.choice(&[blank, f2]).unwrap();
             p.seq(&[f1, t2, choice])
         })
         .unwrap();
@@ -704,13 +702,13 @@ mod tests {
     fn test_flatten_grammar_with_empty_choice() {
         let (grammar, interner) = flatten_named(|p| {
             let prefix = term(p, 1);
-            let empty = p.choice(&[]);
+            let empty = p.choice(&[]).unwrap();
             let tail_a = term(p, 2);
             let tail_b = term(p, 3);
-            let tail = p.choice(&[tail_a, tail_b]);
+            let tail = p.choice(&[tail_a, tail_b]).unwrap();
             let dead = p.seq(&[prefix, empty, tail]);
             let live = term(p, 4);
-            p.choice(&[dead, live])
+            p.choice(&[dead, live]).unwrap()
         })
         .unwrap();
 
@@ -722,7 +720,7 @@ mod tests {
             }]
         );
 
-        let (grammar, interner) = flatten_named(|p| p.choice(&[])).unwrap();
+        let (grammar, interner) = flatten_named(|p| p.choice(&[]).unwrap()).unwrap();
         assert_eq!(prods(&grammar, 0, &interner), [] as [ProdView; 0]);
     }
 
@@ -787,7 +785,7 @@ mod tests {
         let mut st = FlattenState::default();
         let mut out = ProductionStore::default();
         flatten_grammar(&g, &meta, &mut st, &mut out)?;
-        Ok(assemble_syntax_grammar(g, meta, out))
+        Ok(assemble_syntax_grammar(g, meta, out)?)
     }
 
     fn flatten_named(
