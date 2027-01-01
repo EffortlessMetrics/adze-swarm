@@ -287,13 +287,11 @@ fn check_ts_compat(
         let shown = shown_children(&native);
         let same = compat.kind() == native.kind_name().unwrap_or("")
             && compat.byte_range() == native.byte_range()
-            && compat.start_position().row == points.start.row
-            && compat.start_position().column == points.start.column
-            && compat.end_position().row == points.end.row
-            && compat.end_position().column == points.end.column
+            && compat.start_position() == points.start.into()
+            && compat.end_position() == points.end.into()
             && compat.is_named() == native.is_named()
             && compat.is_extra() == native.is_extra()
-            && compat.is_error() == native.is_error()
+            && compat.is_error() == (native.is_error() && !native.is_missing())
             && compat.is_missing() == native.is_missing()
             && compat.has_error() == native.has_error()
             && compat.child_count() == shown.len();

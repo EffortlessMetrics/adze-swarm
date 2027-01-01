@@ -17,16 +17,19 @@ enum Reference {
     Sum,
 }
 
-fn reference(input: &str, grammar: Reference) -> tree_sitter::Tree {
+fn reference_language(grammar: Reference) -> tree_sitter::Language {
     let entry = match grammar {
         Reference::Marked => tree_sitter_reference_marked,
         Reference::Sum => tree_sitter_reference_sum,
     };
     // SAFETY: reference.rs statically compiles both generated parsers
     // against the matching runtime header and language function signature.
-    let language = unsafe { LanguageFn::from_raw(entry) };
+    unsafe { LanguageFn::from_raw(entry) }.into()
+}
+
+fn reference(input: &str, grammar: Reference) -> tree_sitter::Tree {
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language.into()).unwrap();
+    parser.set_language(&reference_language(grammar)).unwrap();
     parser.parse(input, None).unwrap()
 }
 
@@ -47,7 +50,7 @@ fn native_view(native: AdzeNode<'_>, node: Node<'_>, source: &str) {
     assert_eq!(native.is_named(), node.is_named());
     assert_eq!(native.is_extra(), node.is_extra());
     assert_eq!(native.has_error(), node.has_error());
-    assert_eq!(native.is_error(), node.is_error());
+    assert_eq!(native.is_error() && !native.is_missing(), node.is_error());
     assert_eq!(native.is_missing(), node.is_missing());
     assert_eq!(native.field_name(), node.field_name());
     assert_eq!(native.child_count(), node.child_count());
@@ -84,7 +87,7 @@ fn check_views(doc: &AdzeDocument, language: Language, source: &str) -> Tree {
     let lang = Arc::new(language);
     let projected = Tree::from_document(lang.clone(), doc);
     let mut parser = Parser::new();
-    parser.set_language(lang).unwrap();
+    parser.set_language(&lang).unwrap();
     let direct = parser.parse(source, None).unwrap();
     for tree in [&projected, &direct] {
         native_view(doc.tree().root(), tree.root_node(), source);
@@ -164,7 +167,7 @@ fn imported_immediate_token() {
             assert_eq!(doc.outcome(), ParseOutcome::Failed);
             assert_eq!(doc.diagnostics()[0].byte_span(), span);
             let problem = native.child(index).unwrap();
-            assert!(problem.is_error());
+            assert_eq!(problem.is_error(), !span.is_empty());
             assert_eq!(problem.is_missing(), span.is_empty());
             assert_eq!(problem.byte_range(), span);
             if span.is_empty() {
@@ -355,7 +358,7 @@ macro_rules! program {
     ($module:ident, $binding:path) => {
         mod $module {
             use std::collections::HashMap;
-            use $binding::{Node, Tree};
+            use $binding::{Language, Node, Parser, Point, Tree};
 
             // The text outlives the node, and the nodes outlive the cursor.
             fn kind<'tree>(node: Node<'tree>) -> &'tree str {
@@ -367,6 +370,19 @@ macro_rules! program {
                 let children = tree.root_node().named_children(&mut cursor);
                 assert_eq!(children.len(), tree.root_node().named_child_count());
                 children.collect()
+            }
+
+            // Callers pass text and bytes, and do arithmetic with positions.
+            pub fn parse(language: &Language, text: &str) -> Tree {
+                let mut parser = Parser::new();
+                parser.set_language(language).expect("language");
+                let tree = parser.parse(text, None).unwrap();
+                let end: Point = tree.root_node().end_position();
+                assert_eq!(end, Point::new(text.lines().count() - 1, text.len()));
+                let bytes: Vec<u8> = text.bytes().collect();
+                let again = parser.parse(&bytes, Some(&tree)).unwrap();
+                assert_eq!(lines(&again), lines(&tree));
+                tree
             }
 
             pub fn lines(tree: &Tree) -> Vec<String> {
@@ -415,7 +431,8 @@ program!(through_upstream, tree_sitter);
 #[test]
 fn one_program_reads_both_trees_alike() {
     for source in ["x", "y", "x+y", "y+x"] {
-        let upstream = through_upstream::lines(&reference(source, Reference::Sum));
+        let language = reference_language(Reference::Sum);
+        let upstream = through_upstream::lines(&through_upstream::parse(&language, source));
         assert!(upstream.len() > source.len());
         for (doc, language) in [
             (
@@ -427,8 +444,12 @@ fn one_program_reads_both_trees_alike() {
                 language!(branch_yx),
             ),
         ] {
-            let tree = Tree::from_document(Arc::new(language), &doc);
-            assert_eq!(through_adze::lines(&tree), upstream, "{source}");
+            for tree in [
+                through_adze::parse(&language, source),
+                Tree::from_document(&language, &doc),
+            ] {
+                assert_eq!(through_adze::lines(&tree), upstream, "{source}");
+            }
         }
     }
 }

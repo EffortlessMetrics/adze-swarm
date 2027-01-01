@@ -95,15 +95,14 @@ returns `Result`.
 ```rust
 use adze::ts_compat::{Language, Parser};
 use downstream_demo::grammar;
-use std::sync::Arc;
 
 fn main() -> Result<(), String> {
     let mut parser = Parser::new();
-    parser.set_language(Arc::new(Language::from_generated(
+    parser.set_language(&Language::from_generated(
         grammar::GRAMMAR_NAME,
         &grammar::LANGUAGE_DESCRIPTOR_V2,
         &grammar::START_IDENTITY,
-    )?))?;
+    )?)?;
     let tree = parser.parse("1 + 2 * 3", None).ok_or("no syntax tree")?;
     let root = tree.root_node();
     assert_eq!(root.byte_range(), 0..9);
@@ -129,7 +128,7 @@ absent. The arithmetic example uses tuple variants and assumes no field names.
 | Which kind is visible, including an alias? | `kind()`, `kind_id()` |
 | Which grammar symbol produced this node? | `grammar_name()`, `grammar_id()` |
 | Is this a named or extra node? | `is_named()`, `is_extra()` |
-| Is this node an error or a missing token? | `is_error()`, `is_missing()` |
+| Is this node an error? A missing token? | `is_error()`, `is_missing()`. Only one of them is true |
 | Does this subtree contain an error? | `has_error()` |
 
 ## Error and missing nodes

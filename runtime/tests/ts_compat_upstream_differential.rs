@@ -55,7 +55,7 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
     );
     assert_eq!(node.is_named(), native.is_named(), "{}", node.kind());
     assert_eq!(node.is_extra(), native.is_extra());
-    assert_eq!(node.is_error(), native.is_error());
+    assert_eq!(node.is_error(), native.is_error() && !native.is_missing());
     assert_eq!(node.is_missing(), native.is_missing());
     assert_eq!(node.has_error(), native.has_error());
     let shown = shown_children(&native);
@@ -147,13 +147,16 @@ fn compare_paths(
 ) -> Tree {
     let projected = Tree::from_document(language.clone(), document);
     let mut parser = Parser::new();
-    parser.set_language(language.clone()).unwrap();
-    assert!(Arc::ptr_eq(parser.language().unwrap(), &language));
+    parser.set_language(&language).unwrap();
+    assert!(std::ptr::eq(
+        &parser.language().unwrap().table,
+        &language.table
+    ));
     let previous = parser.parse(old, None).unwrap();
     let fresh = parser.parse(source, None).unwrap();
     let with_old = parser.parse(source, Some(&previous)).unwrap();
     for tree in [&projected, &fresh, &with_old] {
-        assert!(std::ptr::eq(tree.language(), &*language));
+        assert!(std::ptr::eq(&tree.language().table, &language.table));
         assert_eq!(tree.has_errors(), document.tree().has_errors());
         let root = tree.root_node();
         assert_eq!(root.to_sexp(), projected.root_node().to_sexp());
@@ -202,6 +205,45 @@ fn nodes_are_keys_that_belong_to_one_document() {
 }
 
 #[test]
+fn bytes_that_are_not_utf8_keep_all_positions() {
+    // One wrong byte, and a character that is cut off.
+    for wrong in [&b"\xff"[..], b"\xe2\x82"] {
+        let source = [&b"{\"a\": 1, \"b"[..], wrong, b"c\": 22}"].concat();
+        let upstream = {
+            let mut parser = upstream::Parser::new();
+            let language = tree_sitter_json::LANGUAGE.into();
+            parser.set_language(&language).unwrap();
+            parser.parse(&source, None).unwrap()
+        };
+        let mut parser = Parser::new();
+        parser.set_language(json_language()).unwrap();
+        let tree = parser.parse(&source, None).unwrap();
+        assert!(!tree.has_errors() && !upstream.root_node().has_error());
+        let end = source.len();
+        assert_eq!(tree.root_node().byte_range(), 0..end);
+        assert_eq!(upstream.root_node().byte_range(), 0..end);
+        let at = end - 3;
+        let ours = tree.root_node().descendant_for_byte_range(at, at + 1);
+        let theirs = upstream.root_node().descendant_for_byte_range(at, at + 1);
+        let (ours, theirs) = (ours.unwrap(), theirs.unwrap());
+        assert_eq!(ours.byte_range(), theirs.byte_range());
+        assert_eq!(ours.start_position().column, theirs.start_position().column);
+        assert!(ours.utf8_text(&source).is_ok());
+        assert!(tree.root_node().utf8_text(&source).is_err());
+    }
+}
+
+#[test]
+fn a_cloned_language_shares_its_tables_until_it_changes() {
+    let language = json_language();
+    let mut copy = Language::clone(&language);
+    assert!(std::ptr::eq(&copy.table, &language.table));
+    copy.name.push_str("-2");
+    assert!(!std::ptr::eq(&copy.table, &language.table));
+    assert_eq!(copy.name, format!("{}-2", language.name));
+}
+
+#[test]
 fn debug_output_names_the_kind_and_the_place() {
     let root_debug = |source: &str| {
         let mut parser = Parser::new();
@@ -235,7 +277,7 @@ fn same_span(
             prefix.matches('\n').count(),
             prefix.rsplit('\n').next().unwrap().len(),
         );
-        assert_eq!((a.row as usize, a.column as usize), point);
+        assert_eq!((a.row, a.column), point);
         assert_eq!((b.row, b.column), point);
     }
 }
@@ -436,13 +478,13 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         assert_eq!(ts.root_node().to_sexp(), up);
         // The first error in source order. The first case has no other.
         let mut error = root;
-        while !error.is_error() {
+        while !error.is_error() && !error.is_missing() {
             error = (0..error.child_count())
                 .filter_map(|index| error.child(index))
                 .find(|child| child.is_error() || child.has_error())
                 .unwrap();
         }
-        assert!(error.is_error());
+        assert_eq!(error.is_error(), !missing);
         assert_eq!(error.is_missing(), missing);
         assert_eq!(error.byte_range(), spans[0]);
         let object = ts.root_node().named_child(0).unwrap();
@@ -452,7 +494,6 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         if missing {
             let close = object.child(object.child_count() - 1).unwrap();
             assert_eq!(close.kind(), "}");
-            // Adze also sets the error flag on a missing node.
             assert!(close.is_missing() && !close.is_error());
             same_span(source, error, close, 6..6);
         } else {
@@ -555,7 +596,7 @@ fn generated_metadata_requires_the_correct_versions_and_language() {
     // Older callers still have native lexing from the raw ABI.
     let raw = Arc::new(Language::from_ts_language("json_like", grammar::language()));
     let mut parser = Parser::new();
-    parser.set_language(raw).unwrap();
+    parser.set_language(&raw).unwrap();
     assert_eq!(
         parser.parse("{}", None).unwrap().root_node().to_sexp(),
         "(source_file (Object))"

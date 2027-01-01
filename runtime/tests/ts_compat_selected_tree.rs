@@ -10,7 +10,7 @@ use adze::{
 };
 use std::sync::Arc;
 
-fn point(row: u32, column: u32) -> Point {
+fn point(row: usize, column: usize) -> Point {
     Point { row, column }
 }
 
@@ -59,9 +59,8 @@ fn push_alias_symbol(lang: &mut Language, alias_name: &str, alias_is_named: bool
         .table
         .symbol_count
         .max(lang.table.symbol_metadata.len());
-    lang.table
-        .index_to_symbol
-        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    let symbols = lang.table.symbol_metadata.len();
+    lang.table.index_to_symbol.resize(symbols, SymbolId(0));
     lang.table.index_to_symbol[alias_symbol.0 as usize] = alias_symbol;
 
     alias_symbol
@@ -114,9 +113,7 @@ fn collect_missing_nodes<'tree>(node: Node<'tree>, missing: &mut Vec<Node<'tree>
 fn selected_tree_matrix_covers_traversal_fields_ranges_identity_and_sexp() {
     let lang = Arc::new(arithmetic_with_fields());
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::clone(&lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");
@@ -342,9 +339,7 @@ fn selected_tree_matrix_covers_alias_visible_and_raw_grammar_identity() {
     let (lang, expression_symbol, outer_alias, inner_alias) =
         arithmetic_with_nested_expression_aliases();
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let tree = parser.parse("1-2", None).expect("Parse failed");
     let root = tree.root_node();
@@ -396,7 +391,7 @@ fn selected_tree_matrix_covers_error_and_missing_node_projection() {
     );
 
     for missing in missing_nodes {
-        assert!(missing.is_error());
+        assert!(!missing.is_error());
         assert!(missing.is_missing());
         assert!(missing.has_error());
         assert_eq!(missing.start_byte(), missing.end_byte());

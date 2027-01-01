@@ -575,6 +575,32 @@ The text of `ConversionFailed` now names the type and its limits, as in
 ``number too large for `u8` (0 to 255)``. It used to be the text of the standard
 library. Match the reason, not the text.
 
+#### Tree-sitter compatible API
+
+This applies only if you use `adze::ts_compat`. The changes make code for the
+Tree-sitter Rust binding compile and behave alike.
+
+- **Positions.** `Point::row` and `Point::column` are `usize`. They used to be
+  `u32`. Remove casts such as `offset as u32` where you build a `Point`, and add
+  one where you need a `u32`. The conversion from and to a tuple uses `usize`
+  too. The positions of `adze::document` are still `u32`, and
+  `Point::from(position)` converts them.
+- **Missing nodes.** `Node::is_error()` is false for a missing node, such as the
+  brace that the parser adds in `{"a": 1`. **This still compiles.** To find every
+  mistake, ask for `node.is_error() || node.is_missing()`, or `node.has_error()`
+  for a node with everything below it. `AdzeNode::is_error()` in
+  `adze::document` is still true for both.
+- **Language.** `Parser::set_language` also takes a `&Language`, so you no longer
+  need an `Arc`. An `Arc<Language>` still works. Its error type is
+  `LanguageError`, and `?` still converts that into a `String`. `Parser::language()`
+  returns a `&Language`. A clone of a `Language` is now cheap.
+- **Trees.** `Tree::from_document` takes the same kinds of language. Where you
+  wrote `language.into()` to get an `Arc`, pass `language`.
+- **Text.** `Parser::parse` takes text or bytes, so a call with `text.into()`
+  has to name the type. A byte that is not UTF-8 counts as one unknown character.
+- **Debug output.** `{:?}` of a `Node` writes its kind and positions. Update
+  snapshots that hold the old text.
+
 #### Imported grammars
 
 Trees agree with Tree-sitter in more places, so some differ from 0.10.0. Compare

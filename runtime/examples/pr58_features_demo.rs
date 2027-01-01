@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create a simple arithmetic language for demonstration
     let language = create_demo_language()?;
     let mut parser = Parser::new();
-    parser.set_language(language)?;
+    parser.set_language(&language)?;
 
     // Demonstrate Node metadata extraction
     demonstrate_node_metadata(&mut parser)?;
@@ -201,15 +201,15 @@ fn demonstrate_incremental_parsing(parser: &mut Parser) -> Result<(), Box<dyn st
         new_end_byte: edit_start + 3, // "999" is 3 bytes
         start_position: Point {
             row: 0,
-            column: edit_start as u32,
+            column: edit_start,
         },
         old_end_position: Point {
             row: 0,
-            column: (edit_start + 1) as u32,
+            column: edit_start + 1,
         },
         new_end_position: Point {
             row: 0,
-            column: (edit_start + 3) as u32,
+            column: edit_start + 3,
         },
     };
 
