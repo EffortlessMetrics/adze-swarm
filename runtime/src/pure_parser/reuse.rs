@@ -106,6 +106,9 @@ pub(super) struct WholeParse {
     input: Vec<u8>,
     /// No syntax error was reported.
     clean: bool,
+    /// One past the last byte that decided the white space before the root,
+    /// which no node of the tree covers.
+    lead: usize,
 }
 
 impl WholeParse {
@@ -624,6 +627,10 @@ impl Parser {
         // The shortcuts report no errors, so they need a tree without any,
         // and must still honor a parse that was cancelled before it began.
         let mut root = root;
+        // A piece keeps everything before it, but the tree does not show the
+        // white space or byte order mark in front of its root.
+        let same_lead = change.start >= whole.lead
+            && language.text_start(whole.source()) == language.text_start(source);
         if whole.clean && !timeout.expired() && !self.cancelled() {
             if change.is_empty() {
                 let reused_nodes = root.reuse.as_ref().map_or(0, |r| r.nodes as usize);
@@ -635,17 +642,19 @@ impl Parser {
                 };
                 return (result, ReuseSummary { reused_nodes });
             }
-            match self.reparse_piece(language, source, root, &change, &timeout) {
-                Ok((mut root, summary)) => {
-                    self.discard_stack_iteratively();
-                    self.mark_whole(&mut root, language, context, true);
-                    let result = super::ParseResult {
-                        root: Some(root),
-                        errors: Vec::new(),
-                    };
-                    return (result, summary);
+            if same_lead {
+                match self.reparse_piece(language, source, root, &change, &timeout) {
+                    Ok((mut root, summary)) => {
+                        self.discard_stack_iteratively();
+                        self.mark_whole(&mut root, language, context, true, whole.lead);
+                        let result = super::ParseResult {
+                            root: Some(root),
+                            errors: Vec::new(),
+                        };
+                        return (result, summary);
+                    }
+                    Err(unchanged) => root = *unchanged,
                 }
-                Err(unchanged) => root = *unchanged,
             }
         }
 
@@ -772,10 +781,19 @@ impl Parser {
     ) -> super::ParseResult {
         let trusted = run.trusted;
         let clean = run.errors.is_empty();
+        let blanks = run.leading_blanks(language).iter();
+        let lead = blanks.fold(0, |lead, blank| {
+            lead.max(match blank.reuse.as_deref() {
+                Some(reuse) if reuse.ahead != u32::MAX => {
+                    blank.end_byte.saturating_add(reuse.ahead as usize)
+                }
+                _ => usize::MAX,
+            })
+        });
         let mut result = run.into_result(language, &mut kept);
         if let Some(root) = result.root.as_mut() {
             if trusted {
-                self.mark_whole(root, language, context, clean);
+                self.mark_whole(root, language, context, clean, lead);
             } else {
                 forget(root);
             }
@@ -789,6 +807,7 @@ impl Parser {
         language: &'static TSLanguage,
         context: LexContext,
         clean: bool,
+        lead: usize,
     ) {
         let Some(lexer) = self.lexer.take() else {
             return;
@@ -798,6 +817,7 @@ impl Parser {
             context,
             input: lexer.input,
             clean,
+            lead,
         });
         root.reuse
             .get_or_insert_with(|| Box::new(NodeReuse::new(NEVER, NEVER)))

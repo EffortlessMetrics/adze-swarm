@@ -151,6 +151,15 @@ Changes for the release after 0.10.0.
   gave no error. The same patterns also work in text with a syntax error, and a
   quoted token such as `"$"` is found under the name that an alias gives it
   everywhere (#876).
+- With `glr`, damaged text in an imported grammar with an external scanner no
+  longer fails without a document when the scanner gives a token without text that
+  does not fit. Unfinished Python such as `def e):` with `assert` below it, and
+  Haskell with a stray `|`, returned a `GlrRuntimeFailure` from `parse_document` and
+  `reparse`. The mistake is now what follows that token, and the text around it stays
+  in the tree (#875).
+- `pure_incremental::IncrementalParser` no longer loses text that is typed in front
+  of the blank lines at the start of a file, or misses a byte order mark that an
+  edit adds or removes there, in imported grammars (#879).
 - With `glr`, `validate_fields` and `validate_children` accept a valid document
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees

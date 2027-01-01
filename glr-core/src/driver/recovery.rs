@@ -636,9 +636,14 @@ impl Driver<'_> {
             };
 
             // Describe the mistake before any repair changes the stacks.
+            let eof = self.tables.eof_symbol;
+            // A scanner token without length covers no text of its own. The
+            // mistake is what follows it.
+            let empty = found.is_some_and(|(symbol, end)| symbol != eof && end <= start);
             let (found, end) = match found {
-                Some((symbol, end)) => (Some(symbol), end),
-                None => search.whole_token(self, start),
+                Some((symbol, end)) if !empty => (Some(symbol), end),
+                Some(_) if start >= input.len() => (Some(eof), start),
+                Some(_) | None => search.whole_token(self, start),
             };
             let expected = if search.exhausted() {
                 self.expected_terminals_for_tops(&state.head_states()?)
@@ -652,7 +657,7 @@ impl Driver<'_> {
                 byte_start: start,
                 byte_end: end,
                 found,
-                found_is_eof: found == Some(self.tables.eof_symbol),
+                found_is_eof: found == Some(eof),
                 expected,
             };
             // This then belongs to the same mistake. Input without any usable
@@ -698,6 +703,11 @@ impl Driver<'_> {
                 Repair::Complete(symbols) => {
                     for symbol in symbols {
                         self.insert(&mut state, symbol, start)?;
+                    }
+                    if empty {
+                        // The input is complete now, but the scanner would
+                        // give its token again.
+                        break;
                     }
                     start
                 }
