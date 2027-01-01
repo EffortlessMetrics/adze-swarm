@@ -22,10 +22,10 @@ cannot silently select a different engine.
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
 | Any | `glr` feature off | `DeterministicLr` | `pure_parser` (the profile's sole selected engine; upfront capability decision, never a retry — profile-semantics compatibility is owned by #1072) |
 
-The crate [`adze-engine`](../../engine/README.md) is not in this table. It runs
-Tree-sitter's own tables behind Tree-sitter's C functions, and no generated parser
-selects it. It is experimental. See
-[what it was compared with](tree-sitter-compatibility.md#the-c-functions-of-adze-engine).
+The crate [`adze-engine`](../../engine/README.md) runs Tree-sitter's own tables and
+is experimental. Only [imported grammars](#imported-grammars) select it. It also
+has Tree-sitter's C functions, which no generated parser calls. See
+[what those were compared with](tree-sitter-compatibility.md#the-c-functions-of-adze-engine).
 
 For generated pure-Rust calls with valid language identity
 
@@ -81,8 +81,13 @@ it. A grammar with external tokens but without a C scanner has no scanner that
 the engine could call.
 
 - The document keeps the engine's tree. Nodes, edges and the compatibility
-  cursor read it in place. The tables of records are built once, when a caller
-  asks for a record, a `NodeId`, a query or a diagnostic.
+  cursor read it in place. A `NodeId` needs one list with the place of each node,
+  which is made on first use. Only a caller that asks for records builds their
+  tables.
+- The engine's own query code runs the patterns of a query, in one pass for all
+  of them. A pattern that Tree-sitter reads in another way than Adze, or that
+  could give its matches in another order, runs on the tables of records. Both
+  give the same matches.
 - Adze's tables of the grammar still serve `ambiguities()` and ambiguity limits.
   The runtime decodes their states on the first such call. A limit makes the
   GLR driver count the readings first. It refuses the text or has no say.
@@ -91,7 +96,8 @@ the engine could call.
 - Diagnostics come from the tree: one for each outermost `ERROR` and each
   `MISSING` node. Expected tokens are those that the parser could shift at the
   first byte that does not fit.
-- `AdzeDocument::reparse` gives the engine the earlier tree with its edits.
+- `AdzeDocument::reparse` gives the engine the earlier tree with its edits. The
+  result equals a parse of the new text alone.
 
 ### Native failures and extraction
 

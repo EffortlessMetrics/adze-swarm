@@ -2,8 +2,8 @@
 """Count the instructions that Adze runs to parse five files.
 
 Callgrind counts them, so the speed of the machine does not matter. The five
-grammars decide the engine: CSS, JSON and Lua have no conflicts and use the LR
-engine, Java and Python use the GLR engine. Every count is compared with
+grammars are imported, so all files run on adze-engine. CSS, JSON and Lua have no
+conflicts, Java and Python have some. Every count is compared with
 benchmarks/instructions/expected.json. Needs Linux and valgrind.
 
     python3 scripts/count-parse-instructions.py            compare
@@ -26,11 +26,11 @@ ROOT = Path(__file__).resolve().parent.parent
 CRATE = ROOT / "benchmarks" / "instructions"
 EXPECTED = CRATE / "expected.json"
 CASES = {
-    "css": ("lr", "page.css"),
-    "java": ("glr", "Ledger.java"),
-    "json": ("lr", "inventory.json"),
-    "lua": ("lr", "queue.lua"),
-    "python": ("glr", "report.py"),
+    "css": ("plain", "page.css"),
+    "java": ("conflicts", "Ledger.java"),
+    "json": ("plain", "inventory.json"),
+    "lua": ("plain", "queue.lua"),
+    "python": ("conflicts", "report.py"),
 }
 # glibc picks its memcpy and strlen by processor, which changes a count by up to
 # 2.4 percent. Take the same plain versions on every machine.

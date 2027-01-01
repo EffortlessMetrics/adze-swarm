@@ -7,7 +7,7 @@ covers three related but separate surfaces:
 - the `ts_compat` selected-tree adapter that projects from native Adze document
   facts;
 - the [C functions of `adze-engine`](#the-c-functions-of-adze-engine), an
-  experimental crate that nothing else in Adze uses yet.
+  experimental crate on which the parsers of imported grammars run.
 
 Tree-sitter compatibility is an adapter surface. It does not define Adze's
 native parse truth. `AdzeDocument` remains the canonical parse product, and
@@ -555,13 +555,17 @@ switch without inspection. Before adopting it, check these boundaries:
 
 The crate [`adze-engine`](../../engine/README.md) exports the functions of
 `tree_sitter/api.h` from Tree-sitter 0.27.3 and can take the place of
-`libtree-sitter` in a program. It is **experimental**, and separate from
-`ts_compat` and from generated parsers.
+`libtree-sitter` in a program. It is **experimental**. Parsers that Adze builds
+from a `grammar.js` or `grammar.json` [run on the same
+crate](parser-engine-ownership.md#imported-grammars), but not through these
+functions. `ts_compat` reads their trees and has an interface of its own.
 
 [`engine/parity`](../../engine/parity/tests/same_results.rs) compares it with the C
 library 0.27.3 for the JSON grammar: each node, its state and its flags, the
 neighbours of a node, changed ranges after edits, and the matches and mistakes of
-queries. Grammars with a scanner, keywords or conflicts are not covered there. The
+queries. By default a tree after an edit equals C's tree for the new text alone.
+With `ts_parser_set_exact_reuse` it equals the one that C makes from the edited
+tree, which can differ. Both are compared. Grammars with a scanner, keywords or conflicts are not covered there. The
 functions for Wasm and for dot graphs do nothing.
 
 ```bash
