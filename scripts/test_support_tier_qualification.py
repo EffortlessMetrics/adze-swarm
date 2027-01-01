@@ -295,7 +295,7 @@ class SupportedQualificationControls(unittest.TestCase):
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"],
             [
                 "test", "--locked", "--manifest-path", "engine/parity/Cargo.toml", "--target-dir",
-                "engine/parity/target", "--test", "same_results", "--", "--test-threads=2", "--quiet",
+                "engine/parity/target", "--test", "same_results", "--test", "stops", "--", "--test-threads=2", "--quiet",
             ],
             ["test", *CORE, "--lib", "--tests", "--bins", "--", "--test-threads=2", "--quiet"],
             ["test", "-p", "adze-glr-core", "--features", "serialization", "--doc", "--", "--test-threads=2", "--quiet"],
