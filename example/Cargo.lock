@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adze"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-bdd-governance-core",
  "adze-glr-core",
@@ -29,11 +29,11 @@ dependencies = [
 
 [[package]]
 name = "adze-bdd-governance-core"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "adze-common"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-common-type-ops-core",
  "quote",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "adze-common-type-ops-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "syn 2.0.106",
 ]
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "adze-glr-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-ir",
  "fixedbitset",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "adze-ir"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "indexmap",
  "regex-syntax",
@@ -88,11 +88,11 @@ dependencies = [
 
 [[package]]
 name = "adze-linecol-core"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "adze-macro"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-common",
  "proc-macro2",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "adze-parsetable-metadata"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-bdd-governance-core",
  "serde",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "adze-tablegen"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-bdd-governance-core",
  "adze-glr-core",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "adze-tool"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "adze-common",
  "adze-glr-core",

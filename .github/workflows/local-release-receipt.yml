@@ -16,7 +16,7 @@ on:
       version:
         description: Exact workspace version to install from the isolated local registry
         required: true
-        default: "0.10.0"
+        default: "0.11.0"
       exercise_starter:
         description: Exercise the installed CLI, starter and configuration example after qualification
         required: false

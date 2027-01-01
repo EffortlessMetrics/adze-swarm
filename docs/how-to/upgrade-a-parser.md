@@ -532,10 +532,9 @@ bytes now has its field name in the tree, as longer operators already had.
 `child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
 Remove code that worked around an empty `op: String`.
 
-### Behavior changes after 0.10.0
+### Upgrading from 0.10.0
 
-These changes are on the development branch and come with the release after
-0.10.0. Without the `glr` feature, values and trees of a grammar written in Rust
+These changes come with 0.11.0. Without the `glr` feature, values and trees of a grammar written in Rust
 stay the same. Errors for text with a mistake can differ in number, place and
 wording, as described below.
 

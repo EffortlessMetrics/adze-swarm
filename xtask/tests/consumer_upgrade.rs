@@ -319,7 +319,7 @@ fn preserved_consumer_upgrade() -> Result<()> {
         candidate.path(),
         &out.join("candidate"),
         &head,
-        "0.10.0",
+        "0.11.0",
     )?;
     ensure!(
         original == preserved,

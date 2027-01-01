@@ -32,8 +32,8 @@ cargo run --locked -p adze-cli -- test ../my-grammar
 ```
 
 This page describes the checkout, which may be newer than the release. To use the
-release, run `cargo install adze-cli --version 0.10.0 --locked`. The
-[crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+release, run `cargo install adze-cli --version 0.11.0 --locked`. The
+[crates.io install receipt for 0.10.0](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
 covers Linux x86_64. Windows and macOS were not tested.
 
 ## Global Options
@@ -387,7 +387,7 @@ Run this when reporting an issue or checking which binary is on your
 adze version
 ```
 
-For the 0.10.0 CLI the output is `adze 0.10.0`. Read the `schema` field
+For the 0.11.0 CLI the output is `adze 0.11.0`. Read the `schema` field
 of a JSON document separately to identify its format version.
 
 ## Dynamic Loading
@@ -481,7 +481,7 @@ for an example with the arithmetic starter.
 
 ## Exit Status
 
-The CLI has these ordinary exit statuses in 0.10.0.
+The CLI has these ordinary exit statuses in 0.11.0.
 
 | Status | Meaning |
 | --- | --- |

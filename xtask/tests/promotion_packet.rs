@@ -4,8 +4,8 @@ use std::{fs, path::Path, process::Command};
 use serde_json::{Value, json};
 use sha2::Digest;
 
-const JSON: &str = "docs/release/promotion-packet-0.10.0.json";
-const MARKDOWN: &str = "docs/release/promotion-packet-0.10.0.md";
+const JSON: &str = "docs/release/promotion-packet-0.11.0.json";
+const MARKDOWN: &str = "docs/release/promotion-packet-0.11.0.md";
 const LOG: &str = "docs/release/evidence.log";
 const JOB: &str = "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/1/job/2";
 
@@ -38,7 +38,7 @@ fn repository() -> tempfile::TempDir {
     fs::create_dir_all(root.join("docs/release")).unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\n[package]\nname='fixture'\nversion='0.10.0'\n",
+        "[workspace]\n[package]\nname='fixture'\nversion='0.11.0'\n",
     )
     .unwrap();
     fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();

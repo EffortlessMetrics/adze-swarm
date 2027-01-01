@@ -42,7 +42,7 @@ generator, the C compiler driver and the command-line parser:
 
 ```toml
 [build-dependencies]
-adze-tool = { version = "0.10.0", default-features = false, features = ["pure_rust_parsers"] }
+adze-tool = { version = "0.11.0", default-features = false, features = ["pure_rust_parsers"] }
 ```
 
 Select Rust generation as described above. A build that asks for a C parser

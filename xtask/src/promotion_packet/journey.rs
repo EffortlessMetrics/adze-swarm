@@ -790,7 +790,7 @@ impl LocalJourney {
             "## Local registry reports for `{}`\n\n`{}` from `{}`\n\n",
             self.target, self.rust_version, self.artifact
         ));
-        out.push_str("These reports cover one local registry run toward Full 0.10.0 (#853, #1125). Cargo installs the served archives after the registry rewrites their manifests. The digests identify the reported files only. The packet does not replay the build or establish execution custody.\n\n");
+        out.push_str("These reports cover one local registry run (#853, #1125). Cargo installs the served archives after the registry rewrites their manifests. The digests identify the reported files only. The packet does not replay the build or establish execution custody.\n\n");
         out.push_str("| Reported input | SHA-256 |\n|---|---|\n");
         for (label, digest) in [
             ("Archive provenance", &self.archive_provenance_sha256),

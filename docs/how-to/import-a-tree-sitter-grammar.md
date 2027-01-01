@@ -29,10 +29,10 @@ Add this to `Cargo.toml`. To use unreleased changes, see
 
 ```toml
 [dependencies]
-adze = { version = "0.10.0", default-features = false, features = ["pure-rust", "query"] }
+adze = { version = "0.11.0", default-features = false, features = ["pure-rust", "query"] }
 
 [build-dependencies]
-adze-tool = "0.10.0"
+adze-tool = "0.11.0"
 
 # Without these, building a large grammar takes minutes.
 [profile.dev.build-override]
@@ -45,12 +45,6 @@ Most programming languages also need the `glr` feature. Tree-sitter follows
 several readings at once where a grammar has conflicts, and Adze does so only with
 `glr`. The build prints a warning if your grammar needs it and the feature is
 missing. JSON doesn't.
-
-The steps for JSON, for a scanner and for `grammar.json` files work with 0.10.0.
-The build warnings in this guide, and building from JavaScript files that use
-`import`, `export` or other newer syntax, describe the next release. 0.10.0 loads
-files only with `require`. The [changelog](../../CHANGELOG.md#unreleased) lists
-what the next release adds.
 
 Create `build.rs`. Cargo runs it again when the grammar changes.
 

@@ -6,7 +6,7 @@ const BASE: &str = "docs/release/linux/adze-release-evidence";
 const EXPORT: &str = "docs/release/linux/receipt.json";
 const WRAPPER: &str = "docs/release/linux.json";
 const AUTHORITY: &str = "policy/release-graph.toml";
-const VERSION: &str = "0.10.0";
+const VERSION: &str = "0.11.0";
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const REGISTRY: &str = "sparse+http://127.0.0.1:4957/verified/index/";
 const TESTS: &str = concat!(
@@ -70,7 +70,7 @@ fn reports_for_index(root: &Path, index: &str) {
     fs::create_dir(root.join("cli")).unwrap();
     fs::write(
         root.join("cli/Cargo.toml"),
-        "[package]\nname='adze-cli'\nversion='0.10.0'\n",
+        "[package]\nname='adze-cli'\nversion='0.11.0'\n",
     )
     .unwrap();
     fs::write(
@@ -194,7 +194,7 @@ fn reports_for_index(root: &Path, index: &str) {
     });
     fs::write(root.join(EXPORT), export.to_string()).unwrap();
     let wrapper = json!({"name":"Installed starter", "kind":"journey",
-        "command":"cargo xtask verify-local-release-install --version 0.10.0",
+        "command":"cargo xtask verify-local-release-install --version 0.11.0",
         "exit_code":0, "executed_counts":{"passed":3}, "source_commit":commit,
         "timestamp_utc":git(root, &["log","-1","--format=%cI"]), "artifact":EXPORT});
     fs::write(root.join(WRAPPER), wrapper.to_string()).unwrap();

@@ -5,7 +5,7 @@
   "rustdoc_format": 61,
   "packages": {
     "adze": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "runtime/Cargo.toml",
       "binaries": [],
       "library": "adze",
@@ -3728,7 +3728,7 @@
       }
     },
     "adze-bdd-governance-core": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "crates/bdd-governance-core/Cargo.toml",
       "binaries": [],
       "library": "adze_bdd_governance_core",
@@ -3976,7 +3976,7 @@
       }
     },
     "adze-cli": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "cli/Cargo.toml",
       "binaries": [
         "adze"
@@ -3992,7 +3992,7 @@
       "items": {}
     },
     "adze-common": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "common/Cargo.toml",
       "binaries": [],
       "library": "adze_common",
@@ -4100,7 +4100,7 @@
       }
     },
     "adze-common-type-ops-core": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "crates/common-type-ops-core/Cargo.toml",
       "binaries": [],
       "library": "adze_common_type_ops_core",
@@ -4136,7 +4136,7 @@
       }
     },
     "adze-glr-core": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "glr-core/Cargo.toml",
       "binaries": [],
       "library": "adze_glr_core",
@@ -5150,7 +5150,7 @@
       }
     },
     "adze-ir": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "ir/Cargo.toml",
       "binaries": [],
       "library": "adze_ir",
@@ -5846,7 +5846,7 @@
       }
     },
     "adze-linecol-core": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "crates/linecol-core/Cargo.toml",
       "binaries": [],
       "library": "adze_linecol_core",
@@ -5895,7 +5895,7 @@
       }
     },
     "adze-macro": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "macro/Cargo.toml",
       "binaries": [],
       "library": "adze_macro",
@@ -5945,7 +5945,7 @@
       }
     },
     "adze-parsetable-metadata": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "crates/parsetable-metadata/Cargo.toml",
       "binaries": [],
       "library": "adze_parsetable_metadata",
@@ -6099,7 +6099,7 @@
       }
     },
     "adze-tablegen": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "tablegen/Cargo.toml",
       "binaries": [],
       "library": "adze_tablegen",
@@ -6741,7 +6741,7 @@
       }
     },
     "adze-tool": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "manifest": "tool/Cargo.toml",
       "binaries": [
         "adze-gen"
