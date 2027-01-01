@@ -47,9 +47,10 @@ several readings at once where a grammar has conflicts, and Adze does so only wi
 missing. JSON doesn't.
 
 The steps for JSON, for a scanner and for `grammar.json` files work with 0.10.0.
-The build warnings in this guide, and building a grammar that loads other files
-from its JavaScript source, describe the next release. The
-[changelog](../../CHANGELOG.md#unreleased) lists what it adds.
+The build warnings in this guide, and building from JavaScript files that use
+`import`, `export` or other newer syntax, describe the next release. 0.10.0 loads
+files only with `require`. The [changelog](../../CHANGELOG.md#unreleased) lists
+what the next release adds.
 
 Create `build.rs`. Cargo runs it again when the grammar changes.
 
