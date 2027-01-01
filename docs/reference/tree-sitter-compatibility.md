@@ -415,6 +415,12 @@ grammar written in Rust has to accept the mark itself.
 The generated parsers of large languages, such as C++ and Perl, are large.
 `rustc` takes 10 to 40 seconds for each on a machine with four cores.
 
+Parsers of imported grammars now run on `adze-engine`, which takes Tree-sitter's
+own steps with its tables. So the differences in trees and tokens that are named
+above and below hold only for the grammars that keep Adze's engines. The
+[ownership guide](parser-engine-ownership.md#imported-grammars) lists those. The
+counts above are from before that change and were not taken again.
+
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.

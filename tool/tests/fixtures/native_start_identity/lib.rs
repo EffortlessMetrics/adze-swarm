@@ -613,12 +613,14 @@ mod tests {
     #[test]
     fn test_keyword_boundaries_follow_what_a_token_matches() {
         type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
-        for (parse, words) in [
-            (one_kw::parse_document as Parse, &["if"][..]),
-            (seq_kw::parse_document, &["if"]),
-            (many_kw::parse_document, &["if", "for", "i"]),
-            (named_kw::parse_document, &["if", "for"]),
-            (regex_kw::parse_document, &["if", "for"]),
+        // Tree-sitter 0.27.3 gives a token that is a rule behind the `word` rule
+        // no boundary, and so does the engine for imported grammars.
+        for (parse, words, has_boundary) in [
+            (one_kw::parse_document as Parse, &["if"][..], true),
+            (seq_kw::parse_document, &["if"], true),
+            (many_kw::parse_document, &["if", "for", "i"], true),
+            (named_kw::parse_document, &["if", "for"], false),
+            (regex_kw::parse_document, &["if", "for"], true),
         ] {
             for word in words {
                 let doc = parse(&format!("{word} hello")).unwrap();
@@ -632,6 +634,11 @@ mod tests {
                 assert_eq!(selected.byte_range(), 0..word.len());
                 assert_eq!(selected.utf8_text().unwrap(), *word);
                 let bad = parse(&format!("{word}hello")).unwrap();
+                if !has_boundary {
+                    assert_eq!(bad.outcome(), ParseOutcome::Complete, "{word}hello");
+                    assert!(bad.diagnostics().is_empty());
+                    continue;
+                }
                 assert_ne!(bad.outcome(), ParseOutcome::Complete, "{word}hello");
                 // The whole word is wrong, not its first letter.
                 assert_eq!(bad.diagnostics()[0].byte_span(), 0..word.len() + 5);
