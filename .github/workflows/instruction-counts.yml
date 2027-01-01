@@ -7,7 +7,7 @@ name: instruction-counts
 
 on:
   push:
-    branches: [main, claude/project-thread-etakiq]
+    branches: [main]
     paths:
       - runtime/src/**
       - glr-core/src/**

@@ -100,16 +100,20 @@ the parser. It is red if a count is more than 3 percent above
 [`instructions/expected.json`](instructions/expected.json). No merge waits for
 it. Dispatch it on a branch to see the counts before a merge.
 
-When a change is meant, run the script with `--update` and commit
-`expected.json`. Without valgrind, take that file from the run's artifact. Do the
-same after a speedup: until then a later slowdown of the same size goes unseen.
+When a change is meant, commit the `expected.json` from the run's artifact, or
+run the script with `--update` and commit the file it writes. Do the same after
+a speedup: until then a later slowdown of the same size goes unseen.
 
 The limit comes from measurements on 2027-01-01. Repeated runs of one program
 differed by at most 0.02 percent, because hash maps start with random seeds.
 Commits that were not about speed moved a count by up to 2.2 percent, partly
-through different inlining. The speedup in #1953 lowered the two GLR counts by 31
-and 39 percent. Hiding AVX2 from glibc, which picks its `memcpy` by processor,
-changed counts by up to 2.4 percent, so the script hides it on every machine.
+through different inlining. The speedup in #1953 lowered the two GLR counts by
+32 and 38 percent.
+
+The C library is what differs between machines. The program brings its own
+allocator, and the script hides AVX2 from glibc, which picks its `memcpy` by
+processor. What is left is glibc's version: 2.39 gave counts up to 1.7 percent
+higher than 2.43 on the hosted runner. The recorded counts come from the runner.
 
 ## CI Coverage
 

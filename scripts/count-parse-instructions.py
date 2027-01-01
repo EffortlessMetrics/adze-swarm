@@ -131,9 +131,9 @@ def report(rows, slower, faster, limit):
         lines.append(f"Parsing got faster: {', '.join(faster)}.")
     if slower or faster:
         lines.append(
-            "If this is meant, run `python3 scripts/count-parse-instructions.py --update`, "
-            "or copy `expected.json` from the run's artifact, and commit "
-            "`benchmarks/instructions/expected.json`."
+            "If this is meant, put the `expected.json` from the run's artifact into "
+            "`benchmarks/instructions/`, or run "
+            "`python3 scripts/count-parse-instructions.py --update`, and commit it."
         )
     else:
         lines.append("Every count is within the limit.")
