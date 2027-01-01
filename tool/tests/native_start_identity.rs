@@ -105,7 +105,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 21), (Some("glr"), 37), (Some("selected-trees"), 43)]
+    for (features, expected_count) in [(None, 21), (Some("glr"), 37), (Some("selected-trees"), 44)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
