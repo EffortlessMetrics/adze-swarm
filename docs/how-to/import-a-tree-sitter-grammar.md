@@ -253,9 +253,10 @@ for file in &grammar.files {
 | --- | --- |
 | The build script stops with an error about `grammar.js` | The message names the line or rule. The [compatibility reference](../reference/tree-sitter-compatibility.md#importing-grammarjs) lists what the importer supports. |
 | ``cannot find module `...` `` | See [Grammars that load other files](#grammars-that-load-other-files). |
+| `scanner.c includes "...", but that file is missing` | Copy the grammar's folders as they are in its repository, as in [Grammars that load other files](#grammars-that-load-other-files). |
 | A warning that the grammar has conflicts, or valid input is rejected or gives an unexpected tree | Add `glr` to the features of `adze`. |
 | A warning that no scanner was found | Copy the scanner, as in [Grammars with a scanner](#grammars-with-a-scanner). Without it, the parser rejects valid text. |
-| `scanner.c includes "...", but that file is missing` | Copy the grammar's folders as they are in its repository, as in [Grammars that load other files](#grammars-that-load-other-files). |
+| `fatal error: ... file not found` from the C compiler | Also copy the header that `scanner.c` includes. |
 | The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`. |
 | `couldn't read` or `couldn't find file` with `.../parser_json.rs` | Use the `name` from `grammar.js` in the `include!` path. |
 | `adze check` or `adze parse` refuses `grammar.js` | The `adze` command reads grammars written in Rust. Build an imported grammar with `cargo build`. |
