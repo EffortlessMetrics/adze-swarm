@@ -527,7 +527,8 @@ Both were run on up to 100 real files in each of 15 languages, with 19 grammars
 for the languages inside them. Every file without a syntax error got the same
 highlights, also in the code inside it. In a file with syntax errors the two
 parsers can recover differently, and then the highlights near the error differ.
-Adze needed more time for these files, but there is no benchmark for it yet.
+Adze needs several times as long as the crate. Most of that time goes into
+parsing the text in other languages, such as the code in Rust documentation.
 
 ## Runnable Cookbook Example
 

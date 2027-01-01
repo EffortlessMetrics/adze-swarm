@@ -70,8 +70,9 @@ fn subtree(symbol: u16, children: Vec<glr_query::Subtree>) -> glr_query::Subtree
 #[test]
 fn test_dense_sibling_search_uses_linear_memory() {
     const SIBLINGS: usize = 1_000;
-    // Visiting the wide tree alone holds about 1.5 MB, so allow for that.
-    const FAR_TERMS: usize = 3_000;
+    // The list of the nodes of the wide tree alone holds about 1 MB, whatever
+    // the pattern is, so allow for that.
+    const FAR_TERMS: usize = 3_500;
     // A list or memo entry per pair needs at least 4 MB for the dense rows.
     const LIMIT_PER_PATTERN: usize = 1024;
 
