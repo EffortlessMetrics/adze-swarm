@@ -10,6 +10,10 @@ use crate::generated_identity::{NativeIdentityError, NativeLanguageIdentityV1};
 use crate::generated_schema::{GeneratedLanguageDescriptorV2, GeneratedSchemaError};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::ParseTable;
+use adze_glr_core::conflict_inspection::cell_has_conflict;
+use adze_glr_core::tables::PackedCells;
+#[cfg(feature = "glr")]
+use adze_glr_core::tables::Tables;
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
@@ -21,7 +25,10 @@ pub(super) struct DecodedLanguage {
     /// The table that the GLR driver runs. Empty when `dispatch` is
     /// deterministic, because that engine reads the generated tables directly.
     #[cfg(feature = "glr")]
-    pub(super) execution: ParseTable,
+    execution: ParseTable,
+    /// The cells of `execution`, unless it has its own.
+    #[cfg(feature = "glr")]
+    cells: Option<PackedCells>,
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
@@ -51,7 +58,8 @@ static VALID_DESCRIPTORS: OnceLock<RwLock<HashSet<usize>>> = OnceLock::new();
 
 impl DecodedLanguage {
     fn new(language: &'static TSLanguage, mut table: ParseTable) -> Self {
-        let dispatch = super::choose_engine(language, &table);
+        let has_conflicts = super::parse_table_has_conflicts(&table);
+        let dispatch = super::choose_engine(language, table.state_count, has_conflicts);
         let cells = (
             std::mem::take(&mut table.action_table),
             std::mem::take(&mut table.goto_table),
@@ -69,14 +77,65 @@ impl DecodedLanguage {
                 execution.goto_table,
                 execution.external_scanner_states,
             ) = cells;
-            crate::glr_streaming_runtime::prepare_dispatched_table(language, execution, dispatch)
+            crate::glr_streaming_runtime::prepare_dispatched_table(
+                language, execution, dispatch, None,
+            )
         };
         Self {
             table,
             #[cfg(feature = "glr")]
             execution,
+            #[cfg(feature = "glr")]
+            cells: None,
             dispatch,
             metadata: SharedLanguageMetadata::default(),
+        }
+    }
+
+    /// As [`Self::new`], for a table with its cells apart.
+    #[cfg_attr(not(feature = "glr"), allow(unused_mut))]
+    fn from_packed(
+        language: &'static TSLanguage,
+        mut table: ParseTable,
+        mut cells: PackedCells,
+    ) -> Self {
+        let has_conflicts = cells.lists().any(cell_has_conflict);
+        let dispatch = super::choose_engine(language, table.state_count, has_conflicts);
+        let scanner_states = std::mem::take(&mut table.external_scanner_states);
+        #[cfg(not(feature = "glr"))]
+        drop((scanner_states, cells));
+        #[cfg(feature = "glr")]
+        let (execution, cells) = if dispatch == EngineDispatch::DeterministicLr {
+            (ParseTable::default(), None)
+        } else {
+            let mut execution = table.clone();
+            execution.external_scanner_states = scanner_states;
+            let execution = crate::glr_streaming_runtime::prepare_dispatched_table(
+                language,
+                execution,
+                dispatch,
+                Some(&mut cells),
+            );
+            cells.finish();
+            (execution, Some(cells))
+        };
+        Self {
+            table,
+            #[cfg(feature = "glr")]
+            execution,
+            #[cfg(feature = "glr")]
+            cells,
+            dispatch,
+            metadata: SharedLanguageMetadata::default(),
+        }
+    }
+
+    /// The table that the GLR driver runs.
+    #[cfg(feature = "glr")]
+    pub(super) fn execution(&self) -> Tables<'_> {
+        match &self.cells {
+            Some(cells) => Tables::packed(&self.execution, cells),
+            None => (&self.execution).into(),
         }
     }
 }
@@ -117,8 +176,12 @@ pub(super) fn for_identity(
         return Ok(decoded);
     }
     identity.validate_for(language)?;
-    Ok(slot(key)
-        .get_or_init(|| DecodedLanguage::new(language, identity.decode_validated(language))))
+    Ok(
+        slot(key).get_or_init(|| match identity.decode_packed(language) {
+            Some((table, cells)) => DecodedLanguage::from_packed(language, table, cells),
+            None => DecodedLanguage::new(language, identity.decode_validated(language)),
+        }),
+    )
 }
 
 /// Validate a generated descriptor unless it was accepted before.
