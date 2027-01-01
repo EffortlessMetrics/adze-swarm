@@ -734,7 +734,7 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
                 "query_document.rs",
                 "a quoted literal in a named pattern, such as `(Expr_Add \"+\") @sum`, or as a pattern of its own",
             ),
-            Cell::Unsupported("query", "`ERROR` and `MISSING` patterns do not compile"),
+            Cell::Unsupported("query", "`MISSING` patterns do not compile"),
         ],
     ),
     (

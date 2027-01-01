@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 mod graph;
 mod nodes;
@@ -249,6 +249,9 @@ struct Rereading {
     heads: Vec<Head>,
 }
 
+/// Which external tokens to ask the scanner for.
+type SharedMask = std::sync::Arc<[bool]>;
+
 /// GLR parser driver that executes the parsing algorithm
 pub struct Driver<'t> {
     /// LR tables used by the driver
@@ -271,7 +274,7 @@ pub struct Driver<'t> {
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
     /// The tokens of [`Scan::Later`] by state, as far as known.
-    later: Mutex<HashMap<StateId, Arc<[bool]>>>,
+    later: std::sync::Mutex<HashMap<StateId, SharedMask>>,
     /// Set by [`Self::join_across`].
     joining_extras: Vec<SymbolId>,
     /// Stacks that read again after a reduction, while [`Self::reduce_heads`]
@@ -571,7 +574,7 @@ impl<'t> Driver<'t> {
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             shared_link_cap: usize::MAX,
             tokens_per_stack: false,
-            later: Mutex::default(),
+            later: std::sync::Mutex::default(),
             joining_extras: Vec::new(),
             rereading: None,
             first_byte: 0,
@@ -936,22 +939,25 @@ impl<'t> Driver<'t> {
     }
 
     /// The tokens of [`Scan::Later`]. None if the state marks all of them.
-    fn later_external_for_top(&self, top: StateId) -> Arc<[bool]> {
+    fn later_external_for_top(&self, top: StateId) -> SharedMask {
         let externals = &self.tables.grammar.externals;
         if !self.tokens_per_stack || externals.len() != self.tables.external_token_count {
-            return Arc::default();
+            return SharedMask::default();
         }
-        let mut known = self.later.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = self
+            .later
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let find = || {
             let used = |token: &adze_ir::ExternalToken| {
                 !self.tables.actions(top, token.symbol_id).is_empty()
             };
-            let used: Arc<[bool]> = externals.iter().map(used).collect();
+            let used: SharedMask = externals.iter().map(used).collect();
             let first = self.valid_external_for_top(top);
             let more = used.iter().zip(first).any(|(used, first)| *used && !first);
-            if more { used } else { Arc::default() }
+            if more { used } else { SharedMask::default() }
         };
-        Arc::clone(known.entry(top).or_insert_with(find))
+        SharedMask::clone(known.entry(top).or_insert_with(find))
     }
 
     /// Scan for one stack, starting from its own scanner state. Returns the
