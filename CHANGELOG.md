@@ -70,13 +70,9 @@ Changes for the release after 0.10.0.
     it can read 24 more tokens.
   - A stray `,` or `;` is marked alone. A token for the text of a macro or of an
     unquoted value no longer names it together with the rest of the line.
-  - A document diagnostic is the same sentence as a parse error:
-    `unexpected token "@", expected one of: number` instead of
-    `@; expected one of: number`. The `message` field and the JSON are unchanged.
   - A list of more than 12 expected tokens shows the 8 that are most often
     missing and the number of the others. The `expected` field keeps them all.
-  - Patterns of an imported grammar are shown as they were written, without
-    `(?-U)`, and a line break is called `newline`.
+  - The pattern of a line break is called `newline`.
 
   Of about 3,500 broken files in 15 languages, with one mistake each, 577 give
   fewer errors or keep more of the tree than before, and 70 give more errors or
