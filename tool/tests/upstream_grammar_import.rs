@@ -347,7 +347,13 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 71 + usize::from(go));
+    // Every test in the consumer runs, except that one needs the Go grammar.
+    let tests = include_str!("fixtures/upstream_grammar_import/lib.rs")
+        .lines()
+        .filter(|line| *line == "#[test]")
+        .count();
+    let expected = tests - usize::from(!go);
+    let passed = format!("test result: ok. {expected} passed; 0 failed");
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }
