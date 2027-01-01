@@ -1,5 +1,8 @@
 # adze-parsetable-metadata
 
+This crate is an internal part of [Adze](https://crates.io/crates/adze). To write
+a parser, start with the `adze` crate.
+
 Shared .parsetable metadata model and parsing helpers.
 
 Part of the [adze](https://github.com/EffortlessMetrics/adze) workspace.

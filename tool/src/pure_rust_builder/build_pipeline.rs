@@ -8,7 +8,7 @@ use adze_glr_core::{
     ParseTable, StepPrecedences, build_contested_automaton, build_imported_automaton,
     build_lr1_automaton,
 };
-use adze_ir::{Grammar, StateId, Symbol, SymbolId, TokenPattern};
+use adze_ir::{Grammar, StateId, Symbol, SymbolId, Token, TokenPattern};
 use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, begins_apart, share_a_match};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result, ensure};
@@ -105,6 +105,27 @@ impl GeneratedParser {
     }
 }
 
+/// The name of a token for a message. A pattern without a rule of its own is
+/// named by its text, which begins with a group that the author did not write.
+fn token_name(token: &Token) -> &str {
+    let name = token.name.strip_prefix('_').unwrap_or(&token.name);
+    match name.strip_prefix("/(?-U)") {
+        Some(pattern) => pattern.strip_suffix('/').unwrap_or(pattern),
+        None => &token.name,
+    }
+}
+
+/// The parser of an imported grammar with conflicts needs the GLR engine to
+/// agree with Tree-sitter.
+fn missing_glr_warning(result: &BuildResult, uses_glr: bool) -> Option<String> {
+    (result.build_stats.conflict_cells > 0 && !uses_glr).then(|| {
+        format!(
+            "grammar '{}' has conflicts, so its parser needs the `glr` feature to follow several readings at once. Without it, the parser can reject valid text. Add \"glr\" to the features of the adze dependency.",
+            result.grammar_name
+        )
+    })
+}
+
 impl Drop for BuildPipeline {
     fn drop(&mut self) {
         std::mem::take(&mut self.grammar).drop_iterative();
@@ -181,6 +202,58 @@ impl BuildPipeline {
         self.generate()?.write()
     }
 
+    /// Build an imported grammar and tell Cargo what its parser still needs.
+    pub(super) fn run_import(self) -> Result<BuildResult> {
+        let scanner = self.missing_scanner_warning();
+        let result = self.run()?;
+        if super::c_scanner::in_build_script() {
+            // Without this feature there is nothing that reads the manifest.
+            #[cfg(feature = "pure_rust_parsers")]
+            let uses_glr = crate::build_parsers::uses_glr();
+            #[cfg(not(feature = "pure_rust_parsers"))]
+            let uses_glr = true;
+            let conflicts = missing_glr_warning(&result, uses_glr);
+            for warning in [scanner, conflicts].into_iter().flatten() {
+                println!("cargo:warning={warning}");
+            }
+        }
+        Ok(result)
+    }
+
+    /// Without a scanner the generated parser never finds these tokens, so it
+    /// reports errors in valid text and the build gives no hint why.
+    fn missing_scanner_warning(&self) -> Option<String> {
+        if self.c_scanner.is_some() {
+            return None;
+        }
+        // The lexer reads a token that the grammar also defines, and a token
+        // that no rule asks for only tells the scanner something.
+        let grammar = &self.grammar;
+        let asked = |id| {
+            let mut parts = grammar.all_rules().flat_map(|rule| &rule.rhs);
+            grammar.extras.contains(&id) || parts.any(|part| *part == Symbol::External(id))
+        };
+        let missing: Vec<_> = grammar
+            .externals
+            .iter()
+            .filter(|token| !grammar.tokens.contains_key(&token.symbol_id))
+            .filter(|token| asked(token.symbol_id))
+            .map(|token| format!("`{}`", token.name.escape_debug()))
+            .collect();
+        let (names, more) = match missing.as_slice() {
+            [] => return None,
+            [first, second, third, _, ..] => (
+                &[first, second, third].map(String::as_str).join(", "),
+                " and others",
+            ),
+            all => (&all.join(", "), ""),
+        };
+        Some(format!(
+            "grammar '{0}' reads {1}{more} with an external scanner, but no scanner for '{0}' was found in the grammar's directory or its `src`. The parser will reject text that needs these tokens. Copy `src/scanner.c` from the grammar's repository to `src/scanner.c` beside the grammar file. Ignore this if the program registers a Rust scanner.",
+            self.grammar_name, names,
+        ))
+    }
+
     pub(super) fn generate(mut self) -> Result<GeneratedParser> {
         let mut first_follow = self.prepare_grammar()?;
         let mut parse_table = self.build_parse_table(&self.grammar, &first_follow)?;
@@ -244,7 +317,9 @@ impl BuildPipeline {
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
-        self.write_formatted_language_code(&mut source, &language_code)?;
+        let parser_code = language_code.to_string();
+        // The tokens of a large grammar take much memory. Give them away.
+        self.write_formatted_language_code(&mut source, language_code)?;
         let clashes = super::conflicts::find(&self.grammar, parse_table);
         let (grouping_warning, covered) =
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
@@ -262,7 +337,7 @@ impl BuildPipeline {
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
-            parser_code: language_code.to_string(),
+            parser_code,
             node_types_json,
             build_stats: compute_build_stats(
                 parse_table,
@@ -302,7 +377,7 @@ impl BuildPipeline {
     /// Refuse an imported grammar if a state offers two tokens of which Adze's
     /// lexer would choose another than Tree-sitter's.
     fn check_choices(&self, table: &ParseTable, grammar: &Grammar) -> Result<()> {
-        let name = |id| grammar.tokens.get(id).map_or("", |token| &token.name);
+        let name = |id| grammar.tokens.get(id).map_or("", token_name);
         let column = |id: &SymbolId| table.symbol_to_index.get(id).copied();
         // Every state allows an extra, unless it can read `instead`.
         let together = |left: &SymbolId, right: Option<&SymbolId>, instead: Option<&SymbolId>| {
@@ -431,13 +506,13 @@ impl BuildPipeline {
                     ensure!(
                         both.is_none(),
                         "token {:?} can match nothing where the scanner can find token {:?}. Adze would also look for the text of that token there",
-                        grammar.tokens.get(empty).map_or("", |token| &token.name),
-                        both.map_or("", |token| &token.name)
+                        grammar.tokens.get(empty).map_or("", token_name),
+                        both.map_or("", token_name)
                     );
                     ensure!(
                         unshifted.len() == first || skipped.is_none(),
                         "token {:?} can match nothing where the scanner can find a token behind it. Adze would ask the scanner too early",
-                        grammar.tokens.get(empty).map_or("", |token| &token.name)
+                        grammar.tokens.get(empty).map_or("", token_name)
                     );
                 }
             }
@@ -963,9 +1038,9 @@ impl BuildPipeline {
     fn write_formatted_language_code(
         &self,
         parser_file: &mut impl Write,
-        language_code: &TokenStream,
+        language_code: TokenStream,
     ) -> Result<()> {
-        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name
@@ -1359,5 +1434,113 @@ mod tests {
         // One state is enough where most decisions are open.
         assert!(contested(1, 2));
         assert!(!contested(0, 3));
+    }
+
+    /// Import a `grammar.json` with `rules` and `externals`.
+    fn imported(externals: serde_json::Value, rules: serde_json::Value) -> BuildPipeline {
+        let document = serde_json::json!({
+            "name": "demo", "rules": rules, "extras": [], "externals": externals,
+        });
+        let flat = crate::grammar_js::import_grammar_json(document).unwrap();
+        BuildPipeline::from_flat(flat, BuildOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn an_import_without_its_scanner_names_the_tokens() {
+        let symbol = |name| serde_json::json!({ "type": "SYMBOL", "name": name });
+        let names = ["_indent", "_dedent", "text", "stop"];
+        let members = names.map(symbol);
+        let rules = serde_json::json!({ "document": { "type": "SEQ", "members": members } });
+        let mut pipeline = imported(serde_json::json!(members), rules);
+        let warning = pipeline.missing_scanner_warning().unwrap();
+        for part in [
+            "grammar 'demo'",
+            "`_indent`, `_dedent`, `text` and others",
+            "src/scanner.c",
+        ] {
+            assert!(warning.contains(part), "{warning}");
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let directories = [directory.path().to_owned()];
+        std::fs::write(
+            directory.path().join("scanner.c"),
+            "void tree_sitter_demo_external_scanner_scan(void) {}",
+        )
+        .unwrap();
+        pipeline = pipeline
+            .with_c_scanner(&directories, ScannerBuild::Scanner)
+            .unwrap();
+        assert_eq!(pipeline.missing_scanner_warning(), None);
+    }
+
+    #[test]
+    fn a_missing_scanner_matters_only_for_tokens_that_need_it() {
+        let symbol = |name| serde_json::json!({ "type": "SYMBOL", "name": name });
+        let brace = serde_json::json!({ "type": "STRING", "value": "}" });
+        let sentinel = symbol("error_sentinel");
+        let externals = serde_json::json!([brace, sentinel, symbol("text")]);
+        let warning = |parts: serde_json::Value| {
+            let rules = serde_json::json!({ "document": { "type": "SEQ", "members": parts } });
+            imported(externals.clone(), rules).missing_scanner_warning()
+        };
+        assert_eq!(warning(serde_json::json!([brace])), None);
+        let needed = warning(serde_json::json!([symbol("text"), brace])).unwrap();
+        assert!(needed.contains("reads `text` with"), "{needed}");
+    }
+
+    #[test]
+    fn a_scanner_token_between_other_tokens_needs_the_scanner() {
+        let document = serde_json::json!({
+            "name": "demo",
+            "rules": { "document": { "type": "STRING", "value": "x" } },
+            "extras": [{ "type": "SYMBOL", "name": "comment" }],
+            "externals": [{ "type": "SYMBOL", "name": "comment" }],
+        });
+        let flat = crate::grammar_js::import_grammar_json(document).unwrap();
+        let pipeline = BuildPipeline::from_flat(flat, BuildOptions::default()).unwrap();
+        let warning = pipeline.missing_scanner_warning().unwrap();
+        assert!(warning.contains("reads `comment` with"), "{warning}");
+    }
+
+    #[test]
+    fn an_import_with_conflicts_asks_for_glr() {
+        let symbol = |name| serde_json::json!({ "type": "SYMBOL", "name": name });
+        let text = |value| serde_json::json!({ "type": "STRING", "value": value });
+        let sum = |between: serde_json::Value| {
+            serde_json::json!({ "sum": { "type": "CHOICE", "members": [
+                text("n"),
+                { "type": "SEQ", "members": [symbol("sum"), between, text("n")] },
+            ] } })
+        };
+        let build = |rules| {
+            let directory = tempfile::tempdir().unwrap();
+            let mut pipeline = imported(serde_json::json!([]), rules);
+            pipeline.options.out_dir = directory.path().to_string_lossy().into_owned();
+            pipeline.run().unwrap()
+        };
+        assert_eq!(missing_glr_warning(&build(sum(text("+"))), false), None);
+
+        let open = serde_json::json!({ "sum": { "type": "CHOICE", "members": [
+            text("n"),
+            { "type": "SEQ", "members": [symbol("sum"), text("+"), symbol("sum")] },
+        ] } });
+        let result = build(open);
+        assert!(
+            missing_glr_warning(&result, false)
+                .is_some_and(|text| text.contains("grammar 'demo' has conflicts"))
+        );
+        assert_eq!(missing_glr_warning(&result, true), None);
+    }
+
+    #[test]
+    fn a_pattern_is_named_without_its_prefix() {
+        let token = |name: &str| Token {
+            name: name.to_owned(),
+            pattern: TokenPattern::Regex("x".to_owned()),
+            fragile: false,
+        };
+        assert_eq!(token_name(&token("_/(?-U)(a|b)/")), "(a|b)");
+        assert_eq!(token_name(&token("_newline")), "_newline");
     }
 }

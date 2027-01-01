@@ -3,7 +3,7 @@
 //! A version-2 wire response describes the operation and its serialized output.
 //! Neither that response nor a signal sent to a process group proves that every
 //! descendant exited. On Linux and Windows only a completed native capture can
-//! supply the evidence used here. It cannot release a durable cache owner.
+//! supply the evidence used here.
 
 use std::process::Output;
 
@@ -22,11 +22,17 @@ pub(crate) enum CustodyEvidence {
 pub(crate) struct CapturedOutput {
     output: Output,
     custody: Option<CustodyEvidence>,
+    /// Every descendant is proved gone, even if the program itself failed.
+    emptied: bool,
 }
 
 impl CapturedOutput {
     #[cfg(target_os = "linux")]
     pub(crate) fn from_warden(captured: crate::runner_warden::WardenOutput) -> Self {
+        // A failed program has no success receipt, but the warden can still
+        // have reaped everything it started.
+        let emptied = captured.terminal.kind == crate::runner_warden::TerminalKind::Natural
+            && captured.terminal.descendants_exhausted;
         // The receipt requires a checked terminal, EOF, clean helper and leader,
         // and subreaper exhaustion. A terminal flag alone is insufficient.
         let custody =
@@ -42,6 +48,7 @@ impl CapturedOutput {
                 stderr: captured.stderr,
             },
             custody,
+            emptied,
         }
     }
 
@@ -52,6 +59,7 @@ impl CapturedOutput {
         Self {
             output: captured.into_output(),
             custody: Some(CustodyEvidence::JobEmpty),
+            emptied: true,
         }
     }
 
@@ -61,11 +69,16 @@ impl CapturedOutput {
         Self {
             output,
             custody: None,
+            emptied: false,
         }
     }
 
     pub(crate) fn custody(&self) -> Option<CustodyEvidence> {
         self.custody
+    }
+
+    pub(crate) fn left_no_process(&self) -> bool {
+        self.emptied
     }
 
     /// Compiler probes and builds do not report a parser success.

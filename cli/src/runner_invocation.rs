@@ -1,8 +1,9 @@
 //! Explicit subprocess inputs for the static runner and its dormant cache.
 //!
-//! These four call sites inherit the CLI's cwd and environment and apply only
-//! ordered environment sets. This is deliberately narrower than `Command`:
-//! there is no `env_clear`, removal, raw argument or arbitrary creation option.
+//! A call site either inherits the CLI's cwd and environment and applies ordered
+//! environment sets, or starts in a named directory with only the variables it
+//! lists. This is deliberately narrower than `Command`: there is no single
+//! removal, raw argument or arbitrary creation option.
 //! Linux and Windows use bounded capture and require positive descendant
 //! evidence before reporting a successful runner result. Other platforms
 //! retain the existing output path without claiming those bounds.
@@ -11,24 +12,24 @@ use crate::runner_custody::CapturedOutput;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::fmt;
-#[cfg(any(target_os = "linux", windows))]
 use std::path::PathBuf;
 
-/// Reserved authority boundary for a platform-proved empty execution owner.
+/// Proof that the process started for one cache owner, and every descendant of
+/// it, is gone.
 ///
-/// This is the *cache-owner* authority, not the success receipt: a capture may
-/// report a runner success with [`crate::runner_custody::CapturedOutput`]
-/// while this type stays uninhabited. No platform receipt is bound to a cache
-/// owner yet. It has no constructor, including under cfg(test); generic Output,
-/// exit status, an error name, pipe EOF, a descendant receipt and a destructor
-/// cannot produce release authority. The future platform-only producer must
-/// bind its private invocation/cleanup evidence to the exact opaque
-/// durable-owner binding supplied by its caller.
-pub(crate) enum OwnedCleanupReceipt {}
+/// Only [`ProcessRunner::capture_owned`] creates one, from the platform's own
+/// evidence for that invocation, and it names the owner given to that call.
+/// Exit status, output, pipe EOF, time and destructors cannot produce it. A
+/// cancelled, timed out or otherwise refused capture has none, so its owner
+/// stays reserved.
+#[derive(Debug)]
+pub(crate) struct OwnedCleanupReceipt {
+    binding: [u8; 32],
+}
 
 impl OwnedCleanupReceipt {
-    pub(crate) fn is_for(&self, _binding: &[u8; 32]) -> bool {
-        match *self {}
+    pub(crate) fn is_for(&self, binding: &[u8; 32]) -> bool {
+        self.binding == *binding
     }
 }
 
@@ -51,6 +52,9 @@ pub(crate) struct RunnerInvocation {
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
     pub(crate) environment: Vec<(OsString, OsString)>,
+    /// Start in this directory with only `environment`. `None` inherits the
+    /// CLI's cwd and environment, including Cargo's configuration discovery.
+    pub(crate) isolated_in: Option<PathBuf>,
 }
 
 /// Choose custody once, before any cache or build operation.
@@ -64,6 +68,21 @@ impl ProcessRunner {
         self.capture_inner(invocation).context(ProcessFailure)
     }
 
+    /// Run a process on behalf of a durable owner. The receipt is present when
+    /// the platform proved that no process of this invocation remains, whether
+    /// or not the program itself succeeded.
+    pub(crate) fn capture_owned(
+        &self,
+        invocation: &RunnerInvocation,
+        binding: [u8; 32],
+    ) -> Result<(CapturedOutput, Option<OwnedCleanupReceipt>)> {
+        let captured = self.capture(invocation)?;
+        let receipt = captured
+            .left_no_process()
+            .then_some(OwnedCleanupReceipt { binding });
+        Ok((captured, receipt))
+    }
+
     fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         #[cfg(windows)]
         {
@@ -74,14 +93,16 @@ impl ProcessRunner {
             let request = RunnerRequest {
                 program: invocation.program.clone(),
                 args: invocation.args.clone(),
-                environment: EnvironmentPolicy::Inherit,
+                environment: match invocation.isolated_in {
+                    Some(_) => EnvironmentPolicy::Clear,
+                    None => EnvironmentPolicy::Inherit,
+                },
                 changes: invocation
                     .environment
                     .iter()
                     .map(|(key, value)| EnvironmentChange::Set(key.clone(), value.clone()))
                     .collect(),
-                // Preserve Cargo's inherited cwd/config discovery.
-                cwd: None,
+                cwd: invocation.isolated_in.clone(),
             };
             let captured = crate::runner_windows::capture_with_custody(
                 &request,
@@ -95,11 +116,19 @@ impl ProcessRunner {
             use crate::runner_process::CARGO_RUN_POLICY;
             use crate::runner_warden::WardenRequest;
 
+            // A warden request can only remove variables by name.
+            let withheld = std::env::vars_os()
+                .filter(|_| invocation.isolated_in.is_some())
+                .map(|(name, _)| (name, None));
+            let listed = invocation
+                .environment
+                .iter()
+                .map(|(name, value)| (name.clone(), Some(value.clone())));
             let request = WardenRequest {
                 program: invocation.program.clone(),
                 args: invocation.args.clone(),
-                env: invocation.environment.clone(),
-                cwd: None,
+                env: withheld.chain(listed).collect::<Vec<_>>(),
+                cwd: invocation.isolated_in.clone(),
             };
             capture_warden(&request, CARGO_RUN_POLICY, &self.bootstrap)
                 .map(CapturedOutput::from_warden)
@@ -108,6 +137,9 @@ impl ProcessRunner {
         {
             let mut command = std::process::Command::new(&invocation.program);
             command.args(&invocation.args);
+            if let Some(directory) = &invocation.isolated_in {
+                command.env_clear().current_dir(directory);
+            }
             for (key, value) in &invocation.environment {
                 command.env(key, value);
             }

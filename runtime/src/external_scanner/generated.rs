@@ -7,8 +7,9 @@
 
 use crate::lex::TsLexer;
 use crate::pure_parser::{TSLanguage, TSLexState};
-use core::cell::{Cell, OnceCell};
+use core::cell::Cell;
 use core::ffi::c_void;
+use std::sync::OnceLock;
 
 /// Most bytes one scanner state can hold, as in Tree-sitter's
 /// `TREE_SITTER_SERIALIZATION_BUFFER_SIZE`.
@@ -161,7 +162,7 @@ pub(crate) struct LanguageScanner<'a> {
     pub(crate) instance: *mut c_void,
     line: LinePosition,
     /// Every lexer state of the language, once.
-    lex_states: OnceCell<Vec<u16>>,
+    lex_states: OnceLock<Vec<u16>>,
 }
 
 impl<'a> LanguageScanner<'a> {
@@ -175,7 +176,7 @@ impl<'a> LanguageScanner<'a> {
             language,
             instance,
             line: LinePosition::default(),
-            lex_states: OnceCell::new(),
+            lex_states: OnceLock::new(),
         };
         // Tree-sitter resets a new scanner before its first scan, and some
         // scanners only then reach the state that they begin with.

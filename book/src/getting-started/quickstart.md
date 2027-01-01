@@ -5,13 +5,7 @@ parser is generated from Rust types and returns those typed values directly.
 
 ## Create a project
 
-Use Rust 1.95.0 or newer for this crate. A sibling crate does not inherit the
-Adze checkout's toolchain file, so make sure your own Cargo uses that version
-before continuing. For example, with rustup you can select it for a command
-with `cargo +1.95.0`.
-
-Create the library next to a checkout named `adze-swarm`. From their parent
-directory, run:
+Use Rust 1.95.0 or newer and create a library:
 
 ```bash
 cargo new adze-quickstart --lib
@@ -21,15 +15,15 @@ cd adze-quickstart
 ## Installation
 
 Keep the generated `[package]` section in `Cargo.toml` and replace its empty
-`[dependencies]` table with the tables below. Adjust the two paths if your
-checkout is elsewhere. No published Adze packages are needed for these steps.
+`[dependencies]` table with the tables below. To use unreleased changes, see
+[how to use a checkout](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/tutorials/quickstart-10-minutes.md#use-the-checkout-in-your-own-crate).
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]

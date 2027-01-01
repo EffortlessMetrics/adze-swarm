@@ -20,6 +20,7 @@ mod grammar_source;
 mod nesting;
 mod parse_diagnostics;
 mod runner_build_dir;
+mod runner_build_inputs;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -847,6 +848,7 @@ MIT
 fn resolve_build_roots(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
     let target = absolute_path(path)?;
     if target.is_file() {
+        grammar_source::refuse_tree_sitter_grammar(&target)?;
         if target.extension().is_none_or(|ext| ext != "rs") {
             anyhow::bail!(
                 "Build target must be a Rust grammar file or project directory: {}",
@@ -978,7 +980,19 @@ fn build_grammar(
     }
     drop(staged);
     if parsers.is_empty() {
-        anyhow::bail!("No adze grammar definitions found in {}", path.display());
+        let imported = ["grammar.js", "grammar.json", "src/grammar.json"];
+        let hint = if imported.iter().any(|name| project_dir.join(name).is_file()) {
+            format!(
+                ". It has a Tree-sitter grammar, which `cargo build` builds through `build.rs`. See {}",
+                grammar_source::IMPORT_GUIDE
+            )
+        } else {
+            String::new()
+        };
+        anyhow::bail!(
+            "No adze grammar definitions found in {}{hint}",
+            path.display()
+        );
     }
     for (name, parser, destination) in parsers {
         grammar_output::write(&destination, &sources, fs::File::open(parser)?)
@@ -1257,19 +1271,7 @@ fn run_static_parse_runner(
         #[cfg(any(target_os = "linux", windows))]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
     };
-    let library = selected.library.then_some(grammar.as_path());
-    let spec = runner_cache::RunnerSpec {
-        grammar: &grammar,
-        module: &selected.module,
-        package: &selected.package,
-        cargo_toml: parse_runner_cargo_toml(&selected.package, &grammar, library)?,
-        build_rs: parse_runner_build_rs(&grammar),
-        main_rs: parse_runner_main_rs(
-            &grammar,
-            &selected.module,
-            library.map(|_| selected.package.as_str()),
-        ),
-    };
+    let spec = cached_runner_spec(&grammar, &selected)?;
 
     // Production lookup and build both refuse before cache storage access.
     // This branch remains dormant until #1067 proves a complete build identity.
@@ -1283,32 +1285,59 @@ fn run_static_parse_runner(
         Ok(runner_cache::CachedBuild::Unavailable) => {
             return run_static_parse_runner_uncached(
                 &process,
-                &spec,
-                library,
+                &grammar,
+                &selected,
                 &input,
                 output_format,
             );
         }
-        Err(error) => {
-            if let Some(failed) = error.downcast_ref::<runner_cache::CargoFailed>() {
-                let semantic = static_parse_runner_error(
-                    &grammar,
-                    failed.status,
-                    &failed.stdout,
-                    &failed.stderr,
-                );
-                if let Some(finalization) = error.downcast_ref::<runner_cache_store::StoreError>() {
-                    return Err(
-                        semantic.context(format!("runner cache finalization: {finalization}"))
-                    );
-                }
-                return Err(semantic);
-            }
-            return Err(error);
+        // No runner started. The ordinary build decides whether the grammar is
+        // at fault, and its errors name the user's files, not a private copy.
+        Err(error)
+            if (error.is::<runner_cache::CargoFailed>()
+                || error.is::<runner_cache::RunnerUnusable>())
+                && !error.is::<runner_cache_store::StoreError>() =>
+        {
+            log::debug!("runner cache build failed: {error:#}");
+            return run_static_parse_runner_uncached(
+                &process,
+                &grammar,
+                &selected,
+                &input,
+                output_format,
+            );
         }
+        Err(error) => return Err(error),
     };
     log::debug!("parse runner build finished in {:?}", started.elapsed());
     run_leased_runner(&process, lease, &input, output_format, &grammar)
+}
+
+/// Render the runner for a build from a private copy of the grammar. Every path
+/// is relative to that project, so the text does not depend on where it is.
+fn cached_runner_spec<'a>(
+    grammar: &'a Path,
+    selected: &'a static_grammar::StaticGrammar,
+) -> Result<runner_cache::RunnerSpec<'a>> {
+    // A cached build has its own target directory, so the package needs no
+    // unique name, and grammars can share one recorded lockfile.
+    const PACKAGE: &str = "adze-cli-parse-runner";
+    // The scan refuses a grammar that cannot be resolved; it still parses.
+    let original = grammar
+        .canonicalize()
+        .unwrap_or_else(|_| grammar.to_owned());
+    let name = original.file_name().context("grammar file has no name")?;
+    let copy = Path::new(runner_build_inputs::GRAMMAR_DIR).join(name);
+    let library = selected.library.then_some(PACKAGE);
+    Ok(runner_cache::RunnerSpec {
+        grammar,
+        module: &selected.module,
+        package: PACKAGE,
+        cargo_toml: parse_runner_cargo_toml(PACKAGE, grammar, library.map(|_| copy.as_path()))?,
+        build_rs: parse_runner_build_rs(&copy),
+        // `#[path]` is relative to the directory of `src/main.rs`.
+        main_rs: parse_runner_main_rs(&Path::new("..").join(&copy), &selected.module, library),
+    })
 }
 
 fn run_leased_runner(
@@ -1319,25 +1348,38 @@ fn run_leased_runner(
     grammar: &Path,
 ) -> Result<runner_output::RunnerOutput> {
     let active = lease.start()?;
-    let outcome = (|| {
+    let captured = (|| {
         let executable = active.executable()?;
-        run_runner_executable(process, &executable, input, output_format, grammar)
+        run_runner_executable(
+            process,
+            &executable,
+            active.binding(),
+            input,
+            output_format,
+            grammar,
+        )
     })();
-    // Generic Output has no qualified empty-owner authority. Keep the durable
-    // execution token and propagate failure without attempting a fresh parse.
-    // build_key remains None until this and the immutable envelope are proved.
-    runner_cache::finalize_execution(active, outcome, None)
+    // Without a receipt the entry stays reserved, and no fresh parse hides it.
+    let (outcome, receipt) = match captured {
+        Ok((output, receipt)) => (admit_runner_output(grammar, output_format, output), receipt),
+        Err(error) => (Err(error), None),
+    };
+    runner_cache::finalize_execution(active, outcome, receipt)
 }
 
-/// Execute an already-built runner with the same explicit argv/environment and
-/// completed-output admission as fresh Cargo execution. Reuse stays disabled.
+/// Execute an already-built runner for one cache owner, with the same explicit
+/// argv/environment as fresh Cargo execution. Reuse stays disabled.
 fn run_runner_executable(
     process: &runner_invocation::ProcessRunner,
     executable: &Path,
+    owner: [u8; 32],
     input: &Path,
     output_format: &str,
     grammar: &Path,
-) -> Result<runner_output::RunnerOutput> {
+) -> Result<(
+    runner_custody::CapturedOutput,
+    Option<runner_invocation::OwnedCleanupReceipt>,
+)> {
     let invocation = runner_invocation::RunnerInvocation {
         program: executable.as_os_str().to_owned(),
         args: vec![
@@ -1346,18 +1388,18 @@ fn run_runner_executable(
             runner_protocol::request_token().into(),
         ],
         environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+        isolated_in: None,
     };
-    let output = process
-        .capture(&invocation)
-        .with_context(|| format!("static runner process for {}", grammar.display()))?;
-    admit_runner_output(grammar, output_format, output)
+    process
+        .capture_owned(&invocation, owner)
+        .with_context(|| format!("static runner process for {}", grammar.display()))
 }
 
 /// Build and execute a temporary runner with the inherited Cargo cwd/config.
 fn run_static_parse_runner_uncached(
     process: &runner_invocation::ProcessRunner,
-    spec: &runner_cache::RunnerSpec<'_>,
-    library: Option<&Path>,
+    grammar: &Path,
+    selected: &static_grammar::StaticGrammar,
     input: &Path,
     output_format: &str,
 ) -> Result<runner_output::RunnerOutput> {
@@ -1370,20 +1412,22 @@ fn run_static_parse_runner_uncached(
         .then(runner_cache::cache_root)
         .flatten()
         .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, "adze-cli-parse-runner"));
-    let (cargo_toml, main_rs) = match &build_dir {
-        Some(build_dir) => (
-            parse_runner_cargo_toml(build_dir.package(), spec.grammar, library)?,
-            parse_runner_main_rs(
-                spec.grammar,
-                spec.module,
-                library.map(|_| build_dir.package()),
-            ),
-        ),
-        None => (spec.cargo_toml.clone(), spec.main_rs.clone()),
-    };
-    fs::write(runner.path().join("Cargo.toml"), cargo_toml)?;
-    fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
-    fs::write(src_dir.join("main.rs"), main_rs)?;
+    let package = build_dir
+        .as_ref()
+        .map_or(selected.package.as_str(), |build_dir| build_dir.package());
+    let library = selected.library.then_some(grammar);
+    fs::write(
+        runner.path().join("Cargo.toml"),
+        parse_runner_cargo_toml(package, grammar, library)?,
+    )?;
+    fs::write(
+        runner.path().join("build.rs"),
+        parse_runner_build_rs(grammar),
+    )?;
+    fs::write(
+        src_dir.join("main.rs"),
+        parse_runner_main_rs(grammar, &selected.module, library.map(|_| package)),
+    )?;
 
     use std::io::Write as _;
     let _ = writeln!(
@@ -1412,16 +1456,17 @@ fn run_static_parse_runner_uncached(
             runner_protocol::request_token().into(),
         ],
         environment,
+        isolated_in: None,
     };
     let started = std::time::Instant::now();
     let output = process
         .capture(&invocation)
-        .with_context(|| format!("static runner process for {}", spec.grammar.display()))?;
+        .with_context(|| format!("static runner process for {}", grammar.display()))?;
     log::debug!(
         "temporary runner Cargo invocation took {:?}",
         started.elapsed()
     );
-    admit_runner_output(spec.grammar, output_format, output)
+    admit_runner_output(grammar, output_format, output)
 }
 
 /// A failed child retains status/root-cause precedence. A zero-exit result must
@@ -2368,6 +2413,26 @@ mod tests {
         let executable = temp.path().join("runner");
         let input = temp.path().join("input λ.txt");
         std::fs::write(&input, "x").unwrap();
+        // Every one of these runs leaves nothing behind, so each one proves it
+        // for its own owner, also when the runner fails.
+        let run = || {
+            let (output, receipt) = super::run_runner_executable(
+                &process,
+                &executable,
+                [7; 32],
+                &input,
+                "ambiguity-json",
+                &input,
+            )
+            .unwrap();
+            if cfg!(target_os = "linux") {
+                let receipt = receipt.expect("cleanup receipt");
+                assert!(receipt.is_for(&[7; 32]) && !receipt.is_for(&[8; 32]));
+            } else {
+                assert!(receipt.is_none(), "this platform proves no cleanup");
+            }
+            super::admit_runner_output(&input, "ambiguity-json", output)
+        };
         let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;
         let header = format!(
             "{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}\n",
@@ -2380,19 +2445,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let output =
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .unwrap();
+        let output = run().unwrap();
         assert_eq!(output.text(), payload);
         std::fs::write(
             &executable,
             format!("#!/bin/sh\n[ \"$#\" -eq 3 ] || exit 9\n[ \"$3\" = \"--adze-static-runner-protocol=2\" ] || exit 9\nprintf '%s' 'noise{framed}'\n"),
         )
         .unwrap();
-        assert!(
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .is_err()
-        );
+        assert!(run().is_err());
         std::fs::write(
             &executable,
             format!(
@@ -2400,10 +2460,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let error =
-            super::run_runner_executable(&process, &executable, &input, "ambiguity-json", &input)
-                .err()
-                .unwrap();
+        let error = run().err().unwrap();
         assert!(error.to_string().contains("owned failure"));
         assert!(error.to_string().contains("exit status: 7"));
     }
@@ -2649,6 +2706,36 @@ error: another build"#;
             Some("thread 'main' panicked at src/main.rs:2:1: boom")
         );
         assert_eq!(super::runner_root_cause("warning: only noise\n"), None);
+    }
+
+    /// A stored runner may be built for one project and used from another, so its
+    /// sources must not name where the grammar was.
+    #[test]
+    fn test_cached_runner_names_only_the_private_grammar_copy() {
+        let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        for (file, library) in [("grammar.rs", false), ("lib.rs", true)] {
+            let [first, second] = roots.each_ref().map(|root| {
+                let grammar = root.path().join(file);
+                std::fs::write(&grammar, "#[adze::grammar(\"t\")]\npub mod grammar {}\n").unwrap();
+                let selected = super::static_grammar::StaticGrammar::read(&grammar).unwrap();
+                assert_eq!(selected.library, library);
+                let spec = super::cached_runner_spec(&grammar, &selected).unwrap();
+                [spec.cargo_toml, spec.build_rs, spec.main_rs]
+            });
+            assert_eq!(first, second);
+            let copy = std::path::Path::new("grammar").join(file);
+            assert!(first[1].contains(&super::rust_string_literal(copy.to_str().unwrap())));
+            let manifest: toml::Table = first[0].parse().unwrap();
+            if library {
+                assert_eq!(manifest["lib"]["path"].as_str(), copy.to_str());
+                assert!(first[2].starts_with("use adze_cli_parse_runner_input as grammar_input;"));
+            } else {
+                assert!(!manifest.contains_key("lib"));
+                let path = std::path::Path::new("..").join(&copy);
+                let path = super::rust_string_literal(path.to_str().unwrap());
+                assert!(first[2].starts_with(&format!("#[path = {path}]")));
+            }
+        }
     }
 
     #[test]

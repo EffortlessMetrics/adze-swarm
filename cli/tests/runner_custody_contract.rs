@@ -289,6 +289,7 @@ fn test_custody_is_parent_evidence_and_the_wire_version_is_unchanged() {
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn test_success_requires_the_receipt_and_failure_keeps_precedence() {
+    assert!(!CapturedOutput::unverified(output(0)).left_no_process());
     let refused = CapturedOutput::unverified(output(0))
         .into_runner_output()
         .expect_err("zero exit without custody must be refused");
@@ -305,6 +306,7 @@ fn test_success_requires_the_receipt_and_failure_keeps_precedence() {
 fn test_portable_boundary_makes_no_descendant_claim() {
     let captured = CapturedOutput::unverified(output(0));
     assert!(captured.custody().is_none());
+    assert!(!captured.left_no_process());
     assert!(captured.into_runner_output().unwrap().status.success());
 }
 

@@ -1,5 +1,8 @@
 //! Formatting helpers for parse diagnostics.
 
+#[cfg(feature = "pure-rust")]
+mod token_name;
+
 use std::fmt;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
@@ -105,17 +108,25 @@ pub(crate) fn write_with_source(
 #[cfg(feature = "pure-rust")]
 pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
     // Generated regex tokens are named by their pattern, wrapped in slashes
-    // (with a leading `_` for hidden tokens). Map the common exact patterns
-    // to stable human-readable names; every other pattern keeps the raw
-    // `/pattern/` rendering so unfamiliar tokens stay precise.
+    // (with a leading `_` for hidden tokens). Common shapes have a plain name.
+    // Every other pattern keeps the raw `/pattern/` rendering so unfamiliar
+    // tokens stay precise.
     let pattern = raw_name
         .strip_prefix("_/")
         .or_else(|| raw_name.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix('/'));
     if let Some(pattern) = pattern {
-        return friendly_pattern_name(pattern)
+        // The generator puts this group in front of the patterns of an imported
+        // grammar. It is not in the author's pattern.
+        let pattern = pattern.strip_prefix("(?-U)").unwrap_or(pattern);
+        return token_name::token_name(pattern)
             .map(str::to_string)
             .unwrap_or_else(|| format!("/{pattern}/"));
+    }
+    // The name of the token `'\0'` ends at its first byte. It marks the end of
+    // the input in Tree-sitter grammars such as Go's.
+    if raw_name.is_empty() {
+        return "end of input".to_owned();
     }
     // A literal token can be named by its source form, `"+"`. The reader
     // wrote `+`.
@@ -125,22 +136,6 @@ pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
     {
         Some(text) if !text.is_empty() => text.to_string(),
         _ => raw_name,
-    }
-}
-
-/// Stable display name for an exact regex pattern, when one is unambiguous.
-#[cfg(feature = "pure-rust")]
-fn friendly_pattern_name(pattern: &str) -> Option<&'static str> {
-    match pattern {
-        r"\d+" | r"\d" | "[0-9]+" | "[0-9]" => Some("number"),
-        "[a-zA-Z_][a-zA-Z0-9_]*"
-        | "[a-zA-Z_][a-zA-Z0-9_]+"
-        | "[a-z]+"
-        | "[a-z_]+"
-        | "[A-Za-z_][A-Za-z0-9_]*" => Some("identifier"),
-        r#""([^"\\]|\\.)*""# | "'([^'\\\\]|\\\\.)*'" => Some("string"),
-        r"\s+" | r"\s" => Some("whitespace"),
-        _ => None,
     }
 }
 
@@ -182,6 +177,20 @@ mod tests {
             diagnostic_symbol_name(r"_/[0-9a-f]+/".into()),
             r"/[0-9a-f]+/"
         );
+    }
+
+    #[test]
+    fn test_diagnostic_symbol_name_when_imported_pattern_drops_prefix() {
+        assert_eq!(
+            diagnostic_symbol_name(r"/(?-U)[0-9a-f]+/".into()),
+            "/[0-9a-f]+/"
+        );
+        assert_eq!(diagnostic_symbol_name(r"/(?-U)\d+/".into()), "number");
+    }
+
+    #[test]
+    fn test_diagnostic_symbol_name_when_nul_token_end_of_input() {
+        assert_eq!(diagnostic_symbol_name(String::new()), "end of input");
     }
 
     #[test]

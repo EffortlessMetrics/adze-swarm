@@ -389,6 +389,9 @@ counted with `glr` on source packages of a Linux distribution. Few or no files w
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
+Of 102 published grammars that were tried, 101 import. The exception is the older
+of two Perl grammars.
+
 Of the two published Perl grammars, the maintained one is accepted (crate
 `ts-parser-perl` 2.1.4). Its parser accepts all of 1,487 files that Tree-sitter
 accepts, and 963 trees are equal. In the other 524, documentation follows
@@ -407,8 +410,8 @@ A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A
 grammar written in Rust has to accept the mark itself.
 
-The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
-each.
+The generated parsers of large languages, such as C++ and Perl, are large.
+`rustc` takes 10 to 40 seconds for each on a machine with four cores.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for grammars that combine the features below. Add
@@ -482,7 +485,8 @@ comparison for JSON and for grammars that combine the features below. Add
   `/\s/` and the token is not immediate, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
-  set `opt-level = 2` under `[profile.dev.build-override]`.
+  set `opt-level = 2` under `[profile.dev.build-override]`, and under
+  `[profile.release.build-override]` for release builds.
 
 ### Where Broader Coverage Is Needed
 

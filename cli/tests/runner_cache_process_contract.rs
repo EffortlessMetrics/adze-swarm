@@ -8,6 +8,11 @@
 #[path = "../src/nesting.rs"]
 #[allow(dead_code)] // The command itself starts the parser stack.
 mod nesting;
+#[path = "../src/runner_build_dir.rs"]
+#[allow(dead_code)] // The ordinary parse path is not part of this target.
+mod runner_build_dir;
+#[path = "../src/runner_build_inputs.rs"]
+mod runner_build_inputs;
 #[path = "../src/runner_cache.rs"]
 mod runner_cache;
 #[path = "../src/runner_cache_io.rs"]
@@ -41,7 +46,8 @@ mod runner_windows_handles;
 #[path = "../src/runner_windows_request.rs"]
 mod runner_windows_request;
 
-use runner_invocation::{ProcessFailure, ProcessRunner, RunnerInvocation};
+use runner_build_inputs::BuildInputs;
+use runner_invocation::{OwnedCleanupReceipt, ProcessFailure, ProcessRunner, RunnerInvocation};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -50,10 +56,11 @@ const PAYLOAD: &str = "{\"schema\":\"adze.ambiguity.v1\",\"document_schema\":\"a
 // The fixed bytes below are a native process/transport fixture, never a claim
 // that a fake producer proves generated parser behavior.
 const FIXTURE_MAIN: &str = r##"use std::io::Write;
+const GRAMMAR: &str = include_str!("../grammar/grammar space λ.rs");
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
-        println!("owned fixture");
+        println!("owned fixture {GRAMMAR}");
     } else if args[0] == "--failure" {
         std::io::stdout().write_all(b"purported success bytes\n").unwrap();
         eprintln!("Error: owned fixture failure");
@@ -73,10 +80,11 @@ fn main() {
 "##;
 
 fn save_error(directory: &Path, error: &anyhow::Error) {
+    static NO_STDOUT: Vec<u8> = Vec::new();
     let _ = std::fs::write(directory.join("last-error.txt"), format!("{error:#}\n"));
     let channels = error
         .downcast_ref::<runner_cache::CargoFailed>()
-        .map(|failed| (&failed.stdout, &failed.stderr));
+        .map(|failed| (&NO_STDOUT, &failed.stderr));
     #[cfg(target_os = "linux")]
     let channels = channels.or_else(|| {
         error
@@ -143,15 +151,20 @@ fn require<T>(result: anyhow::Result<T>, directory: &Path) -> T {
 fn capture_fixture(
     process: &ProcessRunner,
     executable: &Path,
+    owner: [u8; 32],
     args: Vec<OsString>,
     directory: &Path,
-) -> std::process::Output {
-    let captured = require(
-        process.capture(&RunnerInvocation {
-            program: executable.as_os_str().to_owned(),
-            args,
-            environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
-        }),
+) -> (std::process::Output, Option<OwnedCleanupReceipt>) {
+    let (captured, receipt) = require(
+        process.capture_owned(
+            &RunnerInvocation {
+                program: executable.as_os_str().to_owned(),
+                args,
+                environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+                isolated_in: None,
+            },
+            owner,
+        ),
         directory,
     );
     let custody = captured.custody();
@@ -162,7 +175,13 @@ fn capture_fixture(
     assert_eq!(custody.is_some(), output.status.success());
     #[cfg(windows)]
     assert_eq!(custody, Some(runner_custody::CustodyEvidence::JobEmpty));
-    output
+    // A failed runner has still been cleaned up.
+    assert!(
+        receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.is_for(&owner))
+    );
+    (output, receipt)
 }
 
 fn native_contract(directory: &Path) {
@@ -179,8 +198,61 @@ fn native_contract(directory: &Path) {
 
     // Real compiler acquisition remains required. The pure path/content units
     // deliberately do not claim to have launched rustc.
-    let fingerprint = require(runner_cache::rustc_fingerprint(&process), directory)
-        .expect("real rustc must supply a successful fingerprint");
+    let root = directory.join("cache");
+    let cargo_home = directory.join("cargo home");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&cargo_home).unwrap();
+    // CI may select a compiler wrapper, which refuses the cache. This fixture
+    // needs no registry, so give it an empty Cargo home of its own.
+    let environment: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| {
+            // Windows names have no fixed case.
+            let name = name.to_str().map(str::to_ascii_uppercase);
+            name.is_none_or(|name| {
+                !name.starts_with("RUSTC")
+                    && !name.starts_with("CARGO_BUILD_")
+                    && !name.ends_with("_RUNNER")
+                    && name != "CARGO_HOME"
+            })
+        })
+        .chain([
+            ("CARGO_HOME".into(), cargo_home.into()),
+            // Neither is listed, so the build must not see them.
+            ("CARGO_REGISTRY_TOKEN".into(), "planted".into()),
+            ("RUST_LOG".into(), "planted".into()),
+        ])
+        .collect();
+    let grammar = directory.join("grammar space λ.rs");
+    std::fs::write(&grammar, "// pinned").unwrap();
+    // The build script reports the variables it can read.
+    let spec = || {
+        runner_cache::RunnerSpec {
+        grammar: &grammar,
+        module: "fixture",
+        package: "adze-cli-parse-runner",
+        cargo_toml: "[package]\nname = \"adze-cli-parse-runner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n".into(),
+        build_rs: r#"fn main() {
+    let names: Vec<_> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    std::fs::write("variables.txt", names.join("\n")).unwrap();
+}"#
+        .into(),
+        main_rs: FIXTURE_MAIN.into(),
+    }
+    };
+    let acquire = |spec: &runner_cache::RunnerSpec<'_>| {
+        require(
+            BuildInputs::acquire(spec, &root, environment.clone(), &process),
+            directory,
+        )
+        .expect("pinned build inputs")
+    };
+    let fingerprint = require(
+        runner_cache::probe_rustc(&process, &root, &environment),
+        directory,
+    )
+    .expect("real rustc must supply a successful fingerprint");
     assert!(
         fingerprint
             .lines()
@@ -191,38 +263,81 @@ fn native_contract(directory: &Path) {
             .lines()
             .any(|line| line.starts_with("host: ") && line.len() > 6)
     );
+    let inputs = acquire(&spec());
+    // The first answer is remembered for this process.
     assert_eq!(
-        require(runner_cache::rustc_fingerprint(&process), directory).as_deref(),
+        require(
+            runner_cache::rustc_fingerprint(&process, &root, &environment),
+            directory
+        )
+        .as_deref(),
         Some(fingerprint.as_str())
     );
     eprintln!("native cache fingerprint:\n{fingerprint}");
     std::fs::write(directory.join("fingerprint.txt"), &fingerprint).unwrap();
 
-    let grammar = directory.join("grammar space λ.rs");
-    std::fs::write(&grammar, "").unwrap();
-    let spec = runner_cache::RunnerSpec {
-        grammar: &grammar,
-        module: "fixture",
-        package: "adze-cli-parse-runner",
-        cargo_toml: "[package]\nname = \"adze-cli-parse-runner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n".into(),
-        build_rs: "fn main() {}".into(),
-        main_rs: FIXTURE_MAIN.into(),
-    };
-    let key = require(
-        runner_cache::grammar_candidate_key(&spec, &process),
-        directory,
-    )
-    .expect("real candidate identity");
-    let root = directory.join("cache");
-    std::fs::create_dir(&root).unwrap();
     let config = runner_cache::CacheConfig {
         root: root.clone(),
         max_entries: 2,
     };
-    let staging = runner_cache::claim_staging_dir(&root).expect("owned staging");
+    // The compiler must read the pinned copy, not the file as it is now.
+    std::fs::write(&grammar, "// edited after pinning").unwrap();
+    assert!(inputs.recorded_lock(&root).is_none());
+    let staging = runner_cache::Scratch::claim(&root).expect("owned staging");
     let built = require(
-        runner_cache::build_and_publish(&spec, &config, &key, &staging, &process),
+        runner_cache::build_and_publish(&inputs, &config, &staging, &process),
         directory,
+    );
+    let lock = inputs
+        .recorded_lock(&root)
+        .expect("the resolution is recorded");
+    let key = inputs.key(&lock);
+    let edited = acquire(&spec());
+    assert_eq!(edited.recorded_lock(&root).as_ref(), Some(&lock));
+    assert_ne!(edited.key(&lock), key);
+    let visible = std::fs::read_to_string(staging.path().join("variables.txt")).unwrap();
+    let visible: Vec<_> = visible.lines().collect();
+    let listed = inputs
+        .cargo(staging.path(), staging.path(), &[])
+        .environment;
+    let listed: Vec<_> = listed
+        .iter()
+        .filter_map(|(name, _)| name.to_str())
+        .collect();
+    for name in &visible {
+        let from_cargo = ["CARGO", "RUST", "DEP_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || [
+                "OUT_DIR",
+                "TARGET",
+                "HOST",
+                "NUM_JOBS",
+                "OPT_LEVEL",
+                "PROFILE",
+                "DEBUG",
+                "PWD",
+                "LD_LIBRARY_PATH",
+                "PATH",
+            ]
+            .contains(name);
+        assert!(
+            from_cargo || listed.iter().any(|kept| kept.eq_ignore_ascii_case(name)),
+            "the build saw {name}"
+        );
+    }
+    for planted in ["CARGO_REGISTRY_TOKEN", "RUST_LOG"] {
+        assert!(!visible.contains(&planted), "the build saw {planted}");
+    }
+    let scratch = staging.path().to_owned();
+    drop(staging);
+    assert!(!scratch.exists(), "scratch outlived a finished build");
+    assert!(
+        std::env::vars_os().any(|(name, _)| {
+            name.to_str()
+                .is_some_and(|name| !visible.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+        }),
+        "this process has no variable to withhold"
     );
     let runner_cache::CachedBuild::Ready(lease) = built else {
         panic!("expected owned fixture publication")
@@ -235,12 +350,18 @@ fn native_contract(directory: &Path) {
             .and_then(|extension| extension.to_str()),
         if cfg!(windows) { Some("exe") } else { None }
     );
-    let output = capture_fixture(&process, &executable, Vec::new(), directory);
+    let (output, other_receipt) = capture_fixture(
+        &process,
+        &executable,
+        active.binding(),
+        Vec::new(),
+        directory,
+    );
     assert!(
         output.status.success(),
         "owned executable failed: {output:?}"
     );
-    assert_eq!(output.stdout, b"owned fixture\n");
+    assert_eq!(output.stdout, b"owned fixture // pinned\n");
     let Err(completion) = runner_cache::finalize_execution(active, Ok(output), None) else {
         panic!("generic successful Output fabricated empty-owner release")
     };
@@ -258,9 +379,9 @@ fn native_contract(directory: &Path) {
     inspected.cancel().unwrap();
     // Preserve the prior oracle: isolated publication never grants production
     // lookup/build admission, even after a complete fixture entry exists.
-    assert!(runner_cache::lookup(&spec).is_none());
+    assert!(runner_cache::lookup(&spec()).is_none());
     assert!(matches!(
-        require(runner_cache::build_cached(&spec, &process), directory),
+        require(runner_cache::build_cached(&spec(), &process), directory),
         runner_cache::CachedBuild::Unavailable
     ));
 
@@ -274,9 +395,10 @@ fn native_contract(directory: &Path) {
         .start()
         .unwrap();
     let framed_executable = framed_lease.executable().unwrap();
-    let mut framed = capture_fixture(
+    let (mut framed, _) = capture_fixture(
         &process,
         &framed_executable,
+        framed_lease.binding(),
         vec![
             "input space λ.txt".into(),
             "ambiguity-json".into(),
@@ -294,28 +416,46 @@ fn native_contract(directory: &Path) {
         directory,
     );
     assert_eq!(framed.stdout, PAYLOAD.as_bytes());
-    assert!(matches!(
-        framed_lease.finish(None),
-        Err(runner_cache_store::StoreError::OwnershipUnknown)
-    ));
+    let error = framed_lease.finish(other_receipt).unwrap_err();
+    assert!(
+        error.to_string().contains("another execution owner"),
+        "{error}"
+    );
+    // The first two executions stay reserved. A receipt for the lease itself
+    // releases it, whether the runner succeeded or failed.
+    let released = require(runner_cache::validate_entry(&config, &key), directory)
+        .expect("released fixture lease")
+        .start()
+        .unwrap();
+    let executable = released.executable().unwrap();
+    let (output, receipt_released) = capture_fixture(
+        &process,
+        &executable,
+        released.binding(),
+        Vec::new(),
+        directory,
+    );
+    let output = require(
+        runner_cache::finalize_execution(released, Ok(output), receipt_released),
+        directory,
+    );
+    assert!(output.status.success());
     let failed_lease = require(runner_cache::validate_entry(&config, &key), directory)
         .expect("failure fixture lease")
         .start()
         .unwrap();
     let failed_executable = failed_lease.executable().unwrap();
-    let failure = capture_fixture(
+    let (failure, receipt) = capture_fixture(
         &process,
         &failed_executable,
+        failed_lease.binding(),
         vec!["--failure".into()],
         directory,
     );
     assert_eq!(failure.status.code(), Some(37));
     assert_eq!(failure.stdout, b"purported success bytes\n");
     assert_eq!(failure.stderr, b"Error: owned fixture failure\n");
-    assert!(matches!(
-        failed_lease.finish(None),
-        Err(runner_cache_store::StoreError::OwnershipUnknown)
-    ));
+    failed_lease.finish(receipt).unwrap();
 
     // A generic zero exit must never authorize admission.
     let unverified = runner_custody::CapturedOutput::unverified(framed);
@@ -344,6 +484,7 @@ fn native_contract(directory: &Path) {
             program: "refused\0program".into(),
             args: Vec::new(),
             environment: Vec::new(),
+            isolated_in: None,
         })
         .expect_err("invalid program must refuse");
     assert!(error.downcast_ref::<ProcessFailure>().is_some());
@@ -383,15 +524,17 @@ fn native_contract(directory: &Path) {
     save_error(directory, &error);
 
     // Actual Cargo failure remains distinct from framing and cache misses.
-    let bad_spec = runner_cache::RunnerSpec {
-        cargo_toml: "[package\n".into(),
-        ..spec
-    };
-    let bad_staging = runner_cache::claim_staging_dir(&root).expect("second owned staging");
-    let failed_key = "f".repeat(64);
+    // A build that needs a file outside the pinned copy fails; it cannot read
+    // the user's directory unnoticed.
+    std::fs::write(directory.join("unpinned.txt"), "present beside the grammar").unwrap();
+    let bad = acquire(&runner_cache::RunnerSpec {
+        main_rs: "const _: &str = include_str!(\"../grammar/unpinned.txt\"); fn main() {}".into(),
+        ..spec()
+    });
+    let bad_staging = runner_cache::Scratch::claim(&root).expect("second owned staging");
+    let failed_key = bad.key(&lock);
     assert_ne!(failed_key, key);
-    let outcome =
-        runner_cache::build_and_publish(&bad_spec, &config, &failed_key, &bad_staging, &process);
+    let outcome = runner_cache::build_and_publish(&bad, &config, &bad_staging, &process);
     let Err(error) = runner_cache::finish_cached_build(outcome) else {
         panic!("actual failed Cargo build became a miss or successful publication")
     };
@@ -399,8 +542,11 @@ fn native_contract(directory: &Path) {
         .downcast_ref::<runner_cache::CargoFailed>()
         .expect("original Cargo failure");
     assert!(!failed.status.success());
-    assert!(!failed.stderr.is_empty());
-    assert!(!bad_staging.join("entry").exists());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("unpinned.txt"));
+    assert!(!bad_staging.path().join("entry").exists());
+    let scratch = bad_staging.path().to_owned();
+    drop(bad_staging);
+    assert!(!scratch.exists(), "scratch outlived a failed build");
     assert!(
         require(
             runner_cache::validate_entry(&config, &failed_key),
@@ -408,8 +554,35 @@ fn native_contract(directory: &Path) {
         )
         .is_none()
     );
-    std::fs::write(directory.join("failed-cargo.stdout"), &failed.stdout).unwrap();
     std::fs::write(directory.join("failed-cargo.stderr"), &failed.stderr).unwrap();
+
+    // A build script that rewrites a pinned file, even after it was compiled,
+    // cannot publish. Neither can one that adds Cargo configuration.
+    for write in [
+        "std::fs::write(\"grammar/grammar space λ.rs\", \"// other\")",
+        "std::fs::create_dir(\"../.cargo\").and_then(|()| std::fs::write(\"../.cargo/config.toml\", \"\"))",
+    ] {
+        let changing = acquire(&runner_cache::RunnerSpec {
+            build_rs: format!("fn main() {{ {write}.unwrap(); }}"),
+            ..spec()
+        });
+        let staging = runner_cache::Scratch::claim(&root).expect("owned staging");
+        let Err(error) = runner_cache::build_and_publish(&changing, &config, &staging, &process)
+        else {
+            panic!("published a runner whose inputs changed: {write}")
+        };
+        assert!(
+            format!("{error:#}").contains("runner inputs changed during compilation"),
+            "{error:#}"
+        );
+        assert!(
+            require(
+                runner_cache::validate_entry(&config, &changing.key(&lock)),
+                directory
+            )
+            .is_none()
+        );
+    }
     eprintln!(
         "native cache process/publication controls complete; production reuse remains disabled"
     );
@@ -426,9 +599,7 @@ fn test_cache_process_custody_preserves_refusal_and_owned_publication() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         native_contract(directory.path())
     }));
-    // The actual capture API has no qualified empty-owner receipt yet. Keep
-    // scratch and the three durable execution reservations even on semantic
-    // success; this is explicit test fixture retention, not product cleanup.
+    // Two executions stay reserved on purpose, so keep the fixture.
     let retained = directory.keep();
     if let Err(failure) = result {
         eprintln!(
@@ -565,6 +736,7 @@ fn test_late_restore_failure_preserves_captured_runner_diagnostics() {
                 "printf 'owned stdout'; printf 'owned stderr' >&2; exit 37".into(),
             ],
             environment: Vec::new(),
+            isolated_in: None,
         })
         .unwrap_err();
     assert!(error.is::<ProcessFailure>());

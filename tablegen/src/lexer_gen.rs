@@ -322,6 +322,14 @@ pub(crate) fn try_generate_lexer_with_table(
                     if read == 0 {
                         return first;
                     }
+                    // Skipping one separator at a time would read all the
+                    // others again each time.
+                    let only_separators = blanks.start.min(read);
+                    let first = if first.2 == #SEPARATOR_PRIORITY && only_separators > first.1 {
+                        (first.0, only_separators, first.2)
+                    } else {
+                        first
+                    };
                     let start = unsafe { lexer_pos(lexer) };
                     unsafe { lexer_set_pos(lexer, start + read) };
                     let next = unsafe { match_mode(lexer, lex_mode, true) };

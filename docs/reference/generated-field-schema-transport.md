@@ -36,6 +36,10 @@ authority; only ABI-only documents (no sidecar) return
 With `glr`, a tree can keep a hidden rule as a node, such as the helper of an
 optional part. The schema has no entry for such a helper. Its children, and the
 fields on them, count for the node around it, in `validate_fields` as well.
+The same holds for a supertype, with or without `glr`: its subtypes and fields
+count for the node that holds the supertype. A supertype can also be an anonymous
+token. A node that needs one then passes without a named child. A hidden rule that
+an alias shows counts as one child, whose kind is not checked.
 
 Generated `parse_document` binds its descriptor automatically. Both deterministic
 LR and GLR document construction receive the same validated schema source,

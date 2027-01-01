@@ -1,24 +1,19 @@
 //! Content-addressed cache for compiled static parse runners (issue #1067).
 //!
-//! Implements candidate-key and publication machinery; production reuse is
-//! refused until complete build-input custody exists. Only compiled runners
-//! are eligible for future caching, never parse results. Input parses fresh.
+//! Implements pinned builds, keys and publication; production reuse is refused.
+//! Only compiled runners are eligible for future caching, never parse results.
+//! Input parses fresh.
 //!
 //! # Admission boundary
 //!
-//! Direct executable reuse is currently refused for production runners. The
-//! generated runner uses mutable Adze path dependencies or floating registry
-//! requirements, and this cache does not hold the complete resolved dependency,
-//! lock, Cargo configuration and build-script/environment identity. A source
-//! tree walk or a time-to-live cannot establish that identity. Every production
-//! parse therefore uses the existing Cargo checked temporary-project path. That
+//! Direct executable reuse is currently refused for production runners, so every
+//! production parse uses the existing Cargo checked temporary-project path. That
 //! path keeps compiled dependencies between runs, never the runner itself; see
 //! `runner_build_dir`.
 //!
-//! The grammar candidate key and atomic entry machinery are retained for a
-//! future fully owned build envelope and exercised with isolated fixtures.
-//! Candidate keys alone never authorize execution. #1067 remains open for the
-//! complete build-input custody and zero-Cargo warm-hit acceptance.
+//! `runner_build_inputs` pins what a cached build reads and refuses what it
+//! cannot pin. A complete key alone never authorizes execution; turning reuse on
+//! is a separate decision under #1067.
 //!
 //! # Artifact ownership and concurrency
 //!
@@ -27,17 +22,18 @@
 //! file locks protect publication, execution leases and retirement. Namespace
 //! changes atomically publish complete bounded records; Drop, PID and age never
 //! clear ownership. Old cache directories and pathname locks are not imported.
-//! Compiler scratch remains separate and unqualified, and is retained whenever
-//! process cleanup is unproved. No Cargo child receives an artifact-store path.
+//! Compiler scratch is separate. It is removed after the build, and retained
+//! whenever process cleanup is unproved. No Cargo child receives an artifact-store path.
 //!
 //! # Protocol dependency (#1066)
 //!
 //! Both execution paths use the shared private version-2 frame and bounded
 //! Linux/Windows process boundary. Cargo and rustc output remain raw process
 //! output. Capture/setup/cancellation refusals are hard errors, never misses.
-//! This transport repair does not authorize reuse or prove the compiled-input
-//! envelope. [`RUNNER_PROTOCOL_VERSION`] is the shared protocol authority.
+//! This transport repair does not authorize reuse. [`RUNNER_PROTOCOL_VERSION`] is the shared protocol authority.
 
+use crate::runner_build_dir::RunnerBuildDir;
+use crate::runner_build_inputs::{BuildInputs, snapshot_path};
 use crate::runner_cache_io;
 use crate::runner_cache_store::{self, ActiveLease, Artifact, Limits, Store, UnstartedLease};
 use crate::runner_invocation::{
@@ -45,8 +41,9 @@ use crate::runner_invocation::{
 };
 use anyhow::Context;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};
@@ -67,9 +64,10 @@ const MAX_EXECUTABLE_BYTES: u64 = 256 << 20;
 /// Bounded tail kept in `build.log` for post-mortem diagnosis.
 const BUILD_LOG_TAIL: usize = 8192;
 
-/// Fully rendered inputs for one runner compilation.
+/// Fully rendered inputs for one cached runner compilation. The templates name
+/// the grammar by its place in the private copy, never by its original path.
 pub(crate) struct RunnerSpec<'a> {
-    /// Absolute original grammar path (embedded in the runner templates).
+    /// Absolute original grammar path.
     pub grammar: &'a Path,
     /// Top-level `#[adze::grammar]` module name.
     pub module: &'a str,
@@ -91,25 +89,41 @@ pub(crate) enum CachedBuild {
     Unavailable,
 }
 
-/// A Cargo build owned by this cache failed; the caller renders it with the
-/// existing root-cause formatter so diagnostics stay identical to uncached.
+/// A Cargo command for a cached build failed. The caller repeats the build the
+/// ordinary way, whose errors name the user's files instead of the copy.
 #[derive(Debug)]
 pub(crate) struct CargoFailed {
     /// Runner project build exit status.
     pub status: std::process::ExitStatus,
-    /// Captured build stdout.
-    pub stdout: Vec<u8>,
-    /// Captured build stderr.
+    /// Captured build stderr, which holds the rendered diagnostics.
     pub stderr: Vec<u8>,
 }
 
 impl std::fmt::Display for CargoFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cached runner build failed ({})", self.status)
+        write!(
+            f,
+            "cached runner build failed ({}): {}",
+            self.status,
+            String::from_utf8_lossy(&tail_bytes(&self.stderr, BUILD_LOG_TAIL))
+        )
     }
 }
 
 impl std::error::Error for CargoFailed {}
+
+/// Cargo finished, but its result cannot be stored under the key. No runner has
+/// started, so an ordinary build may still answer the parse.
+#[derive(Debug)]
+pub(crate) struct RunnerUnusable(&'static str);
+
+impl std::fmt::Display for RunnerUnusable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RunnerUnusable {}
 
 /// Only marked cache-local storage/serialization failures permit fallback.
 #[derive(Debug)]
@@ -133,7 +147,7 @@ impl std::fmt::Display for CacheExecutionAttempted {
 
 /// Reason candidate hashing was refused before any process.
 #[derive(Debug)]
-struct CacheSkip(String);
+pub(crate) struct CacheSkip(pub(crate) String);
 
 /// Resolved cache configuration, or `None` when caching is disabled or the
 /// root is unusable (callers then use the legacy temp-project path).
@@ -162,23 +176,28 @@ pub(crate) fn build_cached(
     spec: &RunnerSpec<'_>,
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
-    let Some(key) = build_key(spec) else {
+    // Other platforms cannot prove that a build or a runner has finished.
+    if build_key(spec).is_none() || !cfg!(any(target_os = "linux", windows)) {
         return Ok(CachedBuild::Unavailable);
-    };
+    }
     let Some(config) = cache_config() else {
         return Ok(CachedBuild::Unavailable);
     };
+    let Some(inputs) = BuildInputs::acquire(spec, &config.root, std::env::vars_os(), process)?
+    else {
+        return Ok(CachedBuild::Unavailable);
+    };
     let outcome = (|| {
-        if let Some(lease) = inspect_entry(&config, &key, InvalidManifest::Retire)? {
+        if let Some(lock) = inputs.recorded_lock(&config.root)
+            && let Some(lease) =
+                inspect_entry(&config, &inputs.key(&lock), InvalidManifest::Retire)?
+        {
             return Ok(CachedBuild::Ready(lease));
         }
-        let Some(staging) = claim_staging_dir(&config.root) else {
+        let Some(scratch) = Scratch::claim(&config.root) else {
             return Ok(CachedBuild::Unavailable);
         };
-        // The compiler receives only this separate scratch directory. Generic
-        // Output does not prove its descendant owner empty, so never remove
-        // scratch here. Its quota/input/lifetime gate is still unqualified.
-        build_and_publish(spec, &config, &key, &staging, process)
+        build_and_publish(&inputs, &config, &scratch, process)
     })();
     finish_cached_build(outcome)
 }
@@ -327,126 +346,42 @@ fn prepare_private_root(_root: &Path) -> bool {
 
 /// Compute the content-addressed key, or `None` outside the safe envelope.
 fn build_key(spec: &RunnerSpec<'_>) -> Option<String> {
-    // Do not promote a partial source hash to an executable identity. The
-    // selected dependency graph, immutable resolution and build configuration
-    // have no custody proof yet, including for published installs.
+    // `BuildInputs` pins what a cached build reads. Turning reuse on is a
+    // separate decision (#1067), so no production parse gets a key.
     let _ = spec;
-    log::debug!(
-        "runner cache skipped: unresolved dependency/configuration custody; Cargo rebuild required"
-    );
+    log::debug!("runner cache skipped: stored runners are not admitted; Cargo rebuild required");
     None
 }
 
-/// Acquire process identity without consuming capture/refusal errors.
-/// This remains a partial candidate, never production reuse authority.
-pub(crate) fn grammar_candidate_key(
-    spec: &RunnerSpec<'_>,
-    process: &ProcessRunner,
-) -> anyhow::Result<Option<String>> {
-    // Preserve the prior closure preflight before acquiring any child process.
-    let Some(hasher) = candidate_hasher(spec) else {
-        return Ok(None);
-    };
-    let Some(toolchain) = rustc_fingerprint(process)? else {
-        log::debug!("runner cache skipped: rustc fingerprint unavailable");
-        return Ok(None);
-    };
-    Ok(Some(finish_candidate_key(hasher, &toolchain)))
-}
-
-/// Collect candidate bytes without acquiring any subprocess.
-fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
-    let grammar_abs = spec.grammar.canonicalize().ok()?;
-    let grammar_base = grammar_abs.parent()?.to_path_buf();
+/// Read the grammar file and everything it brings in, as (path below the
+/// grammar's directory, bytes) in a fixed order. A build from these bytes
+/// cannot see later edits, or a file this scan did not find.
+pub(crate) fn grammar_snapshot(grammar: &Path) -> Result<Vec<(String, Vec<u8>)>, CacheSkip> {
+    let unresolved = || CacheSkip(format!("cannot resolve grammar file {}", grammar.display()));
+    let grammar = grammar.canonicalize().map_err(|_| unresolved())?;
+    let base = grammar.parent().ok_or_else(unresolved)?;
+    // The build tool compiles a C scanner it finds beside the grammar, along
+    // with any header that includes. This scan does not follow C includes.
+    for directory in [base.to_path_buf(), base.join("scanner")] {
+        for name in ["scanner.c", "scanner.cc", "scanner.cpp"] {
+            if directory.join(name).symlink_metadata().is_ok() {
+                return Err(CacheSkip("a C scanner requires Cargo validation".into()));
+            }
+        }
+    }
     let mut closure = Vec::new();
     let mut seen = ClosureSeen::default();
     let mut budget = MAX_CLOSURE_BYTES;
-    if let Err(skip) = collect_closure(
-        &grammar_abs,
-        &grammar_base,
-        &grammar_base,
+    collect_closure(
+        &grammar,
+        base,
+        base,
         &mut closure,
         &mut seen,
         0,
         &mut budget,
-    ) {
-        log::debug!("runner cache skipped: {}", skip.0);
-        return None;
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(b"adze-runner-candidate-v3\0");
-    hasher.update(RUNNER_PROTOCOL_VERSION.to_le_bytes());
-    hasher.update(b"profile=debug\0features=serialization,glr\0");
-    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hasher.update(b"\0module=");
-    hasher.update(spec.module.as_bytes());
-    hash_str(&mut hasher, &spec.cargo_toml);
-    hash_str(&mut hasher, &spec.build_rs);
-    hash_str(&mut hasher, &spec.main_rs);
-    // Closure pairs are collected in deterministic (sorted) order; the
-    // root-file bytes are always included, so same mtime with changed
-    // content is a miss and root-only equality cannot collide across
-    // different relative resolutions.
-    for (relative, bytes) in &closure {
-        hasher.update(b"\0file=");
-        hasher.update(relative.as_bytes());
-        hasher.update(b"\0sha256=");
-        hasher.update(hash_bytes(bytes));
-    }
-    Some(hasher)
-}
-
-/// Finish the same partial key with an explicitly acquired fingerprint.
-fn finish_candidate_key(hasher: Sha256, toolchain: &str) -> String {
-    finish_candidate_key_in(hasher, toolchain, std::env::vars_os())
-}
-
-fn finish_candidate_key_in(
-    mut hasher: Sha256,
-    toolchain: &str,
-    environment: impl Iterator<Item = (OsString, OsString)>,
-) -> String {
-    hasher.update(b"\0rustc=");
-    hasher.update(toolchain.as_bytes());
-    // Cargo reads compiler, flag, profile and target selection from these
-    // variables. Environment values cannot contain NUL, so it delimits them.
-    let mut selected: Vec<(String, OsString)> = environment
-        .filter_map(|(name, value)| Some((build_environment_name(&name)?, value)))
-        .collect();
-    selected.sort();
-    for (name, value) in selected {
-        hasher.update(b"\0env=");
-        hasher.update(name.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(value.as_encoded_bytes());
-    }
-    hex_digest(hasher.finalize())
-}
-
-/// Name the variables that select the compiler or change what Cargo builds.
-/// This is still a partial list: config files and build-script inputs are not
-/// identified here, which is one reason production admission stays disabled.
-fn build_environment_name(name: &OsStr) -> Option<String> {
-    let name = name.to_str()?;
-    // Windows environment names are case-insensitive.
-    let name = if cfg!(windows) {
-        name.to_ascii_uppercase()
-    } else {
-        name.to_owned()
-    };
-    let exact = [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTC",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "RUSTC_BOOTSTRAP",
-        "RUSTUP_TOOLCHAIN",
-    ];
-    let prefixes = ["CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_"];
-    (exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix)))
-        .then_some(name)
+    )?;
+    Ok(closure)
 }
 
 /// Parsed Rust sources and raw-hashed files are tracked separately so a
@@ -493,10 +428,7 @@ fn collect_closure(
     *budget = budget
         .checked_sub(bytes.len() as u64)
         .ok_or_else(|| CacheSkip("grammar closure exceeds byte budget".to_string()))?;
-    let relative = canonical
-        .strip_prefix(root_base)
-        .map(path_suffix_rooted)
-        .unwrap_or_else(|_| canonical.display().to_string());
+    let relative = placed(&canonical, root_base)?;
     let text = String::from_utf8_lossy(&bytes);
     let parsed = crate::nesting::check(&text, 0)
         .and_then(|_| syn::parse_file(&text))
@@ -758,6 +690,10 @@ fn scan_includes(
         ));
     }
     for literal in found.literals {
+        // The private copy would still name the user's own file.
+        if Path::new(&literal).has_root() || Path::new(&literal).is_absolute() {
+            return Err(CacheSkip("an absolute raw include is not copied".into()));
+        }
         let target = base_dir.join(literal);
         let canonical = target
             .canonicalize()
@@ -776,7 +712,7 @@ fn scan_includes(
         *budget = budget
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| CacheSkip("grammar closure exceeds byte budget".into()))?;
-        closure.push((path_suffix(&canonical, root_base), bytes));
+        closure.push((placed(&canonical, root_base)?, bytes));
     }
     Ok(())
 }
@@ -784,27 +720,42 @@ fn scan_includes(
 /// Cache only successful release/host text, never errors or unavailable probes.
 /// A concurrent first probe refuses immediately instead of waiting without a
 /// deadline or starting a second capture owner in the same process.
-pub(crate) fn rustc_fingerprint(process: &ProcessRunner) -> anyhow::Result<Option<String>> {
+/// The first build context to ask determines the answer for this process.
+pub(crate) fn rustc_fingerprint(
+    process: &ProcessRunner,
+    directory: &Path,
+    environment: &[(OsString, OsString)],
+) -> anyhow::Result<Option<String>> {
     static FINGERPRINT: Mutex<Option<String>> = Mutex::new(None);
     memoized_fingerprint(&FINGERPRINT, || {
-        let invocation = RunnerInvocation {
-            program: "rustc".into(),
-            args: vec!["-vV".into()],
-            environment: Vec::new(),
-        };
-        // A compiler fingerprint is not a runner success, so it deliberately
-        // drops the descendant receipt by name instead of claiming it.
-        let output = process
-            .capture(&invocation)
-            .context("rustc fingerprint")?
-            .into_output_without_custody_claim();
-        if !output.status.success() {
-            // A completed natural nonzero means no candidate identity. This is
-            // not a process refusal, and cannot enable production cache reuse.
-            return Ok(None);
-        }
-        Ok(toolchain_fingerprint(&output.stdout))
+        probe_rustc(process, directory, environment)
     })
+}
+
+/// Ask the compiler that a build in this directory and environment would use.
+pub(crate) fn probe_rustc(
+    process: &ProcessRunner,
+    directory: &Path,
+    environment: &[(OsString, OsString)],
+) -> anyhow::Result<Option<String>> {
+    let invocation = RunnerInvocation {
+        program: "rustc".into(),
+        args: vec!["-vV".into()],
+        environment: environment.to_vec(),
+        isolated_in: Some(directory.to_owned()),
+    };
+    // A compiler fingerprint is not a runner success, so it deliberately
+    // drops the descendant receipt by name instead of claiming it.
+    let output = process
+        .capture(&invocation)
+        .context("rustc fingerprint")?
+        .into_output_without_custody_claim();
+    if !output.status.success() {
+        // A completed natural nonzero means no candidate identity. This is
+        // not a process refusal, and cannot enable production cache reuse.
+        return Ok(None);
+    }
+    Ok(toolchain_fingerprint(&output.stdout))
 }
 
 /// Keep every `rustc -vV` line. Two compilers can share a release and host
@@ -952,7 +903,9 @@ pub(crate) fn finalize_execution<T>(
     match (outcome, completion) {
         (Ok(value), Ok(())) => Ok(value),
         (Ok(_), Err(error)) => Err(anyhow::Error::new(error)).context(CacheExecutionAttempted),
-        (Err(error), Ok(())) => Err(error).context(CacheExecutionAttempted),
+        // The runner finished and its owner is released: report its error as
+        // an ordinary parse would.
+        (Err(error), Ok(())) => Err(error),
         (Err(error), Err(completion)) => {
             Err(error.context(completion)).context(CacheExecutionAttempted)
         }
@@ -960,7 +913,7 @@ pub(crate) fn finalize_execution<T>(
 }
 
 /// Exclusively claim a staging directory owned by this process.
-pub(crate) fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
+fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     for _ in 0..100 {
@@ -977,73 +930,92 @@ pub(crate) fn claim_staging_dir(root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Compile in separate scratch and assemble only bounded, store-owned copies.
-/// The native fixture exercises this mechanism; build_key still prevents
-/// production admission. Artifact publication is not immutable build custody.
+/// A private directory for one generated project. Dropping it removes it, unless
+/// a command may have left a process that still uses it.
+pub(crate) struct Scratch {
+    path: PathBuf,
+    in_use: Cell<bool>,
+}
+
+impl Scratch {
+    pub(crate) fn claim(root: &Path) -> Option<Self> {
+        Some(Self {
+            path: claim_staging_dir(root)?,
+            in_use: Cell::new(false),
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.in_use.get() {
+            log::debug!("runner cache scratch is kept: {}", self.path.display());
+        } else if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            log::debug!("cannot remove {}: {error}", self.path.display());
+        }
+    }
+}
+
+/// Compile the pinned inputs in separate scratch and assemble only bounded,
+/// store-owned copies. The native fixture exercises this mechanism; build_key
+/// still prevents production admission.
 pub(crate) fn build_and_publish(
-    spec: &RunnerSpec<'_>,
+    inputs: &BuildInputs,
     config: &CacheConfig,
-    key: &str,
-    staging: &Path,
+    scratch: &Scratch,
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
     let store = open_store(config)?;
+    let staging = scratch.path();
+    // Hold the kept dependencies until the executable has been copied out.
+    let kept = RunnerBuildDir::claim_pinned(&config.root, inputs.package(), &inputs.context_key());
+    let kept = kept.as_ref();
+    inputs.write_project(staging).context(CacheStorageFailure)?;
+    let lock = match inputs.recorded_lock(&config.root) {
+        Some(lock) => lock,
+        None => {
+            // Resolving dependencies runs no grammar code. A failure can fall
+            // back to the ordinary build, whose errors name the user's files.
+            run_cargo(inputs, scratch, kept, &["generate-lockfile"], process)?;
+            let Some(lock) = inputs.record_lock(&config.root, staging) else {
+                return Ok(CachedBuild::Unavailable);
+            };
+            if let Some(lease) = validate_entry(config, &inputs.key(&lock))? {
+                return Ok(CachedBuild::Ready(lease));
+            }
+            lock
+        }
+    };
+    std::fs::write(staging.join("Cargo.lock"), &lock).context(CacheStorageFailure)?;
+    let key = &inputs.key(&lock);
     let mut reservation = store
         .reserve(key, runner_cache_store::ENTRY_ALLOWANCE)
         .context(CacheStorageFailure)?;
-    let setup = (|| -> anyhow::Result<()> {
-        let src_dir = staging.join("src");
-        std::fs::create_dir_all(&src_dir).context(CacheStorageFailure)?;
-        std::fs::write(staging.join("Cargo.toml"), &spec.cargo_toml)
-            .context(CacheStorageFailure)?;
-        std::fs::write(staging.join("build.rs"), &spec.build_rs).context(CacheStorageFailure)?;
-        std::fs::write(src_dir.join("main.rs"), &spec.main_rs).context(CacheStorageFailure)
-    })();
-    if let Err(error) = setup {
-        return match reservation.abort() {
-            Ok(()) => Err(error),
-            Err(completion) => Err(error.context(completion)),
-        };
-    }
 
     eprintln!("compiling parse runner...");
-    let invocation = RunnerInvocation {
-        program: "cargo".into(),
-        args: vec![
-            "build".into(),
-            "--message-format=json-render-diagnostics".into(),
-            "--manifest-path".into(),
-            staging.join("Cargo.toml").into_os_string(),
-        ],
-        environment: vec![
-            ("ADZE_USE_PURE_RUST".into(), "1".into()),
-            (
-                "CARGO_TARGET_DIR".into(),
-                staging.join("target").into_os_string(),
-            ),
-        ],
-    };
     let assembly = (|| -> anyhow::Result<()> {
-        // A build result is not a reported runner success. Cache publication
-        // still needs its own immutable-input and execution-owner proof, so the
-        // descendant receipt is dropped by name rather than reused as authority.
-        let output = process
-            .capture(&invocation)
-            .context("cached runner Cargo build")?
-            .into_output_without_custody_claim();
-        if !output.status.success() {
-            return Err(anyhow::Error::new(CargoFailed {
-                status: output.status,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            }));
-        }
-        let built = cargo_executable(&output.stdout, spec.package)
-            .ok_or_else(|| anyhow::anyhow!("Cargo did not report one runner executable"))?;
-        // A diagnostic endpoint comparison remains a refusal check, never an
-        // immutable-input or Aâ†’Bâ†’A proof. The complete envelope is still gated.
-        if grammar_candidate_key(spec, process)?.as_deref() != Some(key) {
-            anyhow::bail!("runner candidate changed during compilation");
+        let output = run_cargo(
+            inputs,
+            scratch,
+            kept,
+            &[
+                "build",
+                "--locked",
+                "--message-format=json-render-diagnostics",
+            ],
+            process,
+        )?;
+        let built = cargo_executable(&output.stdout, inputs.package())
+            .ok_or(RunnerUnusable("Cargo did not report one runner executable"))?;
+        // The compiler read private copies, so an edit to the user's files
+        // cannot matter. A build script that wrote to them, or configuration
+        // that changed meanwhile, is refused here.
+        if !inputs.still_hold(&lock, &config.root, staging, process)? {
+            return Err(RunnerUnusable("runner inputs changed during compilation").into());
         }
         let copied = reservation.copy(Artifact::Executable, &built).context(CacheStorageFailure)?;
         let built_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -1059,8 +1031,6 @@ pub(crate) fn build_and_publish(
             anyhow::bail!("incomplete copied runner artifact");
         }
         reservation.write(Artifact::Manifest, &manifest).context(CacheStorageFailure)?;
-        // This post-build lock is retained evidence only; it is not the future
-        // pre-build resolved lock/envelope authority.
         reservation.copy(Artifact::Lockfile, &staging.join("Cargo.lock"))
             .context(CacheStorageFailure)?;
         reservation.write(Artifact::BuildLog, &tail_bytes(&output.stderr, BUILD_LOG_TAIL))
@@ -1070,7 +1040,6 @@ pub(crate) fn build_and_publish(
     if let Err(error) = assembly {
         // The compiler never received the artifact directory. Aborting only
         // these exact internally claimed IO files does not infer child cleanup.
-        // Scratch is retained, including on natural Cargo failure or cancellation.
         return match reservation.abort() {
             Ok(()) => Err(error),
             Err(completion) => Err(error.context(completion)),
@@ -1087,18 +1056,49 @@ pub(crate) fn build_and_publish(
     Ok(CachedBuild::Ready(lease))
 }
 
-fn hash_str(hasher: &mut Sha256, value: &str) {
-    hasher.update(b"\0str=");
-    hasher.update(value.as_bytes());
+/// Run one Cargo command for a cached build. Its output is not a reported runner
+/// success, so the descendant receipt is dropped by name, not reused.
+fn run_cargo(
+    inputs: &BuildInputs,
+    scratch: &Scratch,
+    kept: Option<&RunnerBuildDir>,
+    args: &[&str],
+    process: &ProcessRunner,
+) -> anyhow::Result<std::process::Output> {
+    // Neither failure leaves a process, so the ordinary build can still run.
+    const MARKER: RunnerUnusable = RunnerUnusable("cannot record the state of a cached build");
+    let own_target = scratch.path().join("target");
+    let target = kept.map_or(own_target.as_path(), RunnerBuildDir::target);
+    if let Some(kept) = kept {
+        kept.mark_in_use().context(MARKER)?;
+    }
+    scratch.in_use.set(true);
+    let captured = process
+        .capture(&inputs.cargo(scratch.path(), target, args))
+        .context("cached runner Cargo command")?;
+    if captured.left_no_process() {
+        scratch.in_use.set(false);
+        if let Some(kept) = kept {
+            kept.mark_idle().context(MARKER)?;
+        }
+    }
+    let output = captured.into_output_without_custody_claim();
+    if !output.status.success() {
+        return Err(anyhow::Error::new(CargoFailed {
+            status: output.status,
+            stderr: output.stderr,
+        }));
+    }
+    Ok(output)
 }
 
-fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher.finalize().into()
 }
 
-fn hex_digest(digest: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     let mut out = String::with_capacity(64);
     for byte in digest.as_ref() {
         out.push(char::from_digit(u32::from(*byte) >> 4, 16).unwrap_or('0'));
@@ -1107,16 +1107,14 @@ fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     out
 }
 
-/// Slash-normalized path relative to the grammar base directory.
-fn path_suffix_rooted(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
-/// Slash-normalized path of `file` below `base`.
-fn path_suffix(file: &Path, base: &Path) -> String {
-    file.strip_prefix(base)
-        .map(path_suffix_rooted)
-        .unwrap_or_else(|_| file.display().to_string())
+/// The private copy has no place for a file outside the grammar's directory.
+fn placed(file: &Path, base: &Path) -> Result<String, CacheSkip> {
+    snapshot_path(file, base).ok_or_else(|| {
+        CacheSkip(format!(
+            "{} is outside the grammar's directory",
+            file.display()
+        ))
+    })
 }
 
 fn tail_bytes(bytes: &[u8], limit: usize) -> Vec<u8> {
@@ -1170,10 +1168,8 @@ mod tests {
     // Independent identity input: these tests exercise path/content hashing,
     // while the required native controller acquires real rustc/build output.
     fn candidate_key(spec: &super::RunnerSpec<'_>) -> Option<String> {
-        Some(super::finish_candidate_key(
-            super::candidate_hasher(spec)?,
-            "release: fixture\nhost: fixture\n",
-        ))
+        let sources = super::grammar_snapshot(spec.grammar).ok()?;
+        Some(crate::runner_build_inputs::BuildInputs::fixture(spec, sources).key(b"lock"))
     }
 
     fn write_grammar(dir: &Path, name: &str, content: &str) -> PathBuf {
@@ -1678,53 +1674,58 @@ mod tests {
     }
 
     #[test]
-    fn test_candidate_key_follows_compiler_selecting_environment_only() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
-        let spec = test_spec(&grammar, "grammar");
-        let key = |environment: &[(&str, &str)]| {
-            super::finish_candidate_key_in(
-                super::candidate_hasher(&spec).expect("candidate"),
-                "release: fixture\nhost: fixture\n",
-                environment
-                    .iter()
-                    .map(|(name, value)| (name.into(), value.into())),
-            )
-        };
-        let base = key(&[]);
-        assert_eq!(
-            base,
-            key(&[("HOME", "/elsewhere"), ("CARGO_HOME", "/cargo")])
-        );
-        let mut distinct = std::collections::HashSet::from([base.clone()]);
-        for name in [
-            "RUSTFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTC",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "RUSTC_BOOTSTRAP",
-            "RUSTUP_TOOLCHAIN",
-            "CARGO_BUILD_TARGET",
-            "CARGO_BUILD_RUSTFLAGS",
-            "CARGO_PROFILE_DEV_OPT_LEVEL",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-        ] {
-            assert!(distinct.insert(key(&[(name, "value")])), "{name}");
-            assert!(distinct.insert(key(&[(name, "other")])), "{name} value");
-            // An empty value is still a different selection from unset.
-            assert!(distinct.insert(key(&[(name, "")])), "{name} empty");
+    fn test_c_scanner_beside_the_grammar_refuses_a_snapshot_that_would_omit_it() {
+        for place in ["scanner.c", "scanner.cpp", "scanner/scanner.cc"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+            std::fs::create_dir(temp.path().join("scanner")).unwrap();
+            write_grammar(temp.path(), "scanner.rs", "");
+            assert!(candidate_key(&test_spec(&grammar, "grammar")).is_some());
+            write_grammar(temp.path(), place, "#include \"unseen.h\"\n");
+            assert!(
+                candidate_key(&test_spec(&grammar, "grammar")).is_none(),
+                "{place}"
+            );
         }
-        // Order of the process environment does not change the identity, and
-        // a value cannot be re-split into a neighbouring variable.
+    }
+
+    #[test]
+    fn test_snapshot_holds_relative_paths_and_refuses_files_outside_the_grammar_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("src");
+        std::fs::create_dir_all(dir.join("outer")).unwrap();
+        write_grammar(temp.path(), "outside.txt", "outside");
+        write_grammar(&dir, "outer/inner.rs", "pub const V: u8 = 1;");
+        write_grammar(&dir, "outer/data.txt", "data");
+        write_grammar(
+            &dir,
+            "outer.rs",
+            "mod inner; const D: &str = include_str!(\"outer/data.txt\");",
+        );
+        let grammar = write_grammar(&dir, "grammar.rs", "mod outer;");
+        let names: Vec<_> = super::grammar_snapshot(&grammar)
+            .expect("snapshot")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
         assert_eq!(
-            key(&[("RUSTC", "a"), ("RUSTFLAGS", "b")]),
-            key(&[("RUSTFLAGS", "b"), ("RUSTC", "a")])
+            names,
+            ["grammar.rs", "outer.rs", "outer/data.txt", "outer/inner.rs"]
         );
-        assert_ne!(
-            key(&[("RUSTC", "a"), ("RUSTFLAGS", "b")]),
-            key(&[("RUSTC", "b"), ("RUSTFLAGS", "a")])
+        write_grammar(
+            &dir,
+            "grammar.rs",
+            "mod outer; const D: &str = include_str!(\"../outside.txt\");",
         );
+        assert!(super::grammar_snapshot(&grammar).is_err());
+        // A copied source with this path would still read the original file.
+        let absolute = dir.join("outer/data.txt");
+        write_grammar(
+            &dir,
+            "grammar.rs",
+            &format!("const D: &str = include_str!({absolute:?});"),
+        );
+        assert!(super::grammar_snapshot(&grammar).is_err());
     }
 
     #[test]
