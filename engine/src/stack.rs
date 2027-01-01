@@ -1244,6 +1244,18 @@ impl Stack {
         self.heads[version].status = Status::Halted;
     }
 
+    /// Halts a version whose new node was merged into another version by
+    /// [`Self::put_node`]. C halts the version as it was before the reduction.
+    /// Error recovery looks at the state and the position of all versions, also
+    /// of halted ones. The position is the same, and `state` is the one before.
+    /// Nothing else of a halted version is read until it is removed.
+    pub(crate) fn halt_in(&mut self, version: Version, state: TSStateId) {
+        // Only this version has the new node: merging shares the links only.
+        let top = self.known_index(self.heads[version].node);
+        self.nodes[top].state = state;
+        self.halt(version);
+    }
+
     /// `ts_stack_pause`. Takes over the reference to the subtree.
     pub(crate) fn pause(&mut self, version: Version, lookahead: Subtree) {
         let count = self.top(version).node_count;
@@ -1273,5 +1285,95 @@ impl Stack {
     /// `ts_stack_is_paused`.
     pub(crate) fn is_paused(&self, version: Version) -> bool {
         self.heads[version].status == Status::Paused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, MAX_LINK_COUNT, Stack};
+    use crate::abi::{TSSymbol, TSSymbolMetadata};
+    use crate::arena::Arena;
+    use crate::length::Length;
+    use crate::subtree::{Leaf, Subtree};
+
+    fn leaf(arena: &mut Arena, symbol: TSSymbol) -> Subtree {
+        let leaf = Leaf {
+            symbol,
+            padding: Length::ZERO,
+            size: Length::new(1, 0, 1),
+            lookahead_bytes: 1,
+            parse_state: 1,
+            flags: 0,
+        };
+        let metadata = TSSymbolMetadata {
+            visible: true,
+            named: true,
+            supertype: false,
+        };
+        Subtree::new_leaf(arena, leaf, metadata)
+    }
+
+    /// Two versions at the same place, in the states 5 and 6.
+    fn two_versions(arena: &mut Arena) -> Stack {
+        let mut stack = Stack::new();
+        stack.copy_version(0, arena);
+        for (version, state) in [(0, 5), (1, 6)] {
+            let tree = leaf(arena, 2);
+            stack.push(version, tree, false, state);
+        }
+        stack
+    }
+
+    fn versions(stack: &Stack) -> Vec<(u16, u32, bool, u8)> {
+        (0..stack.version_count())
+            .map(|version| {
+                let links = stack.top(version).link_count;
+                assert!(usize::from(links) <= MAX_LINK_COUNT);
+                let (state, position) = (stack.state(version), stack.position(version));
+                let links = if stack.is_active(version) {
+                    links as u8
+                } else {
+                    0
+                };
+                (state, position.bytes, stack.is_active(version), links)
+            })
+            .collect()
+    }
+
+    /// A reduction whose result goes into another version leaves a halted
+    /// version, and error recovery compares the state of that one too. So it has
+    /// to be the state before the reduction, as in `ts_parser__reduce`.
+    #[test]
+    fn a_merged_reduction_in_place_is_like_the_one_of_c() {
+        let arena = &mut Arena::default();
+
+        let mut expected = two_versions(arena);
+        let slices = expected.pop_count(1, 1, arena);
+        assert_eq!(slices.len(), 1);
+        for tree in &slices[0].subtrees {
+            tree.release(arena);
+        }
+        let tree = leaf(arena, 3);
+        expected.push(2, tree, false, 5);
+        assert!(expected.merge(0, 2, arena));
+        expected.halt(1);
+
+        let mut stack = two_versions(arena);
+        let mut entries: Vec<Entry> = Vec::new();
+        let state = stack.state(1);
+        let below = (stack.linear_entries(1, 1, &mut entries, arena)).expect("one way down");
+        stack.take_entries(1, &entries, arena);
+        for entry in &mut entries {
+            entry.tree.release(arena);
+            entry.tree = leaf(arena, 3);
+            entry.state = 5;
+        }
+        assert!(stack.put_node(1, below, &entries, 1, arena));
+        stack.halt_in(1, state);
+
+        assert_eq!(versions(&stack), versions(&expected));
+        assert_eq!(versions(&stack), [(5, 1, true, 2), (6, 1, false, 0)]);
+        stack.clear(arena);
+        expected.clear(arena);
     }
 }
