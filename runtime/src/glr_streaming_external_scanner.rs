@@ -110,8 +110,9 @@ pub struct GeneratedExternalStreamingScanner<'a> {
     extras: Option<&'a ExtraReader>,
     /// The state that was restored last, until the next scan changes it.
     restored: Option<Vec<u8>>,
-    /// Long scans of the text that [`Self::scan_next`] reads.
-    long_scans: LongScans,
+    /// Long scans, where the text stays the same for good. That holds for the
+    /// scanners of a parse, but another caller can change the text.
+    long_scans: Option<LongScans>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -123,18 +124,20 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             follows: Rc::default(),
             extras: None,
             restored: None,
-            long_scans: LongScans::default(),
+            long_scans: None,
         }
     }
 
     /// Pass each extra that the scanner reads to `extras`. The driver steps
-    /// over them, so the tree gets them back from there.
+    /// over them, so the tree gets them back from there. The scanner belongs to
+    /// the parse of one text from now on.
     pub(crate) fn with_extras(mut self, extras: &'a ExtraReader) -> Self {
         // An extra with parts can come before the first scan.
         if let Ok(state) = self.scanner.save() {
             extras.restored(&state);
         }
         self.extras = Some(extras);
+        self.long_scans = Some(LongScans::default());
         self
     }
 
@@ -156,7 +159,6 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         mode: LexMode,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
         self.scanner.forget_line();
-        self.long_scans = LongScans::default();
         self.scan_for(input, pos, valid_symbols, mode, false)
     }
 
@@ -227,10 +229,10 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// Scan, unless a long scan from the same state has given the answer. The
     /// scanner is in the state behind the token then, too.
     fn scan_once(&mut self, input: &[u8], pos: usize, valid: &[bool]) -> Option<ScannedToken> {
-        let Some(before) = self.restored.take() else {
+        let (Some(before), Some(long_scans)) = (self.restored.take(), &mut self.long_scans) else {
             return self.scanner.scan(input, pos, valid);
         };
-        if let Some(found) = self.long_scans.get(pos, &before, valid) {
+        if let Some(found) = long_scans.get(pos, &before, valid) {
             let (token, after) = found.as_ref()?;
             self.scanner.restore(after).ok()?;
             return Some(*token);
@@ -251,7 +253,7 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             }
             None => None,
         };
-        self.long_scans.insert(pos, &before, valid, found);
+        long_scans.insert(pos, &before, valid, found);
         token
     }
 
@@ -486,6 +488,7 @@ mod tests {
         language.external_scanner.serialize = Some(save_count);
         language.external_scanner.deserialize = Some(restore_count);
         let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        scanner.long_scans = Some(LongScans::default());
         let text = "a".repeat(LONG_SCAN) + "]" + &"b".repeat(LONG_SCAN);
         let mode = LexMode {
             lex_state: 0,
@@ -512,6 +515,15 @@ mod tests {
         let near = LONG_SCAN - 1;
         assert_eq!(ask(&text, near, 0).2, 4);
         assert_eq!(ask(&text, near, 0).2, 5);
+        // Outside of a parse, the text can change between two scans.
+        scanner.long_scans = None;
+        let before = ExternalScannerSnapshot::new(vec![0]);
+        for end in [LONG_SCAN, LONG_SCAN + 9] {
+            let text = "a".repeat(end) + "]";
+            assert!(BranchExternalScanner::restore(&mut scanner, &before));
+            let token = BranchExternalScanner::scan(&mut scanner, &text, 0, &[true], mode);
+            assert_eq!(token.map(|token| token.end as usize), Some(end));
+        }
     }
 
     #[test]
