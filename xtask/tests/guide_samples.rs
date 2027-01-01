@@ -10,6 +10,8 @@ const CPP_TEMPLATES: &str = include_str!("../../docs/how-to/cookbook-cpp-templat
 const ARENA: &str = include_str!("../../docs/guides/ARENA_ALLOCATOR_GUIDE.md");
 const LIFECYCLE: &str = include_str!("../../docs/explanations/incremental-parsing-theory.md");
 const EXTERNAL_SCANNERS: &str = include_str!("../../docs/how-to/external-scanners.md");
+const PRECEDENCE: &str = include_str!("../../docs/how-to/handle-precedence.md");
+const TREE_SITTER_REWRITE: &str = include_str!("../../MIGRATION_GUIDE.md");
 
 /// Assertions for the results that `empty-rules.md` states in prose.
 const EMPTY_RULE_TESTS: &str = r#"
@@ -55,11 +57,60 @@ pub mod difference {
 }
 "#;
 
+/// `MIGRATION_GUIDE.md` shows one language as a `grammar.js` and as Rust types.
+/// Both must accept the same input, and the query must match the Rust tree.
+const REWRITE_TESTS: &str = r#"
+#[cfg(test)]
+mod rewrite_tests {
+    use adze::document::{AdzeDocument, ParseOutcome};
+    use adze::query::compile_query_for_document;
+
+    #[allow(dead_code)]
+    mod imported {
+        include!(concat!(env!("OUT_DIR"), "/grammar_tiny_js/parser_tiny_js.rs"));
+    }
+
+    fn names(document: &AdzeDocument, pattern: &str) -> usize {
+        let query = compile_query_for_document(pattern, document).unwrap();
+        query.matches_document(document).unwrap().len()
+    }
+
+    #[test]
+    fn both_grammars_accept_the_same_input() {
+        for (source, accepted) in [
+            ("", true),
+            ("a + 2 * -b;", true),
+            ("fn area(w, h) -> int { w * -h + 1; } // size", true),
+            ("fn outer() { fn inner() { 1; } }", true),
+            ("fn empty() {}", false),
+            ("fna() { 1; }", false),
+            ("fn a(b,) { 1; }", false),
+            ("a + ;", false),
+        ] {
+            let rust = crate::tiny::parse_document(source).unwrap();
+            let js = imported::parse_document(source).unwrap();
+            assert_eq!(rust.outcome() == ParseOutcome::Complete, accepted, "{source:?}");
+            assert_eq!(js.outcome() == ParseOutcome::Complete, accepted, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn the_translated_query_finds_the_same_functions() {
+        let source = "fn outer() { fn inner() { 1; } }";
+        let rust = crate::tiny::parse_document(source).unwrap();
+        let js = imported::parse_document(source).unwrap();
+        assert_eq!(names(&rust, include_str!("tiny.scm")), 2);
+        assert_eq!(names(&js, "(function name: (identifier) @name)"), 2);
+    }
+}
+"#;
+
 const EXPECTED_TESTS: &[&str] = &[
     "arena_sample_0",
     "arena_sample_1",
     "arena_sample_2",
     "arena_sample_3",
+    "comparison_requires_two_names",
     "cpp_template_tests::an_open_list_is_an_error",
     "cpp_template_tests::shift_stays_one_operator",
     "cpp_template_tests::three_lists_can_close_together",
@@ -71,6 +122,10 @@ const EXPECTED_TESTS: &[&str] = &[
     "nested_comment_tests::nested_comment_is_one_token",
     "nested_comment_tests::unfinished_or_missing_comment_is_refused",
     "registered_comment_tests::registered_scanner_supplies_the_comment",
+    "rewrite_tests::both_grammars_accept_the_same_input",
+    "rewrite_tests::the_translated_query_finds_the_same_functions",
+    "tiny_tests::reads_a_function",
+    "tiny_tests::refuses_other_input",
 ];
 
 fn toml_path(path: &Path) -> String {
@@ -80,12 +135,17 @@ fn toml_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
-/// Rust blocks that begin with one of `starts`, in the order of `starts`. Each start must
-/// select exactly one block, so a changed or removed sample fails the test.
 fn rust_blocks(guide: &str, starts: &[&str]) -> Vec<String> {
+    code_blocks(guide, "rust", starts)
+}
+
+/// Blocks in `language` that begin with one of `starts`, in the order of `starts`. Each start
+/// must select exactly one block, so a changed or removed sample fails the test.
+fn code_blocks(guide: &str, language: &str, starts: &[&str]) -> Vec<String> {
     let guide = guide.replace("\r\n", "\n");
+    let fence = format!("```{language}\n");
     let blocks: Vec<&str> = guide
-        .split("```rust\n")
+        .split(fence.as_str())
         .skip(1)
         .filter_map(|block| block.split_once("\n```"))
         .map(|(code, _)| code)
@@ -149,6 +209,25 @@ fn guide_samples_build_and_pass() {
         ],
     ));
 
+    library.extend(rust_blocks(
+        PRECEDENCE,
+        &["#[adze::grammar(\"comparison\")]"],
+    ));
+    library.extend(rust_blocks(
+        TREE_SITTER_REWRITE,
+        &["#[adze::grammar(\"tiny\")]", "#[cfg(test)]\nmod tiny_tests"],
+    ));
+    library.push(REWRITE_TESTS.to_owned());
+    // Both grammars are called `tiny`, and their generated files must not collide.
+    let grammar_js = code_blocks(
+        TREE_SITTER_REWRITE,
+        "javascript",
+        &["module.exports = grammar({\n  name: 'tiny',"],
+    )
+    .remove(0)
+    .replace("name: 'tiny'", "name: 'tiny_js'");
+    let query = code_blocks(TREE_SITTER_REWRITE, "scheme", &["(Function name:"]).remove(0);
+
     // These samples are statements, so each one becomes the body of a test.
     let arena = rust_blocks(
         ARENA,
@@ -194,7 +273,7 @@ publish = false
 [workspace]
 
 [dependencies]
-adze = {{ path = "{}", features = ["external_scanners"] }}
+adze = {{ path = "{}", features = ["external_scanners", "query"] }}
 adze-glr-core = {{ path = "{}" }}
 adze-ir = {{ path = "{}" }}
 
@@ -217,12 +296,18 @@ pure-rust = ["adze/pure-rust"]
         r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
+    adze_tool::pure_rust_builder::build_parser_from_grammar_js(
+        std::path::Path::new("grammar.js"),
+        adze_tool::pure_rust_builder::BuildOptions::default(),
+    )?;
     Ok(())
 }
 "#,
     )
     .expect("write build script");
     fs::write(project.join("src/lib.rs"), library.join("\n\n")).expect("write guide samples");
+    fs::write(project.join("grammar.js"), grammar_js).expect("write grammar.js");
+    fs::write(project.join("src/tiny.scm"), query).expect("write query");
     fs::copy(root.join("Cargo.lock"), project.join("Cargo.lock")).expect("copy lockfile");
 
     let output = Command::new("cargo")
