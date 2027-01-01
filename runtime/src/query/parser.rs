@@ -94,7 +94,7 @@ impl<'a> QueryParser<'a> {
                 let parts = self.parse_group()?;
                 self.siblings(parts, group_at)?
             } else {
-                self.parse_pattern_node()?
+                *self.parse_pattern_node()?
             };
 
             self.skip_whitespace();
@@ -170,6 +170,14 @@ impl<'a> QueryParser<'a> {
             self.skip_whitespace();
         }
         self.depth -= 1;
+        self.finish_group(parts)
+    }
+
+    /// Parse what stands behind the `)` of a group.
+    fn finish_group(
+        &mut self,
+        mut parts: Vec<PatternChild>,
+    ) -> Result<Vec<PatternChild>, QueryError> {
         self.skip_whitespace();
         // An anchor at the end counts for nothing below a node, and the top of a
         // query refuses it.
@@ -225,36 +233,64 @@ impl<'a> QueryParser<'a> {
 
     /// Parse one part of a list of children: a node, token, field, anchor or
     /// group.
+    ///
+    /// Patterns nest through the functions from here to
+    /// `parse_pattern_node_no_paren`. Without optimization every temporary value
+    /// has its own place on the stack, and a pattern or an error is large. So
+    /// those on the way down only pass boxed nodes on, and what builds or moves
+    /// a node is in functions that have returned before the next level starts.
     fn parse_parts(&mut self, parts: &mut Vec<PatternChild>) -> Result<(), QueryError> {
         if self.opens_group() {
-            parts.extend(self.parse_inner_group()?);
-        } else if let Ok(name) = self.peek_field_name() {
-            self.parse_identifier()?;
-            self.consume_char(':');
-            self.skip_whitespace();
-            let group_at = self.position;
-            let group = if self.opens_group() {
-                self.parse_inner_group()?
-            } else {
-                vec![PatternChild::Node(self.parse_pattern_node()?)]
-            };
-            let nodes = group
-                .iter()
-                .filter(|part| !matches!(part, PatternChild::Anchor));
-            if nodes.count() != 1 {
-                self.single(Vec::new(), group_at)?;
-            }
-            for part in group {
-                parts.push(match part {
-                    PatternChild::Anchor => part,
-                    part => PatternChild::Field {
-                        name: name.clone(),
-                        node: Box::new(self.single(vec![part], group_at)?),
-                    },
-                });
-            }
-        } else {
-            parts.push(self.parse_pattern_child()?);
+            parts.append(&mut self.parse_inner_group()?);
+            return Ok(());
+        }
+        match self.peek_field_name() {
+            Ok(name) => self.parse_field_part(name, parts),
+            Err(_) => self.parse_pattern_child(parts),
+        }
+    }
+
+    /// Parse the `name:` that was seen here and its pattern or group.
+    fn parse_field_part(
+        &mut self,
+        name: String,
+        parts: &mut Vec<PatternChild>,
+    ) -> Result<(), QueryError> {
+        self.parse_identifier()?;
+        self.consume_char(':');
+        self.skip_whitespace();
+        if !self.opens_group() {
+            let node = self.parse_pattern_node()?;
+            push_field(parts, name, node);
+            return Ok(());
+        }
+        let group_at = self.position;
+        let group = self.parse_inner_group()?;
+        self.add_field_group(name, group, group_at, parts)
+    }
+
+    /// Add the one pattern of a group behind `name:`, and the anchors beside it.
+    fn add_field_group(
+        &self,
+        name: String,
+        group: Vec<PatternChild>,
+        group_at: usize,
+        parts: &mut Vec<PatternChild>,
+    ) -> Result<(), QueryError> {
+        let nodes = group
+            .iter()
+            .filter(|part| !matches!(part, PatternChild::Anchor));
+        if nodes.count() != 1 {
+            self.single(Vec::new(), group_at)?;
+        }
+        for part in group {
+            parts.push(match part {
+                PatternChild::Anchor => part,
+                part => PatternChild::Field {
+                    name: name.clone(),
+                    node: self.single(vec![part], group_at)?,
+                },
+            });
         }
         Ok(())
     }
@@ -264,9 +300,9 @@ impl<'a> QueryParser<'a> {
         &self,
         mut parts: Vec<PatternChild>,
         group_at: usize,
-    ) -> Result<PatternNode, QueryError> {
+    ) -> Result<Box<PatternNode>, QueryError> {
         match (parts.pop(), parts.is_empty()) {
-            (Some(PatternChild::Node(node)), true) => Ok(node),
+            (Some(PatternChild::Node(node)), true) => Ok(Box::new(node)),
             _ => Err(QueryError::SyntaxError {
                 position: group_at,
                 message: "A group of siblings can stand only at the top of a query or in a \
@@ -293,7 +329,7 @@ impl<'a> QueryParser<'a> {
             [PatternChild::Anchor, ..] | [.., PatternChild::Anchor] => {
                 refuse("An anchor at the top of a query needs a pattern on both sides")
             }
-            [PatternChild::Node(_)] => self.single(parts, group_at),
+            [PatternChild::Node(_)] => Ok(*self.single(parts, group_at)?),
             _ => {
                 let mut root = PatternNode::matching(NodeTest::Siblings);
                 root.children = parts;
@@ -368,7 +404,7 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse `[...]`, whose branches are nodes, quoted tokens or fields.
-    fn parse_alternatives(&mut self) -> Result<PatternNode, QueryError> {
+    fn parse_alternatives(&mut self) -> Result<Box<PatternNode>, QueryError> {
         self.check_depth()?;
         self.depth += 1;
         self.consume_char('[');
@@ -379,16 +415,16 @@ impl<'a> QueryParser<'a> {
                 return Err(self.syntax_error("Expected ']' to close alternatives"));
             }
             let branch_at = self.position;
-            let branch = if let Ok(name) = self.peek_field_name() {
-                self.parse_field(name)?
+            if let Ok(name) = self.peek_field_name() {
+                self.parse_field(name, &mut branches)?;
             } else {
-                self.parse_pattern_child()?
-            };
-            let fits = match &branch {
-                PatternChild::Anchor => false,
-                PatternChild::Token(_) => true,
-                PatternChild::Node(node) => node.quantifier == Quantifier::One,
-                PatternChild::Field { node, .. } => node.quantifier == Quantifier::One,
+                self.parse_pattern_child(&mut branches)?;
+            }
+            let fits = match branches.last() {
+                Some(PatternChild::Token(_)) => true,
+                Some(PatternChild::Node(node)) => node.quantifier == Quantifier::One,
+                Some(PatternChild::Field { node, .. }) => node.quantifier == Quantifier::One,
+                Some(PatternChild::Anchor) | None => false,
             };
             if !fits {
                 self.position = branch_at;
@@ -396,26 +432,30 @@ impl<'a> QueryParser<'a> {
                     "Each alternative is one node. Put an anchor or quantifier outside the brackets",
                 ));
             }
-            branches.push(branch);
             self.skip_whitespace();
         }
         if branches.is_empty() {
             return Err(self.syntax_error("Expected a pattern between '[' and ']'"));
         }
         self.depth -= 1;
-        Ok(PatternNode::matching(NodeTest::OneOf(branches)))
+        Ok(boxed(NodeTest::OneOf(branches)))
     }
 
     /// Parse the `name:` that was seen here and its pattern.
-    fn parse_field(&mut self, name: String) -> Result<PatternChild, QueryError> {
+    fn parse_field(
+        &mut self,
+        name: String,
+        branches: &mut Vec<PatternChild>,
+    ) -> Result<(), QueryError> {
         self.parse_identifier()?;
         self.consume_char(':');
-        let node = Box::new(self.parse_pattern_node()?);
-        Ok(PatternChild::Field { name, node })
+        let node = self.parse_pattern_node()?;
+        push_field(branches, name, node);
+        Ok(())
     }
 
     // Grouped and bare nodes share the same inline modifiers.
-    fn parse_node_head(&mut self, bare: bool) -> Result<PatternNode, QueryError> {
+    fn parse_node_head(&mut self, bare: bool) -> Result<Box<PatternNode>, QueryError> {
         self.skip_whitespace();
         let mut node = if self.at_wildcard() {
             self.advance();
@@ -448,7 +488,7 @@ impl<'a> QueryParser<'a> {
         self.parse_capture(&mut node)?;
         self.skip_whitespace();
         self.parse_quantifier(&mut node)?;
-        Ok(node)
+        Ok(Box::new(node))
     }
 
     /// Refuse a node, grouped or bare, that would exceed the nesting limit.
@@ -462,7 +502,7 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse a pattern node when opening paren already consumed
-    fn parse_pattern_node_no_paren(&mut self) -> Result<PatternNode, QueryError> {
+    fn parse_pattern_node_no_paren(&mut self) -> Result<Box<PatternNode>, QueryError> {
         self.check_depth()?;
         self.depth += 1;
         let mut node = self.parse_node_head(false)?;
@@ -489,12 +529,7 @@ impl<'a> QueryParser<'a> {
             } else {
                 let mut parts = Vec::new();
                 self.parse_parts(&mut parts)?;
-                for part in parts {
-                    match part {
-                        PatternChild::Field { name, node: field } => node.add_field(name, *field),
-                        part => node.add_child(part),
-                    }
-                }
+                add_parts(&mut node, parts);
             }
             self.skip_whitespace();
         }
@@ -504,7 +539,7 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse a pattern node
-    fn parse_pattern_node(&mut self) -> Result<PatternNode, QueryError> {
+    fn parse_pattern_node(&mut self) -> Result<Box<PatternNode>, QueryError> {
         self.skip_whitespace();
         let mut node = match self.peek_char() {
             Some('(') if self.opens_group() => {
@@ -521,7 +556,7 @@ impl<'a> QueryParser<'a> {
                 node
             }
             Some('[') => self.parse_alternatives()?,
-            Some('"') => PatternNode::matching(NodeTest::Token(self.parse_string()?)),
+            Some('"') => boxed(NodeTest::Token(self.parse_string()?)),
             _ => {
                 self.check_depth()?;
                 let node = self.parse_node_head(true)?;
@@ -574,23 +609,16 @@ impl<'a> QueryParser<'a> {
         Ok(true)
     }
 
-    /// Parse a pattern child (node or token)
-    fn parse_pattern_child(&mut self) -> Result<PatternChild, QueryError> {
+    /// Parse a pattern child (node or token) and add it to `parts`.
+    fn parse_pattern_child(&mut self, parts: &mut Vec<PatternChild>) -> Result<(), QueryError> {
         self.skip_whitespace();
-
         if self.consume_char('.') {
-            Ok(PatternChild::Anchor)
+            parts.push(PatternChild::Anchor);
         } else {
             let node = self.parse_pattern_node()?;
-            Ok(match node.test {
-                NodeTest::Token(token)
-                    if node.capture.is_none() && node.quantifier == Quantifier::One =>
-                {
-                    PatternChild::Token(token)
-                }
-                _ => PatternChild::Node(node),
-            })
+            push_child(parts, node);
         }
+        Ok(())
     }
 
     /// Parse a predicate
@@ -987,6 +1015,42 @@ impl<'a> QueryParser<'a> {
         QueryError::SyntaxError {
             position: self.position,
             message: message.to_string(),
+        }
+    }
+}
+
+// A debug build gives every temporary pattern its own place in the frame of the
+// function that makes it. The functions below keep that place out of the frames
+// that wait for the next level of a nested pattern.
+
+fn boxed(test: NodeTest) -> Box<PatternNode> {
+    Box::new(PatternNode::matching(test))
+}
+
+/// Add a pattern, or the text alone of a token without a capture or quantifier.
+#[expect(
+    clippy::boxed_local,
+    reason = "unboxing in the caller would put the pattern into its frame"
+)]
+fn push_child(parts: &mut Vec<PatternChild>, node: Box<PatternNode>) {
+    let node = *node;
+    parts.push(match node.test {
+        NodeTest::Token(token) if node.capture.is_none() && node.quantifier == Quantifier::One => {
+            PatternChild::Token(token)
+        }
+        _ => PatternChild::Node(node),
+    });
+}
+
+fn push_field(parts: &mut Vec<PatternChild>, name: String, node: Box<PatternNode>) {
+    parts.push(PatternChild::Field { name, node });
+}
+
+fn add_parts(node: &mut PatternNode, parts: Vec<PatternChild>) {
+    for part in parts {
+        match part {
+            PatternChild::Field { name, node: field } => node.add_field(name, *field),
+            part => node.add_child(part),
         }
     }
 }
