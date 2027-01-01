@@ -140,8 +140,10 @@ The names in a pattern are those of `grammar.js`, so queries written for
 Tree-sitter mostly work as they are. That includes the `highlights.scm` files of
 the JSON, Java properties, Python, Go and JavaScript grammars. To load one, pass
 `include_str!("../highlights.scm")` as the pattern. To color a text, with the
-languages inside it, give all three query files to
-[`HighlightLanguage`](../reference/query-compatibility.md#highlight-a-document). See
+languages inside it, give the texts of `highlights.scm`, `injections.scm` and
+`locals.scm` to
+[`HighlightLanguage`](../reference/query-compatibility.md#highlight-a-document),
+with an empty text for a file that the grammar does not have. See
 [Query compatibility](../reference/query-compatibility.md) for what is missing.
 
 `document.tree()` keeps the helper rules that Tree-sitter hides, such as the ones

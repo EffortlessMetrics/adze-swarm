@@ -44,7 +44,7 @@ shows how to turn captured node IDs into byte ranges.
 | Alternatives | Supported subset | `[ ... ]` matches what any of its branches matches. |
 | Predicates | Source-aware subset | Text predicates need source text. A predicate can stand anywhere in its pattern after the captures it names. |
 | Directives | Parsed/advisory | `#set!` and other names are kept for the caller, with the number of their pattern. `HighlightLanguage` applies those for highlighting. |
-| Highlighting | Supported subset | `HighlightLanguage` colors a document with its `highlights.scm`, `injections.scm` and `locals.scm`. See [highlight a document](#highlight-a-document). |
+| Highlighting | Advisory | `HighlightLanguage` colors a document with its `highlights.scm`, `injections.scm` and `locals.scm`. See [highlight a document](#highlight-a-document). |
 | Byte-range filtering | Supported subset | Cursor filtering is covered by canaries. |
 | Root-only matching | Supported subset | Cursor root-only matching is covered by canaries. |
 | Execution-time schema binding | Supported subset | `compile_query` records the compiled schema; `matches_document_checked` refuses a mismatch instead of returning empty. |
@@ -525,7 +525,7 @@ Both were run on up to 100 real files in each of 15 languages, with 19 grammars
 for the languages inside them. Every file without a syntax error got the same
 highlights, also in the code inside it. In a file with syntax errors the two
 parsers can recover differently, and then the highlights near the error differ.
-Adze takes several times as long.
+Adze needed more time for these files, but there is no benchmark for it yet.
 
 ## Runnable Cookbook Example
 

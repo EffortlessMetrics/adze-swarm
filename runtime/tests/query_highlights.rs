@@ -200,6 +200,25 @@ fn an_injection_can_be_in_its_own_language() {
 }
 
 #[test]
+fn an_injection_can_be_in_the_language_around_it() {
+    let value = |setting| format!("((Pair value: _ @injection.content) (#set! {setting}))");
+    let outer = ini_with(KEYS, &value(r#"injection.language "inner""#), "");
+    let new = |injections: &str| {
+        let highlights = "(Pair key: _ @inner)";
+        HighlightLanguage::new("inner", ini::parse_document, highlights, injections, "").unwrap()
+    };
+    assert_eq!(
+        render(&outer, "a=b=c=d=1", &[&new(&value("injection.parent"))]),
+        "<key:a><operator:=><inner:b>=<key:c><operator:=><inner:d>=1"
+    );
+    // At the top no language is around it.
+    assert_eq!(
+        render(&new(&value("injection.parent")), "a=b=1", &[]),
+        "<inner:a>=b=1"
+    );
+}
+
+#[test]
 fn a_combined_injection_reads_its_parts_as_one_text() {
     let sum = sum();
     let source = "a=1+\nb=2";

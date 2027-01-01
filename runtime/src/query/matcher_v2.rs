@@ -548,7 +548,11 @@ pub(super) fn shown_children(document: &AdzeDocument, node: NodeId) -> Vec<NodeI
     let mut shown = Vec::new();
     while let Some(child) = pending.pop() {
         if child.is_hidden() {
-            pending.extend(children(child.id));
+            let inner = children(child.id).map(|inner| {
+                let outer = child.field_name().filter(|_| !inner.is_extra());
+                inner.with_field(inner.field_name().or(outer))
+            });
+            pending.extend(inner);
         } else if child.is_error() || (child.fits_wildcard() && !child.is_hidden_token()) {
             shown.push(child.id);
         }

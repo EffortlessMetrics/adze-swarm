@@ -203,7 +203,7 @@ pub enum PredicateArg {
 /// Property settings from #set! directives
 #[derive(Debug, Clone)]
 pub struct PropertySetting {
-    /// The number of the pattern that it stands in.
+    /// The index of the pattern that it stands in, from 0.
     pub pattern_index: usize,
     pub key: String,
     pub value: Option<String>,
@@ -213,7 +213,7 @@ pub struct PropertySetting {
 /// Property predicates from #is? and #is-not? directives
 #[derive(Debug, Clone)]
 pub struct PropertyPredicate {
-    /// The number of the pattern that it stands in.
+    /// The index of the pattern that it stands in, from 0.
     pub pattern_index: usize,
     pub key: String,
     pub value: Option<String>,
