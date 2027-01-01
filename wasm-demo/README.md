@@ -5,8 +5,8 @@ complete [versioned document](../docs/specs/ADZE-SPEC-0008-json-cli-wasm-project
 as JSON. The [arithmetic grammar](../example/src/arithmetic.rs) runs in your
 browser. No application server or JavaScript package manager is needed.
 
-**Support is [Advisory](../docs/status/SUPPORT_TIERS.md).** Product checks
-cover compilation. This unpublished example provides a local browser exercise.
+**Support is [Advisory](../docs/status/SUPPORT_TIERS.md).** Merge checks
+build it and run its parser under Node.js. This unpublished example provides a local browser exercise.
 It makes no stable browser, package or JavaScript API promise. For an application,
 start with the [Rust quickstart](../QUICK_START.md).
 
@@ -102,11 +102,17 @@ cargo check --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknow
 cargo test --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown --no-run
 ```
 
+Run the built parser without a browser, as the merge checks do.
+
+```bash
+./wasm-demo/build.sh && node wasm-demo/check.mjs
+```
+
 With the freshly built demo served as above, open
 [the browser checks](http://127.0.0.1:8000/check.html).
 Look for ten checks and **All checks passed.** They exercise the real module,
 including both precedence trees, source selection, JSON, UTF-8 diagnostics,
-overflow, size limits and recovery. The compile checks alone cannot detect
-a browser trap. For keyboard testing, Tab to a node and press Enter or Space
+overflow, size limits and recovery. Only they cover
+the page itself. For keyboard testing, Tab to a node and press Enter or Space
 to select it. Copy JSON uses the clipboard when available and otherwise
 selects the text for manual copying.

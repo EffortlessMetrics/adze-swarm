@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.882.wasm-parse.v1"
+generation = 1
+source_issue = "issue:882"
+design_reference = "ADZE-SPEC-0008#versioned-projections"
+change_class = "behavior_change"
+claim_boundary = "The merge checks build the browser demo for WebAssembly and run its generated arithmetic parser under Node.js."
+non_goals = ["No browser run, glr feature, external scanner, parser change, JavaScript API promise or WASM tier change."]
+return_conditions = ["Run the check again when the demo's exports, the arithmetic grammar or the wasm-bindgen version change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-882-wasm-parse-v1.toml",
+    "wasm-demo/check.mjs",
+]
+shared_seams = [
+    ".github/workflows/em-ci-routed-rust.yml",
+    "docs/status/KNOWN_RED.md",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/ci-lane-whitelist.toml",
+    "policy/non-rust-allowlist.toml",
+    "wasm-demo/README.md",
+]
+forbidden_seams = ["Cargo.lock", "runtime", "example", "wasm-demo/src"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
