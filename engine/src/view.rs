@@ -759,6 +759,20 @@ struct Level<'t> {
     structural: u32,
 }
 
+// SAFETY: the aliases are constant, like the rest of the language, and the
+// other fields can go to other threads.
+unsafe impl Send for Level<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for Level<'_> {}
+
+/// Callers can send and share all of these, so that stays as it is.
+const _: () = {
+    const fn is_free<T: Send + Sync>() {}
+    is_free::<Tree>();
+    is_free::<Node<'_>>();
+    is_free::<Cursor<'_>>();
+};
+
 impl std::fmt::Debug for Level<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Level({} of {})", self.index, self.list.len())

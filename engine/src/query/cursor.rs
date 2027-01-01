@@ -48,7 +48,8 @@ struct State {
     consumed: u32,
     /// Depth of the node that the next step can match, or `u32::MAX`.
     goal: u32,
-    start_depth: u16,
+    /// C has sixteen bits for it, and loses matches below.
+    start_depth: u32,
     step: u16,
     pattern: u16,
     status: u8,
@@ -69,7 +70,11 @@ impl State {
         self.goal = if depth == PATTERN_DONE {
             u32::MAX
         } else {
-            u32::from(self.start_depth) + u32::from(depth)
+            // A pattern for a child of the root can begin above the root. No
+            // node is there, and the largest number has a meaning.
+            (self.start_depth)
+                .saturating_add(depth.into())
+                .min(u32::MAX - 1)
         };
     }
 
@@ -162,7 +167,7 @@ impl Waiting {
     #[inline]
     fn add(&mut self, state: &State) {
         if state.is_done() {
-            self.deepest = self.deepest.max(state.start_depth.into());
+            self.deepest = self.deepest.max(state.start_depth);
         } else {
             self.depths |= 1 << (state.goal % 64);
             self.deepest = self.deepest.max(state.goal);
@@ -591,7 +596,7 @@ impl TSQueryCursor {
         let start_depth = self.depth.wrapping_sub(step.depth.into());
         let mut index = self.states.len();
         for previous in self.states.iter().rev() {
-            let previous_depth = u32::from(previous.start_depth);
+            let previous_depth = previous.start_depth;
             if previous_depth < start_depth {
                 break;
             }
@@ -611,7 +616,7 @@ impl TSQueryCursor {
             order: u32::MAX,
             consumed: 0,
             goal: 0,
-            start_depth: start_depth as u16,
+            start_depth,
             step: 0,
             pattern: entry.pattern_index,
             status: status::SEEKING_IMMEDIATE_MATCH
@@ -844,7 +849,7 @@ impl TSQueryCursor {
         while let Some(&state) = self.states.get(index) {
             index += 1;
             if state.step(query).depth == PATTERN_DONE {
-                if u32::from(state.start_depth) > self.depth || self.depth == 0 {
+                if state.start_depth > self.depth || self.depth == 0 {
                     self.push_finished(state);
                     did_match = true;
                     continue;
@@ -906,7 +911,7 @@ impl TSQueryCursor {
         // finished at once.
         let is_simple = info.is_simple
             && self.pool.limit == u32::MAX
-            && (self.states.last()).is_none_or(|state| u32::from(state.start_depth) < self.depth);
+            && (self.states.last()).is_none_or(|state| state.start_depth < self.depth);
         if is_simple && !is_waited_for && !self.is_stale {
             return self.finish_simple_patterns(query, place, &mut visit, false);
         }
@@ -973,7 +978,7 @@ impl TSQueryCursor {
                 order: 0,
                 consumed: 0,
                 goal: u32::MAX,
-                start_depth: self.depth as u16,
+                start_depth: self.depth,
                 step: entry.step_index,
                 pattern: entry.pattern_index,
                 status: 0,
@@ -1279,7 +1284,7 @@ impl TSQueryCursor {
             start -= 1;
         }
         if self.sort_states(start) < start {
-            // Only in trees with more levels than `start_depth` can count.
+            // The states that begin at one depth are in another order now.
             start = 0;
         }
         for state in self.states.iter_mut().skip(start) {
