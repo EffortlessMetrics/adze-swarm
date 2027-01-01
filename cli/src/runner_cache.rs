@@ -1065,10 +1065,12 @@ fn run_cargo(
     args: &[&str],
     process: &ProcessRunner,
 ) -> anyhow::Result<std::process::Output> {
+    // Neither failure leaves a process, so the ordinary build can still run.
+    const MARKER: RunnerUnusable = RunnerUnusable("cannot record the state of a cached build");
     let own_target = scratch.path().join("target");
     let target = kept.map_or(own_target.as_path(), RunnerBuildDir::target);
     if let Some(kept) = kept {
-        kept.mark_in_use().context(CacheStorageFailure)?;
+        kept.mark_in_use().context(MARKER)?;
     }
     scratch.in_use.set(true);
     let captured = process
@@ -1077,7 +1079,7 @@ fn run_cargo(
     if captured.left_no_process() {
         scratch.in_use.set(false);
         if let Some(kept) = kept {
-            kept.mark_idle().context(CacheStorageFailure)?;
+            kept.mark_idle().context(MARKER)?;
         }
     }
     let output = captured.into_output_without_custody_claim();
