@@ -68,6 +68,8 @@ path = "src/bin/adze.rs"
 required-features = ["cli"]
 
 [dev-dependencies]
+adze-engine = { path = "../engine" }
+tree-sitter-json = { workspace = true }
 insta = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }

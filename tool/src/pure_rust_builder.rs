@@ -77,6 +77,8 @@ pub(crate) use c_scanner::ScannerBuild;
 mod conflicts;
 mod declared_inline;
 mod empty_parts;
+mod engine_parser;
+pub use engine_parser::{EngineLanguage, build_engine_language};
 mod format;
 mod grouping;
 mod kernels;

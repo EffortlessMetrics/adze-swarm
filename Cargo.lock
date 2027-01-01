@@ -372,6 +372,7 @@ name = "adze-tool"
 version = "0.10.0"
 dependencies = [
  "adze-common",
+ "adze-engine",
  "adze-glr-core",
  "adze-ir",
  "adze-tablegen",
@@ -396,6 +397,7 @@ dependencies = [
  "toml 0.8.23",
  "tree-sitter 0.25.10",
  "tree-sitter-generate",
+ "tree-sitter-json",
  "unicode-normalization",
 ]
 

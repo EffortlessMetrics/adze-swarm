@@ -7,6 +7,8 @@
 //! use them. An engine that has the text in memory can walk the tables itself,
 //! without one call for each character. See [`GeneratedLanguage`].
 
+use core::ffi::c_char;
+
 use crate::abi::{TSLanguage, TSLexer, TSStateId, TSSymbol};
 
 /// Lets a constant with pointers to other constants be a `static`.
@@ -14,9 +16,10 @@ use crate::abi::{TSLanguage, TSLexer, TSStateId, TSSymbol};
 #[repr(transparent)]
 pub struct Shared<T>(pub T);
 
-// SAFETY: the generated source makes these only from pointers to `static` data
-// that nothing changes.
-unsafe impl<T> Sync for Shared<T> {}
+// SAFETY: a language is plain data, and nothing writes through its pointers.
+unsafe impl Sync for Shared<GeneratedLanguage> {}
+// SAFETY: a pointer alone gives no access to what it points to.
+unsafe impl<const N: usize> Sync for Shared<[*const c_char; N]> {}
 
 /// A language with the tables of its lexers.
 ///
