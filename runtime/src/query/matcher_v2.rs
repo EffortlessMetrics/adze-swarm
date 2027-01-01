@@ -1608,6 +1608,13 @@ impl<'a> QueryMatcher<'a> {
         V: ViewNode<'s>,
     {
         let mut matches = Vec::new();
+        // A highlighter without injections or locals has empty queries.
+        if self.query.patterns.is_empty() {
+            return Found {
+                matches,
+                stopped_at: None,
+            };
+        }
         let limit = MatchLimit {
             predicates: PredicateContext::with_regexes(self.regexes.clone()),
             ..MatchLimit::new(self.match_limit)

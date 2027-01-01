@@ -17,6 +17,8 @@ shared_seams = [
     "runtime/src/glr_streaming_runtime/tree_sitter_order.rs",
     "runtime/src/glr_streaming_runtime/tree_sitter_order/live.rs",
     "docs/status/api-snapshot/release-index.json",
+    "runtime/src/query/matcher_v2.rs",
+    "benchmarks/instructions/expected.json",
     "CHANGELOG.md",
 ]
 forbidden_seams = ["glr-core/src/driver.rs", "macro/src", "ir", "tool/src", "tablegen/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
