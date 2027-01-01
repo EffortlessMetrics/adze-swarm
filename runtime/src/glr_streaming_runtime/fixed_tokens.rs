@@ -79,7 +79,7 @@ pub(super) fn parse(
             *symbol != table.eof_symbol
                 && table.is_terminal(*symbol)
                 && table.symbol_to_index.get(symbol).is_some_and(|&col| {
-                    (0u16..)
+                    (0..=u16::MAX)
                         .map_while(|state| table.cells(StateId(state)))
                         .all(|mut row| {
                             row.nth(col).is_some_and(|cell| {
