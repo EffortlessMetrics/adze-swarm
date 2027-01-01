@@ -49,6 +49,9 @@ impl CScanner {
                         missing,
                         named,
                     } = Sources::read(&path, &prefix)?;
+                    let watched = missing
+                        .as_ref()
+                        .map(|(included, file)| file.with_file_name(included));
                     let missing = missing.as_ref().map(missing_note).unwrap_or_default();
                     if named {
                         let grammar = grammar.to_owned();
@@ -61,6 +64,10 @@ impl CScanner {
                         }));
                     }
                     if in_build_script() {
+                        // The scanner can be in the file that is not there yet.
+                        for path in sources.iter().chain(&watched) {
+                            println!("cargo:rerun-if-changed={}", path.display());
+                        }
                         println!(
                             "cargo:warning={} does not define {prefix}scan, so grammar {grammar} does not use it{missing}",
                             path.display()
@@ -142,6 +149,13 @@ impl CScanner {
     }
 }
 
+/// The headers that the build writes for every scanner.
+const SUPPLIED: &[&str] = &[
+    "tree_sitter/parser.h",
+    "tree_sitter/alloc.h",
+    "tree_sitter/array.h",
+];
+
 /// What the text of a scanner tells before a compiler reads it.
 struct Sources {
     /// The scanner and the files that its quoted includes reach.
@@ -175,7 +189,7 @@ impl Sources {
                     if seen.insert(std::fs::canonicalize(&path)?) {
                         found.files.push(path);
                     }
-                } else if !included.starts_with("tree_sitter/") && found.missing.is_none() {
+                } else if !SUPPLIED.contains(&included) && found.missing.is_none() {
                     // The support headers are not beside the scanner in every
                     // crate, so the build supplies them.
                     found.missing = Some((included.to_owned(), file.clone()));

@@ -94,11 +94,11 @@ pub struct EvaluatedGrammar {
 /// The document is the one [`evaluate_grammar_js`] describes. A grammar that
 /// extends another one also has an `inherits` member with the base's name.
 ///
-/// `require` finds a relative module from the file that requires it. Any other
+/// `require` and `import` find a relative module from the file that loads it. Any other
 /// name is looked up in the `node_modules` directory of each ancestor, and then
 /// beside the package that contains the file. The exact path, `.js` and
-/// `/index.js` are tried in this order. Only `.js` files are read, each of them
-/// once, and `package.json` is not consulted.
+/// `/index.js` are tried in this order. Only `.js` and `.mjs` files are
+/// read, each of them once, and `package.json` is not consulted.
 ///
 /// # Errors
 ///
@@ -1923,7 +1923,14 @@ impl Machine {
                     self.steps = self.steps.saturating_add(members.len());
                     match target {
                         Value::Record(record) => record.assign(members)?,
-                        Value::Exports(module) => self.module(*module)?.members.extend(members),
+                        // `settle` sorts these when something reads them.
+                        Value::Exports(module) => {
+                            let exports = &mut self.module(*module)?.members;
+                            if exports.len().saturating_add(members.len()) > MAX_LENGTH {
+                                bail!("an object has more than {MAX_LENGTH} members");
+                            }
+                            exports.extend(members);
+                        }
                         other => bail!("cannot change the properties of {}", other.describe()),
                     }
                 }

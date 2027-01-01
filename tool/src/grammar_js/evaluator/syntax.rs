@@ -499,14 +499,15 @@ impl<'a> Parser<'a> {
             } else if more {
                 self.require("{")?;
                 names.extend(self.module_names()?);
-                for (_, local) in &names {
-                    if !is_name(local) || &**local == "default" {
-                        bail!("line {line}: expected a name, found `{local}`");
-                    }
-                }
             }
             if !self.eat_word("from") {
                 bail!("line {line}: expected `from`, found {}", self.describe());
+            }
+        }
+        let locals = names.iter().map(|(_, local)| local).chain(&namespace);
+        for local in locals {
+            if !is_name(local) || &**local == "default" {
+                bail!("line {line}: expected a name, found `{local}`");
             }
         }
         let TokenKind::Str(module) = self.kind() else {

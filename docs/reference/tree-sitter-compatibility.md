@@ -418,10 +418,11 @@ comparison for JSON and for grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
-  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
-  optional chaining and common array, string and `Object` methods. Only
-  `Object.assign` changes an object after its construction. Anything else is an
-  error that names the line. The finished `grammar.json` avoids such errors.
+  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`,
+  optional chaining and common array, string and `Object` methods. An object can
+  change after its construction only through `Object.assign`, and `module.exports`
+  also through an assignment to one of its properties. Anything else is an error
+  that names the line. The finished `grammar.json` avoids such errors.
 - `require` and `import` load other `.js` and `.mjs` files, and
   `grammar(base, { ... })` extends the grammar that one of them exports. A relative
   name starts at the file that loads it. Any other name is looked up in

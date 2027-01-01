@@ -385,7 +385,18 @@ fn modules_can_be_imported_and_exported_by_name() {
         ),
         ("import a, b from './words.js';", "line 1: expected `{`"),
         ("import a './words.js';", "line 1: expected `from`"),
-        ("import { default } from './words.js';", "line 1: "),
+        (
+            "import { default } from './words.js';",
+            "line 1: expected a name, found `default`",
+        ),
+        (
+            "import default from './words.js';",
+            "line 1: expected a name, found `default`",
+        ),
+        (
+            "import * as default from './words.js';",
+            "line 1: expected a name, found `default`",
+        ),
         ("import a from './words.js'; const a = 1;", "declared twice"),
         (
             "if (true) { import './words.js'; }",
