@@ -134,11 +134,11 @@ QUERY = Example("standalone", ["--quiet", *STANDALONE, "--features", "query", "-
                 "0..4 blue\n13..17 blue\n2 matches\n")
 NO_MATCH = Example("standalone", [*QUERY.args, "--", "blueberry, red"], "0 matches\n")
 BAD_ROW = Example("standalone", [*QUERY.args, "--", "blue, @"], "",
-                  "@; expected one of: identifier at 1:7 (bytes 6..7)\nblue, @\n      ^\n")
+                  "unexpected token \"@\", expected one of: identifier at 1:7 (bytes 6..7)\nblue, @\n      ^\n")
 SCANNER = Example("standalone", ["--quiet", *STANDALONE, "--example", "external_scanner"],
                   "words: a b\n2..31 /* one /* two */ still one */\n34..45 /* three */\n")
 UNTERMINATED = Example("standalone", [*SCANNER.args, "--", "ok /* open /* closed */"], "",
-                       "/*; expected one of: end of input, identifier at 1:4 (bytes 3..5)\n"
+                       "unexpected token \"/*\", expected one of: end of input, identifier at 1:4 (bytes 3..5)\n"
                        "ok /* open /* closed */\n   ^^\n")
 # The index prints a plan and times nothing. The guide quotes its heading.
 RECEIPT = Example("runtime", ["--quiet", "-p", "xtask", "--", "perf-receipt", "--profile", "product-smoke"], """\
@@ -160,12 +160,12 @@ RECEIPT_PARTS = [
 DIAGNOSTICS = Example("runtime", ["--quiet", *RUNTIME, "--features", "pure-rust,glr,serialization",
                                   "--example", "diagnostics_recovery"], """\
 generated bad input:
-end of input; expected one of: number at 1:4 (bytes 3..3)
+unexpected end of input, expected one of: number at 1:4 (bytes 3..3)
 1 +
    ^
   json diagnostic bytes: 3..3
 multibyte bad input:
-λ; expected one of: number at 1:5 (bytes 4..6)
+unexpected token "λ", expected one of: number at 1:5 (bytes 4..6)
 1 + λ
     ^
 GLR bad input:

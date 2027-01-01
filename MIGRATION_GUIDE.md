@@ -1,641 +1,251 @@
-# Legacy Tree-sitter migration notes for Adze 0.6.0
+# Rewrite a Tree-sitter grammar in Rust
 
-For the current parser, see [Upgrade an existing Adze parser](docs/how-to/upgrade-a-parser.md)
-or [Migrating from Tree-sitter](docs/reference/migrating-from-tree-sitter.md).
-The examples below describe 0.6.0. Check the [support tiers](docs/status/SUPPORT_TIERS.md)
-for current compatibility and limitations.
+This guide translates a small `grammar.js` rule by rule. The result returns
+typed Rust values. If a syntax tree is enough, keep your `grammar.js` and
+[import it](docs/how-to/import-a-tree-sitter-grammar.md). To move code that
+walks a tree, see [Migrating from Tree-sitter](docs/reference/migrating-from-tree-sitter.md).
 
-## Breaking Changes in v0.6.0
+## Start with the JavaScript grammar
 
-### SymbolMetadata Structure Changes
+This language has functions, blocks and arithmetic.
 
-**BREAKING CHANGE**: The `SymbolMetadata` struct has been significantly enhanced for GLR grammar normalization. **All existing code using SymbolMetadata must be updated.**
-
-**Old Structure (v0.5 and earlier):**
-```rust
-pub struct SymbolMetadata {
-    pub name: String,
-    pub is_visible: bool,    // REMOVED
-    pub is_terminal: bool,   // CHANGED
-    pub named: bool,         // Limited functionality
-}
-```
-
-**New Structure (v0.6.0+):**
-```rust
-pub struct SymbolMetadata {
-    pub name: String,
-    pub visible: bool,       // Renamed from is_visible
-    pub named: bool,         // Enhanced functionality
-    pub hidden: bool,        // NEW: Hidden symbol marker for extras
-    pub terminal: bool,      // Renamed from is_terminal
-    
-    // GLR grammar normalization extensions
-    pub is_terminal: bool,   // NEW: GLR core terminal compatibility
-    pub is_extra: bool,      // NEW: Extra symbol marker (whitespace/comments)
-    pub is_fragile: bool,    // NEW: Fragile token marker for error recovery
-    pub symbol_id: SymbolId, // NEW: Unique symbol identifier for GLR mapping
-}
-```
-
-### Migration Steps
-
-**Step 1: Update field names**
-```rust
-// OLD CODE (v0.5 and earlier)
-if symbol.is_visible {
-    // Process visible symbol
-}
-if symbol.is_terminal {
-    // Process terminal symbol
-}
-
-// NEW CODE (v0.6.0+)
-if symbol.visible {
-    // Process visible symbol
-}
-if symbol.terminal {
-    // Process terminal symbol
-}
-```
-
-**Step 2: Handle new GLR-specific fields**
-```rust
-// NEW: Check for extra symbols (whitespace, comments)
-if symbol.is_extra {
-    // Handle extra symbols appropriately
-    return None; // Skip in AST construction
-}
-
-// NEW: Check for fragile tokens (error recovery)
-if symbol.is_fragile {
-    // Special handling for fragile tokens
-    apply_error_recovery_strategy();
-}
-
-// NEW: Use symbol_id for GLR operations
-let glr_symbol = GLRSymbol::new(symbol.symbol_id, symbol.is_terminal);
-```
-
-**Step 3: Update SymbolMetadata construction**
-```rust
-// OLD CODE
-let metadata = SymbolMetadata {
-    name: "identifier".to_string(),
-    is_visible: true,
-    is_terminal: false,
-    named: true,
-};
-
-// NEW CODE
-let metadata = SymbolMetadata {
-    name: "identifier".to_string(),
-    visible: true,
-    named: true,
-    hidden: false,
-    terminal: false,
-    // GLR extensions
-    is_terminal: false,
-    is_extra: false,
-    is_fragile: false,
-    symbol_id: SymbolId::new(42),
-};
-// Validate the metadata
-metadata.validate()?;
-```
-
-### Memory Safety Updates
-
-**FFI Safety**: All FFI operations now use safe mock language approach to prevent segmentation faults:
-```rust
-// OLD: Direct FFI calls (could segfault)
-extern "C" fn unsafe_ffi_call(lang: *const TSLanguage) -> *const TSParseTable;
-
-// NEW: Safe mock language approach
-let mock_language = create_safe_mock_language();
-assert!(mock_language.is_valid());
-let parse_table = mock_language.get_parse_table_safely()?;
-```
-
-**Span Validation**: All span operations now include proactive bounds checking:
-```rust
-// OLD: Direct span access (could panic)
-let span = &input[start..end];
-
-// NEW: Validated span access
-let span = safe_span_access(input, start, end)?;
-
-fn safe_span_access(input: &[u8], start: usize, end: usize) -> Result<&[u8], ParseError> {
-    if start <= end && end <= input.len() {
-        Ok(&input[start..end])
-    } else {
-        Err(ParseError::InvalidSpan { start, end, len: input.len() })
-    }
-}
-```
-
-## Quick Start
-
-### 1. Basic Grammar Migration with v0.6.0 Safety
-
-**Tree-sitter (JavaScript):**
 ```javascript
 module.exports = grammar({
-  name: 'my_language',
-  
+  name: 'tiny',
+
+  extras: $ => [/\s/, $.comment],
+  word: $ => $.identifier,
+
   rules: {
-    source_file: $ => repeat($.statement),
-    
-    statement: $ => choice(
-      $.expression_statement,
-      $.if_statement
+    source_file: $ => repeat($._statement),
+
+    _statement: $ => choice($.function, $.expression_statement),
+
+    function: $ => seq(
+      'fn',
+      field('name', $.identifier),
+      field('parameters', $.parameter_list),
+      field('return_type', optional($.return_type)),
+      field('body', $.block)
     ),
-    
-    expression_statement: $ => seq(
-      $.expression,
-      ';'
+
+    parameter_list: $ => seq(
+      '(',
+      optional(seq($.identifier, repeat(seq(',', $.identifier)))),
+      ')'
     ),
-    
-    expression: $ => choice(
+
+    return_type: $ => seq('->', $.identifier),
+    block: $ => seq('{', repeat1($._statement), '}'),
+    expression_statement: $ => seq($._expression, ';'),
+
+    _expression: $ => choice(
+      prec.left(1, seq($._expression, '+', $._expression)),
+      prec.left(2, seq($._expression, '*', $._expression)),
+      prec(3, seq('-', $._expression)),
       $.identifier,
       $.number
     ),
-    
+
     identifier: $ => /[a-zA-Z_]\w*/,
-    number: $ => /\d+/
+    number: $ => /\d+/,
+    comment: $ => /\/\/[^\n]*/
   }
 });
 ```
 
-**Adze:**
+## Write the rules as types
+
+Set up a library with [these instructions](docs/tutorials/getting-started.md#installation),
+then put the grammar in `src/lib.rs`. A sequence becomes a struct with its
+fields in the same order. A choice becomes an enum. The comments name the
+Tree-sitter form.
+
 ```rust
-#[adze::grammar("my_language")]
-mod grammar {
+#[adze::grammar("tiny")]
+pub mod tiny {
+    // The first rule is the root.
     #[adze::language]
+    #[derive(Debug, PartialEq)]
     pub struct SourceFile {
-        statements: Vec<Statement>,
+        // repeat($.statement)
+        pub statements: Vec<Statement>,
     }
-    
+
+    // choice(...)
+    #[derive(Debug, PartialEq)]
     pub enum Statement {
+        Function(Function),
         Expression(ExpressionStatement),
-        If(IfStatement),
     }
-    
+
+    // seq('fn', field('name', $.identifier), ...)
+    #[derive(Debug, PartialEq)]
+    pub struct Function {
+        #[adze::leaf(text = "fn")]
+        _fn: (),
+        pub name: Identifier,
+        pub parameters: ParameterList,
+        // optional($.return_type)
+        pub return_type: Option<ReturnType>,
+        pub body: Block,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct ParameterList {
+        #[adze::leaf(text = "(")]
+        _open: (),
+        // optional(seq($.identifier, repeat(seq(',', $.identifier))))
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub names: Vec<Identifier>,
+        #[adze::leaf(text = ")")]
+        _close: (),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct ReturnType {
+        #[adze::leaf(text = "->")]
+        _arrow: (),
+        pub name: Identifier,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Block {
+        #[adze::leaf(text = "{")]
+        _open: (),
+        // repeat1($.statement)
+        #[adze::repeat(non_empty = true)]
+        pub statements: Vec<Statement>,
+        #[adze::leaf(text = "}")]
+        _close: (),
+    }
+
+    #[derive(Debug, PartialEq)]
     pub struct ExpressionStatement {
-        expression: Expression,
+        pub expression: Expression,
         #[adze::leaf(text = ";")]
-        semicolon: (),
+        _semicolon: (),
     }
-    
+
+    #[derive(Debug, PartialEq)]
     pub enum Expression {
-        Identifier(
-            #[adze::leaf(pattern = r"[a-zA-Z_]\w*")]
-            String
-        ),
-        Number(
-            #[adze::leaf(pattern = r"\d+")]
-            u32
-        ),
+        // prec.left(1, seq($.expression, '+', $.expression))
+        #[adze::prec_left(1)]
+        Add(Box<Expression>, #[adze::leaf(text = "+")] (), Box<Expression>),
+        #[adze::prec_left(2)]
+        Multiply(Box<Expression>, #[adze::leaf(text = "*")] (), Box<Expression>),
+        // prec(3, seq('-', $.expression))
+        #[adze::prec(3)]
+        Negate(#[adze::leaf(text = "-")] (), Box<Expression>),
+        Identifier(Identifier),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |text| text.parse::<u32>())] u32),
     }
-}
-```
 
-### 2. Precedence and Associativity
-
-**Tree-sitter:**
-```javascript
-expression: $ => choice(
-  prec.left(2, seq($.expression, '*', $.expression)),
-  prec.left(1, seq($.expression, '+', $.expression)),
-  $.primary
-)
-```
-
-**Adze:**
-```rust
-pub enum Expression {
-    #[adze::prec_left(2)]
-    Multiply(
-        Box<Expression>,
-        #[adze::leaf(text = "*")] (),
-        Box<Expression>
-    ),
-    
-    #[adze::prec_left(1)]
-    Add(
-        Box<Expression>,
-        #[adze::leaf(text = "+")] (),
-        Box<Expression>
-    ),
-    
-    Primary(Primary),
-}
-```
-
-### 3. Field Names
-
-**Tree-sitter:**
-```javascript
-function_declaration: $ => seq(
-  'function',
-  field('name', $.identifier),
-  field('parameters', $.parameter_list),
-  field('body', $.block)
-)
-```
-
-**Adze:**
-```rust
-pub struct FunctionDeclaration {
-    #[adze::leaf(text = "function")]
-    keyword: (),
-    
-    #[adze::field("name")]
-    name: Identifier,
-    
-    #[adze::field("parameters")]
-    parameters: ParameterList,
-    
-    #[adze::field("body")]
-    body: Block,
-}
-```
-
-### 4. Repetition and Options
-
-**Tree-sitter:**
-```javascript
-parameter_list: $ => seq(
-  '(',
-  optional(seq(
-    $.parameter,
-    repeat(seq(',', $.parameter))
-  )),
-  ')'
-)
-```
-
-**Adze:**
-```rust
-pub struct ParameterList {
-    #[adze::leaf(text = "(")]
-    lparen: (),
-    
-    #[adze::delimited(
-        #[adze::leaf(text = ",")]
-        ()
-    )]
-    parameters: Vec<Parameter>,
-    
-    #[adze::leaf(text = ")")]
-    rparen: (),
-}
-```
-
-### 5. External Scanners
-
-**Tree-sitter (C):**
-```c
-enum TokenType {
-  INDENT,
-  DEDENT,
-  NEWLINE
-};
-
-void *tree_sitter_python_external_scanner_create() {
-  return calloc(1, sizeof(Scanner));
-}
-
-bool tree_sitter_python_external_scanner_scan(
-  void *payload,
-  TSLexer *lexer,
-  const bool *valid_symbols
-) {
-  Scanner *scanner = (Scanner *)payload;
-  // Scanning logic...
-}
-```
-
-**Adze:**
-```rust
-use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
-
-#[derive(Default)]
-struct PythonScanner {
-    indent_stack: Vec<usize>,
-}
-
-impl ExternalScanner for PythonScanner {
-    fn scan(&mut self, lexer: &mut Lexer, valid_symbols: &[bool]) -> ScanResult {
-        if valid_symbols[NEWLINE] && lexer.lookahead() == '\n' {
-            lexer.advance(false);
-            lexer.mark_end();
-            lexer.result_symbol(NEWLINE);
-            
-            // Handle indentation...
-            
-            return ScanResult::Found;
-        }
-        ScanResult::NotFound
-    }
-}
-```
-
-### 6. Extras and Word
-
-**Tree-sitter:**
-```javascript
-module.exports = grammar({
-  name: 'my_language',
-  
-  extras: $ => [
-    /\s/,
-    $.comment
-  ],
-  
-  word: $ => $.identifier,
-  
-  rules: {
-    // ...
-  }
-});
-```
-
-**Adze:**
-```rust
-#[adze::grammar("my_language")]
-mod grammar {
-    #[adze::extra]
-    pub enum Extra {
-        Whitespace(
-            #[adze::leaf(pattern = r"\s")]
-            ()
-        ),
-        Comment(Comment),
-    }
-    
+    // word: $ => $.identifier
     #[adze::word]
+    #[derive(Debug, PartialEq)]
     pub struct Identifier {
         #[adze::leaf(pattern = r"[a-zA-Z_]\w*")]
-        value: String,
+        pub text: String,
+    }
+
+    // extras: $ => [/\s/, $.comment]
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _space: (),
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Comment {
+        #[adze::leaf(pattern = r"//[^\n]*")]
+        _comment: (),
     }
 }
 ```
 
-## Advanced Migration
+## Check the result
 
-### Conflicts
-
-**Tree-sitter:**
-```javascript
-conflicts: $ => [
-  [$.type_expression, $.primary_expression]
-]
-```
-
-**Adze:**
-```rust
-// Handled automatically by GLR parsing
-// Or use explicit precedence annotations
-```
-
-### Dynamic Precedence
-
-**Tree-sitter:**
-```javascript
-prec.dynamic(1, $.expression)
-```
-
-**Adze:**
-```rust
-#[adze::prec_dynamic(1)]
-Expression(Box<Expression>)
-```
-
-### Inline Rules
-
-**Tree-sitter:**
-```javascript
-inline: $ => [
-  $._expression,
-  $._statement
-]
-```
-
-**Adze:**
-```rust
-// Use Rust's type system instead
-type Expression = ExpressionImpl;
-type Statement = StatementImpl;
-```
-
-## Build System Migration
-
-### Tree-sitter:
-```javascript
-// binding.gyp, package.json, etc.
-```
-
-### Adze:
-```toml
-# Cargo.toml
-[dependencies]
-adze = "0.4.5"
-
-[build-dependencies]
-adze-tool = "0.4.5"
-```
+Add these tests below the grammar and run `cargo test --lib`.
 
 ```rust
-// build.rs
-fn main() {
-    adze_tool::build_parsers(&PathBuf::from("src/grammar.rs"));
+#[cfg(test)]
+mod tiny_tests {
+    use super::tiny::{self, Expression, Statement};
+
+    #[test]
+    fn reads_a_function() {
+        let source = "fn area(w, h) -> int { w * -h + 1; } // size";
+        let file = tiny::parse(source).expect("valid source");
+        let [Statement::Function(area)] = &file.statements[..] else {
+            panic!("expected one function");
+        };
+        assert_eq!(area.name.text, "area");
+        assert_eq!(area.parameters.names.len(), 2);
+        assert!(area.return_type.is_some());
+        let [Statement::Expression(body)] = &area.body.statements[..] else {
+            panic!("expected one expression");
+        };
+        // `*` binds more tightly than `+`.
+        assert!(matches!(body.expression, Expression::Add(..)));
+    }
+
+    #[test]
+    fn refuses_other_input() {
+        // The block needs a statement.
+        assert!(tiny::parse("fn empty() {}").is_err());
+        // `fna` is one word.
+        assert!(tiny::parse("fna() { 1; }").is_err());
+        // The number does not fit in a `u32`.
+        assert!(tiny::parse("4294967296;").is_err());
+    }
 }
 ```
 
-## Query Migration
+Then try files that your Tree-sitter parser accepts, and some that it refuses.
 
-Adze supports a [subset of Tree-sitter queries](docs/reference/query-compatibility.md).
-Test each query against your own grammar. `#match?` looks for
-the expression anywhere in the captured text, so anchor a prefix with `^`:
+## Translate the other parts
+
+| Tree-sitter | Adze |
+| --- | --- |
+| `prec.right(n, ...)` | `#[adze::prec_right(n)]`. A level must be a whole number from 0 to 32767, so shift negative levels up. |
+| `prec.dynamic(n, ...)` | `#[adze::prec_dynamic(n)]` with the `glr` feature. See [an example](docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input). |
+| `conflicts` | There is no list. Run `adze stats src/lib.rs` to see the conflicts. Then [settle them with a level, or enable `glr`](docs/how-to/handle-precedence.md#find-conflicts). |
+| `externals` | A [scanner in Rust](docs/how-to/external-scanners.md). |
+| `token(...)` | One `#[adze::leaf(pattern = "...")]` for the whole token. |
+| `inline`, `supertypes` | Leave them out. The Rust types describe the values. |
+| `alias`, `token.immediate`, `precedences` | There is no attribute for these. If the grammar depends on them, [import it](docs/how-to/import-a-tree-sitter-grammar.md) instead. |
+
+A field's name is the name of the struct field. For a tuple variant, add
+`#[adze::field("name")]` to the field.
+
+Without `glr`, the parser follows one rule at each conflict and can refuse
+valid input. The build prints a warning for this.
+
+## Update your queries
+
+The nodes take the names of the Rust types, so change each pattern. For the
+grammar above, `(function name: (identifier) @name)` becomes:
 
 ```scheme
-(function_declaration
-  name: (identifier) @function.name
-  body: (block) @function.body)
-
-(#match? @function.name "^test_")
+(Function name: (Identifier) @name)
 ```
 
-## Performance Tips
+Print the tree of an input to see its names:
 
-1. **Use `Box<T>` for recursive types** to avoid infinite size
-2. **Prefer enums over choices** for better performance
-3. **Use field names** for better incremental parsing
-4. **Enable table compression** in release builds
-
-## Common Pitfalls
-
-### 1. Token Transformation
-```rust
-// Wrong: transform returns wrong type
-#[adze::leaf(pattern = r"\d+", transform = |s| s)]
-
-// Correct: parse the number and report one that is out of range
-#[adze::leaf(pattern = r"\d+", try_transform = |s: &str| s.parse::<u32>())]
-```
-
-### 2. Missing Extras
-```rust
-// Don't forget to mark whitespace as extra
-#[adze::extra]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s+")]
-    _ws: (),
-}
-```
-
-### 3. Recursive Types
-```rust
-// Wrong: infinite size
-pub enum Expr {
-    Binary(Expr, Op, Expr)
-}
-
-// Correct: use Box
-pub enum Expr {
-    Binary(Box<Expr>, Op, Box<Expr>)
-}
-```
-
-## Testing Migration
-
-### Tree-sitter:
-```javascript
-const parser = require('tree-sitter-my-language');
-// Test with tree-sitter CLI
-```
-
-### Adze:
-```rust
-#[test]
-fn test_parsing() {
-    let result = grammar::parse("let x = 42;");
-    assert!(result.is_ok());
-}
-```
-
-## Tool Compatibility
-
-For a current migration, run the [Tree-sitter adapter example](docs/reference/migrating-from-tree-sitter.md).
-Check the [supported tree operations](docs/reference/tree-sitter-compatibility.md)
-and [query subset](docs/reference/query-compatibility.md) against your own grammar
-before reusing highlighting queries.
-
-The [LSP prototype](docs/how-to/generate-lsp.md) writes files for inspection.
-A runnable language server and editor integration require additional work.
-Adze does not generate a VS Code extension.
-
-## GLR Runtime Migration (September 2025)
-
-### Enhanced GLR Capabilities
-
-These historical notes describe the design in 0.6.0. For current guarantees,
-check the [support tiers](docs/status/SUPPORT_TIERS.md).
-
-**New GLR Features:**
-- **Multi-Action Cells**: Handle shift/reduce and reduce/reduce conflicts automatically
-- **Ambiguous Grammar Support**: Parse inherently ambiguous grammars without manual resolution
-- **Advanced Conflict Resolution**: Intelligent conflict handling with precedence preservation
-- **Memory-Safe Operations**: All GLR operations include comprehensive safety validation
-
-**Migration to GLR Runtime:**
-```rust
-// Old: Simple LR parser (limited to unambiguous grammars)
-let parser = Parser::new(simple_grammar);
-let result = parser.parse(input)?; // Could fail on conflicts
-
-// New: GLR parser (handles ambiguous grammars)  
-let mut parser = Parser::new();
-parser.set_language(glr_language)?; // Validates GLR requirements
-let result = parser.parse_utf8(input, None)?; // Handles conflicts automatically
-```
-
-### GLR Integration Testing
-
-**Test your grammar with GLR features:**
 ```bash
-# Test GLR grammar normalization
-cargo test -p adze-glr-core test_complex_symbols_not_normalized
-
-# Validate GLR runtime integration
-cargo test -p adze-runtime test_glr_integration -- --nocapture
-
-# Test performance with GLR features
-ADZE_LOG_PERFORMANCE=true cargo test glr_performance_test
+adze parse src/lib.rs input.txt --format sexp
 ```
 
-### Query Matching API Changes (PR #54)
+[Query compatibility](docs/reference/query-compatibility.md) lists the
+supported patterns.
 
-**Breaking Change**: The `QueryMatcher` constructor now requires a `symbol_metadata` parameter for proper node metadata validation during pattern matching.
+## Upgrade an Adze parser
 
-**Before (v0.5.x):**
-```rust
-let matcher = QueryMatcher::new(&query, source);
-let matches = matcher.matches(&parse_tree);
-```
-
-**After (v0.6.x):**
-```rust
-let metadata = language.symbol_metadata(); // Get symbol metadata array
-let matcher = QueryMatcher::new(&query, source, &metadata);
-let matches = matcher.matches(&parse_tree);
-```
-
-**QueryMatches Iterator Changes:**
-```rust
-// Before
-let matches = QueryMatches::new(&query, &root, source);
-
-// After - with symbol metadata support
-let matches = QueryMatches::new(&query, &root, source, &metadata);
-```
-
-**Behavioral Changes:**
-1. **Named Node Filtering**: Patterns now properly distinguish between named and anonymous nodes based on metadata
-2. **Extra Node Skipping**: Comments and whitespace nodes marked as "extra" are automatically skipped
-3. **Memory Safety**: Null-safe metadata access prevents crashes with malformed grammars
-4. **Performance**: Efficient symbol lookup using SymbolId indexing
-
-**Migration Strategy:**
-```rust
-// Add this helper to get metadata from your language
-fn get_symbol_metadata(language: &Language) -> Vec<SymbolMetadata> {
-    // Implementation depends on your specific language struct
-    language.symbol_metadata().to_vec()
-}
-
-// Update all QueryMatcher usage sites
-let metadata = get_symbol_metadata(&language);
-let matcher = QueryMatcher::new(&query, source, &metadata);
-```
-
-**Pattern Matching Improvements:**
-- Patterns targeting named nodes (like `(function_definition)`) now only match actual named symbols
-- Patterns targeting anonymous tokens (like `"{"`, `"}"`) work as before
-- Mixed patterns automatically filter between named and anonymous nodes based on context
-
-## Performance Comparison
-
-The original 0.6.0 comparisons lack reproducible measurements. See
-[performance baselines](docs/perf/baselines.md) for the scope and limits
-of the available evidence.
-
-## Next Steps
-
-1. **Quick Start**: [Getting Started](./QUICK_START.md)
-2. **Browse Examples**: [Example Grammars](./example/)
-3. [Inspect the LSP generator prototype](docs/how-to/generate-lsp.md)
-4. [Report an issue](https://github.com/EffortlessMetrics/adze-swarm/issues)
-
-Adze is usable today for macro-authored grammars; the GLR conflict generation and table roundtrip pipelines are still evolving.
+This page used to describe the changes in Adze 0.6.0. To move an existing
+parser to the current version, follow
+[Upgrade an existing Adze parser](docs/how-to/upgrade-a-parser.md). The old
+notes remain in the
+[previous revision](https://github.com/EffortlessMetrics/adze-swarm/blob/39f3eeedf6afc71993fe2f58a7abb050d62fa38c/MIGRATION_GUIDE.md).

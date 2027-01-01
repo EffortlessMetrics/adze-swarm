@@ -395,12 +395,17 @@ fn read_declarations(source: &str, unevaluated: anyhow::Error) -> Result<Grammar
     }
     match GrammarJsParserV3::new(source.to_owned()).parse() {
         Ok(grammar) => Ok(grammar),
-        // V2 may recognize another supported declaration. If neither does,
-        // retain the specific V3 error for block-local helpers.
-        Err(first) => parse_grammar_js_v2(source).with_context(|| {
-            format!(
-                "Failed to parse grammar.js (V3 reported {first:#}). Evaluation stopped at {unevaluated:#}"
-            )
+        // V2 may recognize another supported declaration. If neither does, the
+        // evaluator knows best why, and V3 may know what it does not support.
+        Err(first) => parse_grammar_js_v2(source).map_err(|_| {
+            let first = format!("{first:#}");
+            if first.starts_with(parser_v2::NO_GRAMMAR) {
+                unevaluated.context("Failed to evaluate grammar.js")
+            } else {
+                unevaluated.context(format!(
+                    "Failed to evaluate grammar.js (the static reader reported: {first})"
+                ))
+            }
         }),
     }
 }

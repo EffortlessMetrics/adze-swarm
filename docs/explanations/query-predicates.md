@@ -29,8 +29,9 @@ Tests whether captured source text equals a literal or another capture's text.
 ; Match only 'if' keywords
 (keyword) @kw (#eq? @kw "if")
 
-; Match identifiers that are equal
-(identifier) @first . (identifier) @second (#eq? @first @second)
+; Match an assignment of a name to itself
+((assignment left: (identifier) @first right: (identifier) @second)
+  (#eq? @first @second))
 ```
 
 ### 2. `#not-eq?` - Inequality Predicate
