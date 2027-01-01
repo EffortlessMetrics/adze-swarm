@@ -1,5 +1,8 @@
 # adze-glr-core
 
+This crate is an internal part of [Adze](https://crates.io/crates/adze). To write
+a parser, start with the `adze` crate.
+
 `adze-glr-core` implements the GLR parser generation pipeline used by the core
 `adze` toolchain. It provides conflict handling, table construction, and
 supporting APIs for deterministic and non-deterministic parse processing.

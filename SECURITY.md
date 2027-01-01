@@ -4,11 +4,12 @@
 
 | Version | Supported |
 | ------- | --------- |
+| 0.10.x  | Yes       |
 | main    | Yes       |
+| 0.8.0   | No        |
 
-This project has not yet published stable releases to crates.io. All code on
-`main` should be considered pre-release. We still take security seriously and
-will address reported issues promptly.
+Version 0.10.0 is the current release on crates.io. Code on `main` is
+pre-release.
 
 ## Reporting a Vulnerability
 
