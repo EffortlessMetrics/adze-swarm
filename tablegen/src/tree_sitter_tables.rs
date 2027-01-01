@@ -135,18 +135,35 @@ pub enum Diagnostic {
     /// Conflicts that are declared but never occur.
     UnnecessaryConflicts(Vec<Vec<String>>),
     /// A `choice` with one member.
-    UnaryChoice { name: Option<String> },
+    UnaryChoice {
+        /// The rule that holds it, if known.
+        name: Option<String>,
+    },
     /// A `seq` with one member.
-    UnarySeq { name: Option<String> },
+    UnarySeq {
+        /// The rule that holds it, if known.
+        name: Option<String>,
+    },
     /// An extra that can match nothing.
     EmptyStringMatch(String),
     /// A flag of a pattern that is ignored.
-    UnsupportedRegexFlag { flag: char, pattern: String },
+    UnsupportedRegexFlag {
+        /// The ignored flag.
+        flag: char,
+        /// The pattern that has it.
+        pattern: String,
+    },
     /// A supertype that is also inlined, so it is no supertype.
-    SupertypeInlined { name: String },
+    SupertypeInlined {
+        /// The name of the supertype.
+        name: String,
+    },
     /// A rule that can hold itself over the same text. Tree-sitter's parser does
     /// not end for such a text, and its generator does not say so.
-    EndlessRule { name: String },
+    EndlessRule {
+        /// The name of the rule.
+        name: String,
+    },
 }
 
 impl std::fmt::Display for Diagnostic {
