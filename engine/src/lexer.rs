@@ -7,6 +7,7 @@
 
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
+use crate::generated::{LexState, LexStep, LexTable};
 use crate::length::Length;
 use crate::unicode::{DECODE_ERROR, decode_utf8, decode_utf16};
 use std::ffi::c_void;
@@ -488,6 +489,32 @@ impl Lexer {
             self.set_fast_end();
         }
         self.get_lookahead();
+    }
+
+    /// Read a token as [`LexTable::lex`] does, without calls through pointers.
+    pub(crate) fn run(&mut self, table: &LexTable, state: TSStateId) -> bool {
+        let mut number = state;
+        let mut result = false;
+        while let Some(state) = table.states.get(usize::from(number)) {
+            if state.accept != LexState::NO_TOKEN {
+                result = true;
+                self.data.result_symbol = state.accept;
+                self.mark_end();
+            }
+            let c = self.data.lookahead;
+            // Only the value 0 can stand for the end.
+            let step = if c == 0 && self.is_at_end() {
+                state.at_end
+            } else {
+                table.step(number, c)
+            };
+            if step == LexStep::STOP {
+                break;
+            }
+            self.advance(step.skips());
+            number = step.state();
+        }
+        result
     }
 
     /// `ts_lexer__advance`.
