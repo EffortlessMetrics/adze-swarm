@@ -1,26 +1,22 @@
-# Set up Adze from a checkout
+# Add Adze to a crate
 
-This page uses the runtime and build tool from an Adze checkout. It does not
-require published Adze packages.
-
-Use Rust 1.95.0 or newer for this crate. A sibling crate does not inherit the
-Adze checkout's toolchain file, so make sure your own Cargo uses that version
-before continuing. For example, with rustup you can select it for a command
-with `cargo +1.95.0`.
+Use Rust 1.95.0 or newer. To start with a complete project instead, run
+`cargo install adze-cli --locked` and `adze init calc`. The
+[crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+covers Linux x86_64. Windows and macOS were not tested.
 
 ## Add the dependencies
 
-The example assumes your crate sits next to a checkout named `adze-swarm`.
-Adjust the paths if the checkout is elsewhere. Merge the entries into your
-existing `Cargo.toml` tables. If your crate already lists default features, add
-`"pure-rust"` without removing them.
+Merge the entries into your existing `Cargo.toml` tables. If your crate already
+lists default features, add `"pure-rust"` without removing them. To use
+unreleased changes, see [how to use a checkout](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/tutorials/quickstart-10-minutes.md#use-the-checkout-in-your-own-crate).
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]
