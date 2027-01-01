@@ -8,7 +8,7 @@
 | main    | Yes       |
 | 0.8.0   | No        |
 
-Version 0.10.0 is the current release on crates.io. Code on `main` is
+Version 0.11.0 is the current release on crates.io. Code on `main` is
 pre-release.
 
 ## Reporting a Vulnerability

@@ -52,10 +52,10 @@ Use Rust 1.95.0 or newer. Keep the `[package]` section and add these tables to
 
 ```toml
 [dependencies]
-adze = "0.10.0"
+adze = "0.11.0"
 
 [build-dependencies]
-adze-tool = "0.10.0"
+adze-tool = "0.11.0"
 
 [features]
 default = ["pure-rust"]

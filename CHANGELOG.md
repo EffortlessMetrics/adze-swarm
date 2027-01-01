@@ -4,7 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Changes for the release after 0.10.0.
+## [0.11.0]
+
+Update `adze` and `adze-tool` together and regenerate your parser. The
+[upgrade guide](./docs/how-to/upgrade-a-parser.md#upgrading-from-0100) says what
+to check in a project that uses 0.10.0. Changes that can stop a build or change a
+result:
+
+- The crates of 0.10.0 and 0.11.0 do not build together.
+- `adze::ts_compat` has the types of the Tree-sitter Rust binding for positions,
+  languages and input. `Node::is_error()` is false for a missing node, and that
+  still compiles.
+- With `glr`, a mistake no longer discards the whole tree. Error lists and
+  outcomes of text with mistakes differ from 0.10.0, also without `glr`.
+- Some imported grammars give other trees, because they agree with Tree-sitter in
+  more places.
 
 ### Added
 
@@ -73,7 +87,7 @@ Changes for the release after 0.10.0.
   `:` is quoted, so it no longer reads `expected one of: : at 1:14` (#875).
 - The crates of this release do not build together with those of 0.10.0. Update
   `adze` and `adze-tool` in one step. The [upgrade
-  guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
+  guide](docs/how-to/upgrade-a-parser.md#upgrading-from-0100) lists what
   to check in an existing project (#1139).
 - `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
   Tree-sitter. Remove the casts where you build one (#878).
@@ -420,6 +434,27 @@ Changes for the release after 0.10.0.
 - In an imported grammar, a string goes on behind a named line continuation, as
   in container files, and a precedence behind an alias inside `token(...)`
   counts, as for the `class` of PowerShell (#876).
+
+### Known limitations
+
+- Reparsing parses the whole source.
+- Input with much ambiguity can need a lot of time and memory. Set a
+  [time limit](./docs/reference/known-limitations.md#how-large-an-input-can-i-accept)
+  and a lower ambiguity limit for text that you do not trust.
+- A delimited `Vec<Option<T>>` refuses input whose first element is absent, such
+  as `,1`. A `Vec` without a separator refuses its input when its elements can be
+  empty.
+- Valid input can be refused when two leaves with the same pattern can both come
+  next and the later one is declared first. `build.rs` and `adze check` warn about
+  the most common case (#876).
+- `GrammarJsConverter` and `build_parser_from_json` reject `ALIAS`.
+  `build_parser_from_grammar_js` supports it (#1076).
+- The import refuses some grammars and says why, such as that of the crate
+  `tree-sitter-perl`. `ts-parser-perl` works.
+- With `glr`, a grammar with conflicts whose external scanner cannot save its state
+  stops at most mistakes and keeps no tree (#875).
+- `adze parse --dynamic` is refused (#872).
+- macOS is checked by hand for a release only, not by the regular tests (#880).
 
 ## [0.10.0] - 2026-12-31
 

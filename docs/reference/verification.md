@@ -474,7 +474,7 @@ Begin with a clean candidate. Inspect the version and order in the
 [release graph](../../policy/release-graph.toml). This command checks the plan.
 
 ```sh
-cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run
+cargo run --locked -q -p xtask -- verify-local-release-install --version 0.11.0 --dry-run
 ```
 
 For registry fixtures that start their own Cargo process, check the

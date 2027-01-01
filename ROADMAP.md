@@ -7,7 +7,7 @@ start, easy to diagnose, and repeatable from packaged artifacts.
 
 ## What Works Now
 
-Version 0.10.0 is [on crates.io](https://crates.io/crates/adze). The generated
+Version 0.11.0 is [on crates.io](https://crates.io/crates/adze). The generated
 pure-Rust parser is the default path. Start with the
 [starter](docs/tutorials/quickstart-10-minutes.md#create-the-project)
 on Rust 1.95.0 or newer. Use `grammar::parse()` for typed Rust values and

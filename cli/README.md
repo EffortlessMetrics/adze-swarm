@@ -18,8 +18,8 @@ pages from the checkout without overwriting the library pages, run
 
 ## Common Commands
 
-Install version 0.10.0 with `cargo install adze-cli --version 0.10.0 --locked`.
-The [crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+Install version 0.11.0 with `cargo install adze-cli --version 0.11.0 --locked`.
+The [crates.io install receipt for 0.10.0](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
 covers Linux x86_64. Windows and macOS were not tested. This page describes the
 version in this checkout, so some details can differ. The commands also work with an `adze` binary built from this checkout.
 
@@ -552,7 +552,7 @@ First `adze parse` compiles a temporary runner and may look hung on Windows;
 wait for the `compiling temporary parse runner` line. Color/emoji output may
 render as boxes in older consoles. Grammar discovery matches `*grammar*.rs`.
 
-Dynamic parse mode is unavailable in 0.10.0. `adze parse --dynamic` fails
+Dynamic parse mode is unavailable in 0.11.0. `adze parse --dynamic` fails
 immediately without loading any shared library; parse statically with
 `adze parse <grammar.rs> <input>` instead. See the dynamic-loading guide for
 the current non-claim boundary.

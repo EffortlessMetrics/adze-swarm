@@ -25,7 +25,7 @@ Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
 The installed command and the project use the Adze release on crates.io. The
-[crates.io install receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+[crates.io install receipt for 0.10.0](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
 covers Linux x86_64. Windows and macOS were not tested. If a step fails, run `adze doctor` in the project.
 
 ### Check the files

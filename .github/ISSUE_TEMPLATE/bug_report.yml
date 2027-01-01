@@ -54,7 +54,7 @@ body:
     attributes:
       label: Adze Version
       description: Output of `adze --version` for CLI issues, the runtime version or the checkout revision.
-      placeholder: "adze 0.10.0 or main@abc1234"
+      placeholder: "adze 0.11.0 or main@abc1234"
     validations:
       required: true
 

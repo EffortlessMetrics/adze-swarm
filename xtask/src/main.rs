@@ -461,7 +461,7 @@ enum Commands {
         #[arg(long)]
         public_target: String,
         /// Release version.
-        #[arg(long, default_value = "0.10.0")]
+        #[arg(long, default_value = "0.11.0")]
         version: String,
         /// Output directory for promotion-packet-<version>.{md,json}.
         #[arg(long)]

@@ -74,7 +74,7 @@ Add(Number(1), (), Mul(Number(2), (), Number(3)))
 The project contains the grammar above, a build script, an example and tests.
 Edit `src/grammar.rs` and run `cargo test` again to change the language.
 [Build your first parser](./docs/tutorials/quickstart-10-minutes.md) explains each
-file. The [crates.io install receipt](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+file. The [crates.io install receipt for 0.10.0](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
 covers Linux x86_64. Windows and macOS were not tested. To use unreleased changes, [work from a checkout](./docs/tutorials/quickstart-10-minutes.md#work-from-a-checkout).
 
 ## Use Adze in an existing crate
@@ -85,10 +85,10 @@ generate the parser in Rust.
 
 ```toml
 [dependencies]
-adze = "0.10.0"
+adze = "0.11.0"
 
 [build-dependencies]
-adze-tool = "0.10.0"
+adze-tool = "0.11.0"
 
 [features]
 default = ["pure-rust"]
@@ -150,7 +150,7 @@ these paths and the scope of queries and document projections.
 
 ## Current status
 
-Adze is at version 0.10.0, so a new minor version can change its API. The
+Adze is at version 0.11.0, so a new minor version can change its API. The
 [changelog](./CHANGELOG.md) lists what an upgrade needs.
 
 The Stable core covers typed extraction with the pure-Rust parser for documented

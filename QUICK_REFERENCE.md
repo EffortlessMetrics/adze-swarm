@@ -70,7 +70,7 @@ python3 scripts/run-required-test.py --label "CLI command help" -- cargo test --
 ```sh
 just check-release-graph
 just print-release-graph
-just verify-local-release-install 0.10.0
+just verify-local-release-install 0.11.0
 ```
 
 The first two commands check the committed graph and show the crate order.

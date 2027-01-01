@@ -598,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_release_graph_crates_report_0_10_0() {
+    fn workspace_release_graph_crates_report_0_11_0() {
         let root = policy::workspace_root().expect("workspace root");
         let graph = compute_release_graph(&root).expect("release graph");
         let metadata = load_cargo_metadata(&root).expect("metadata");
@@ -612,8 +612,8 @@ mod tests {
         for crate_name in &graph.ordered_crates {
             assert_eq!(
                 versions.get(crate_name.as_str()).copied(),
-                Some("0.10.0"),
-                "release-graph crate {crate_name} must report 0.10.0 for #1096"
+                Some("0.11.0"),
+                "release-graph crate {crate_name} must report 0.11.0"
             );
         }
     }

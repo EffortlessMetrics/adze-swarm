@@ -50,7 +50,7 @@ fn write_project(dir: &Path, with_lock: bool) {
         fs::create_dir_all(dependency.join("src")).unwrap();
         fs::write(dependency.join("src/lib.rs"), "").unwrap();
         fs::write(dependency.join("Cargo.toml"),format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.10.0\"\nedition = \"2024\"\n[features]\npure-rust = []\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.11.0\"\nedition = \"2024\"\n[features]\npure-rust = []\n"
         )).unwrap();
     }
     fs::write(
@@ -61,10 +61,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-adze = { path = "deps/adze", version = "0.10" }
+adze = { path = "deps/adze", version = "0.11" }
 
 [build-dependencies]
-adze-tool = { path = "deps/adze-tool", version = "0.10" }
+adze-tool = { path = "deps/adze-tool", version = "0.11" }
 
 [features]
 default = ["pure-rust"]
@@ -438,7 +438,7 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     }
     // Cargo accepts one ASCII space between name and version. Extra
     // whitespace can make the lock unparsable or force an unlocked update.
-    let versioned = valid.replace(r#" "adze","#, r#" "adze 0.10.0","#);
+    let versioned = valid.replace(r#" "adze","#, r#" "adze 0.11.0","#);
     assert_ne!(versioned, valid);
     fs::write(&lock, &versioned).unwrap();
     let before = snapshot(dir.path());
@@ -451,14 +451,14 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
         "version = [".into(),
         valid.replace("version = 4", "version = 400"),
         valid.replace("0.1.0", "0.2.0"),
-        valid.replace("0.10.0", "0.9.0"),
+        valid.replace("0.11.0", "0.9.0"),
         valid.replace(" \"adze-tool\",", " \"other\","),
         valid.replace("name = \"adze\"", "name = \"other\""),
-        valid.replace("0.10.0", "garbage"),
+        valid.replace("0.11.0", "garbage"),
         valid.replace(r#" "adze","#, r#" " adze","#),
         valid.replace(r#" "adze","#, r#" "adze ","#),
-        versioned.replace("adze 0.10.0", "adze  0.10.0"),
-        versioned.replace("adze 0.10.0", "adze\t0.10.0"),
+        versioned.replace("adze 0.11.0", "adze  0.11.0"),
+        versioned.replace("adze 0.11.0", "adze\t0.11.0"),
         valid.replace(r#"name = "adze""#, "name = \"adze\"\nreplace = []"),
         format!(
             "{valid}\n[[package]]\nname = \"other\"\nversion = \"0.1.0\"\nsource = \"sparse+garbage\"\nchecksum = \"{}\"\n",
@@ -484,7 +484,7 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     let real = fs::read_to_string(&manifest).unwrap();
     fs::write(
         &manifest,
-        real.replace("version = \"0.10\"", "version = \"=0.10.8\""),
+        real.replace("version = \"0.11\"", "version = \"=0.11.8\""),
     )
     .unwrap();
     let (json, output) = doctor_json(dir.path());
@@ -502,17 +502,17 @@ fn doctor_names_another_adze_version_instead_of_blaming_the_lockfile() {
         assert!(text.contains(from));
         fs::write(&path, text.replace(from, to)).unwrap();
     };
-    edit("Cargo.toml", ", version = \"0.10\"", "");
+    edit("Cargo.toml", ", version = \"0.11\"", "");
     for (tool, uses) in [
-        ("0.10.0", "adze 0.9.0 and adze-tool 0.10.0"),
+        ("0.11.0", "adze 0.9.0 and adze-tool 0.11.0"),
         ("0.9.0", "adze 0.9.0 and adze-tool 0.9.0"),
     ] {
         edit(
             "deps/adze/Cargo.toml",
-            if tool == "0.9.0" { "0.9.0" } else { "0.10.0" },
+            if tool == "0.9.0" { "0.9.0" } else { "0.11.0" },
             "0.9.0",
         );
-        edit("deps/adze-tool/Cargo.toml", "0.10.0", tool);
+        edit("deps/adze-tool/Cargo.toml", "0.11.0", tool);
         lock(dir.path());
         let before = snapshot(dir.path());
         let (json, output) = doctor_json(dir.path());
@@ -522,7 +522,7 @@ fn doctor_names_another_adze_version_instead_of_blaming_the_lockfile() {
         assert_eq!(row["status"], "unknown");
         let text = row.to_string();
         assert!(
-            text.contains(uses) && text.contains("0.10.0 projects"),
+            text.contains(uses) && text.contains("0.11.0 projects"),
             "{row}"
         );
         assert!(!text.contains("Review the lockfile"), "{row}");

@@ -69,7 +69,7 @@ cargo run -q -p xtask -- print-release-graph
 ```
 
 Do not maintain a separate hand-written crate list in documentation or scripts.
-The graph above is the complete 12-crate release surface for 0.10.0 work.
+The graph above is the complete 12-crate release surface for 0.11.0 work.
 
 ## Check archives before publication
 
@@ -246,5 +246,5 @@ collision, compare the two source paths and check the
 
 For every workspace path dependency carried into the published manifest,
 match its version to the selected crate. For example, the production
-dependency on `adze-ir` in `adze-glr-core` uses `version = "0.10.0"` for
-the 0.10.0 release. Leave checkout-only test dependencies path-only.
+dependency on `adze-ir` in `adze-glr-core` uses `version = "0.11.0"` for
+the 0.11.0 release. Leave checkout-only test dependencies path-only.

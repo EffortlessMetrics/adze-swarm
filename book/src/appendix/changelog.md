@@ -1,9 +1,9 @@
 # Changelog
 
-## [0.10.0] - In development
+## [0.11.0]
 
-Read the [development changelog](https://github.com/EffortlessMetrics/adze-swarm/blob/main/CHANGELOG.md) for the current
-0.10.0 changes. The [upgrade guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md)
+Read the [changelog](https://github.com/EffortlessMetrics/adze-swarm/blob/main/CHANGELOG.md) for the
+0.11.0 changes. The [upgrade guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md)
 walks through updating the runtime and build tool together and checking
 the result with an existing grammar.
 

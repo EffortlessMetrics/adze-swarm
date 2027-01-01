@@ -1,6 +1,6 @@
 [package]
 name = "adze-glr-core"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.95.0"
 description = "GLR parser generation algorithms for pure-Rust Tree-sitter"
@@ -17,7 +17,7 @@ include = ["Cargo.toml", "LICENSE*", "README*", "src/**"]
 all-features = true
 
 [dependencies]
-adze-ir = { version = "0.10.0", path = "../ir" }
+adze-ir = { version = "0.11.0", path = "../ir" }
 indexmap = { workspace = true, features = ["serde"] }
 fixedbitset = { version = "0.5", default-features = false }
 serde = { workspace = true }
@@ -59,7 +59,7 @@ serde_json = { workspace = true }
 proptest = { workspace = true }
 glr-test-support = { path = "../glr-test-support" }
 trybuild = "1"
-adze-bdd-governance-core = { version = "0.10.0", path = "../crates/bdd-governance-core" }
+adze-bdd-governance-core = { version = "0.11.0", path = "../crates/bdd-governance-core" }
 # Only checkout integration tests use tablegen. Omit this dev dependency
 # from the archive so checking the package cannot pull in a second GLR core.
 adze-tablegen = { path = "../tablegen" }

@@ -2,7 +2,7 @@
 
 Adze generates parsers from annotated Rust types. Start with the arithmetic
 starter to build a parser and see the Rust value it returns. If you have an
-existing Adze grammar, read the [0.10.0 upgrade notes](../CHANGELOG.md#upgrading-a-parser)
+existing Adze grammar, read the [0.11.0 upgrade notes](./how-to/upgrade-a-parser.md#upgrading-from-0100)
 before changing dependencies.
 
 ---
@@ -79,7 +79,7 @@ before changing dependencies.
 
 ## Project Status
 
-Version 0.10.0 is [on crates.io](https://crates.io/crates/adze). The
+Version 0.11.0 is [on crates.io](https://crates.io/crates/adze). The
 [roadmap](../ROADMAP.md) describes what works and what comes next, and the
 [changelog](../CHANGELOG.md#unreleased) lists changes that are not released yet.
 
