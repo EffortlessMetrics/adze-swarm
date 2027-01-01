@@ -573,7 +573,8 @@ where
         let mut spaces = None;
         while let Some(next) = self.input.get(end..).and_then(|rest| rest.chars().next()) {
             let space = next.is_ascii_whitespace();
-            if *spaces.get_or_insert(space) != space
+            if driver.stopped()
+                || *spaces.get_or_insert(space) != space
                 // Without any allowance left, the whole word is one mistake.
                 || (end > at && !self.exhausted()
                     && self.may_scan()

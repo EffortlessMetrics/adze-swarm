@@ -256,10 +256,11 @@ impl<'a> RootTrees<'a> {
     }
 
     /// How many derivations use each node below the root.
-    fn uses(&self) -> HashMap<u32, usize> {
+    fn uses(&self) -> Result<HashMap<u32, usize>, GlrError> {
         let mut uses = HashMap::new();
         let mut pending = vec![self.root];
         while let Some(id) = pending.pop() {
+            check_stop()?;
             for (children, _) in self.derivations(id) {
                 for &child in children {
                     let count = uses.entry(child).or_insert(0);
@@ -270,7 +271,7 @@ impl<'a> RootTrees<'a> {
                 }
             }
         }
-        uses
+        Ok(uses)
     }
 
     /// The tree of a forest in which every node has one derivation. There is
@@ -334,7 +335,7 @@ impl<'a> RootTrees<'a> {
         // An ambiguous forest has far more nodes than its best tree. Unless
         // a summary lists the others, forget a node after its last use.
         let mut uses = match self.ambiguities {
-            Ambiguities::Skip if self.forest.is_packed() => Some(self.uses()),
+            Ambiguities::Skip if self.forest.is_packed() => Some(self.uses()?),
             _ => None,
         };
         let mut pending = vec![(self.root, false)];

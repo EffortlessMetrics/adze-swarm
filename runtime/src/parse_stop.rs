@@ -172,7 +172,13 @@ const STOPPED: usize = usize::MAX;
 #[cfg(feature = "runtime-e2e")]
 #[doc(hidden)]
 pub fn stop_after<R>(questions: usize, body: impl FnOnce() -> R) -> (R, bool) {
-    STOP_AFTER.set(Some(questions));
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STOP_AFTER.set(self.0);
+        }
+    }
+    let _restore = Restore(STOP_AFTER.replace(Some(questions)));
     let result = body();
     (result, STOP_AFTER.take() == Some(STOPPED))
 }

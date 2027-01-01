@@ -222,9 +222,9 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > `GlrStackLimit` carries the one that was reached. After 0.10.0,
 > `ambiguity_budget::with_ambiguity_limit` sets a stricter limit on links for one
 > closure, and `Driver::lower_shared_link_limit` for one driver. Also after
-> 0.10.0, `parse_stop` can end a parse at a deadline or by a flag. The parse then
-> returns `ParseErrorReason::Stopped(StopCause)`, and `Driver::stop_when` does
-> this for one driver. The
+> 0.10.0, `parse_stop` can end a generated parse at a deadline or by a flag. The
+> parse then returns `ParseErrorReason::Stopped(StopCause)`. `Driver::stop_when`
+> ends the parses of one driver with a `GlrError`, which does not name the stop. The
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 >

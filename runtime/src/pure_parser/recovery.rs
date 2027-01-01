@@ -189,6 +189,7 @@ impl Parser {
         let spaces = self.is_space(position);
         let mut length = token.length;
         while position + length < source_len
+            && !crate::parse_stop::requested()
             && self.is_space(position + length) == spaces
             // Without any allowance left, the whole word is one mistake.
             && (recovery.exhausted()

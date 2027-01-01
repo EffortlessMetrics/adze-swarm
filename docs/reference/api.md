@@ -258,8 +258,9 @@ if let Err(errors) = &result
 ```
 
 - This holds for `parse`, `parse_document`, `AdzeDocument::reparse` and
-  `ts_compat::Parser::parse`, which returns `None`. It holds for both parsing engines
-  and while they look for a way past a mistake.
+  `ts_compat::Parser::parse` with the language of a generated grammar, which returns
+  `None`. It holds for both parsing engines and while they look for a way past a
+  mistake.
 - A stopped parse returns one error at `0..0` with the reason `Stopped`. It says
   nothing about the text, so there is no partial document. Parse the same text again
   to get the usual result.

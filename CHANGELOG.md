@@ -12,7 +12,7 @@ Changes for the release after 0.10.0.
   more. `with_time_limit` sets a deadline, and `with_stop_flag` lets another
   thread stop the parse. Both engines and the search for mistakes respect them.
   A stopped parse returns the one error `ParseErrorReason::Stopped` and no
-  document, and the next parse is not affected. Nothing changes without a limit.
+  document, and parses after the closure are not affected. Nothing changes without a limit.
   `Driver::stop_when` in `adze-glr-core` does the same for direct users of the
   driver (#879).
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the

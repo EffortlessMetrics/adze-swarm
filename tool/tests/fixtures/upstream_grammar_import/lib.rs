@@ -2287,10 +2287,12 @@ fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
                 assert!(
                     matches!(
                         errors.as_slice(),
-                        [error] if matches!(
-                            error.reason,
-                            ParseErrorReason::Stopped(StopCause::StopFlag)
-                        )
+                        [error] if error.start == 0
+                            && error.end == 0
+                            && matches!(
+                                error.reason,
+                                ParseErrorReason::Stopped(StopCause::StopFlag)
+                            )
                     ),
                     "{questions} in {source:?}: {errors:?}"
                 );
