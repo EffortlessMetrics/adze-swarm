@@ -1039,6 +1039,26 @@ impl Stack {
         head.node = node;
     }
 
+    /// The subtree above the next node and the number of that node, if there is
+    /// only one link. It makes no node for an entry of the flat stack.
+    #[inline]
+    fn only_link(&self, number: u32) -> Option<(Subtree, u32)> {
+        let index = if number & FLAT == 0 {
+            number
+        } else {
+            let index = number & !FLAT;
+            if index == 0 {
+                return None;
+            }
+            match self.flat_nodes.get(index as usize) {
+                Some(&node) if node != NONE => node,
+                _ => return Some((self.flat[index as usize].tree, number - 1)),
+            }
+        };
+        let node = &self.nodes[index as usize];
+        (node.link_count == 1).then_some((node.first.subtree, node.first.node))
+    }
+
     /// `ts_stack_pop_count`.
     pub(crate) fn pop_count(
         &mut self,
@@ -1051,19 +1071,16 @@ impl Stack {
         let mut number = self.heads[version].node;
         let mut count = 0;
         while count < goal {
-            let index = self.index(number, arena);
-            let node = &self.nodes[index];
-            if node.link_count != 1 {
+            let Some((tree, next)) = self.only_link(number) else {
                 break;
-            }
-            let link = node.first;
-            if link.subtree.is_null() {
+            };
+            if tree.is_null() {
                 count += 1;
             } else {
-                subtrees.push(link.subtree);
-                count += u32::from(!link.subtree.is_extra());
+                subtrees.push(tree);
+                count += u32::from(!tree.is_extra());
             }
-            number = link.node;
+            number = next;
         }
         if count == goal {
             for tree in &subtrees {
@@ -1139,6 +1156,27 @@ impl Stack {
 
     /// `ts_stack_pop_all`.
     pub(crate) fn pop_all(&mut self, version: Version, arena: &mut Arena) -> Vec<Slice> {
+        // Mostly there is only one way down. A node for each entry of a deep
+        // stack would take much memory.
+        let mut subtrees = self.empty_list();
+        let mut number = self.heads[version].node;
+        while let Some((tree, next)) = self.only_link(number) {
+            if !tree.is_null() {
+                subtrees.push(tree);
+            }
+            number = next;
+        }
+        let index = self.index(number, arena);
+        if self.nodes[index].link_count == 0 {
+            for tree in &subtrees {
+                tree.retain(arena);
+            }
+            subtrees.reverse();
+            let mut slices = std::mem::take(&mut self.spare_slices);
+            self.add_slice(&mut slices, version, number, subtrees, arena);
+            return slices;
+        }
+        self.recycle(subtrees);
         self.walk(version, true, arena, |node, _, _, _| {
             if node.link_count == 0 {
                 Step::Pop
@@ -1401,6 +1439,30 @@ mod tests {
                 (state, position.bytes, stack.is_active(version), links)
             })
             .collect()
+    }
+
+    /// A file of a million brackets has a stack as deep.
+    #[test]
+    fn the_end_of_a_deep_stack_makes_no_nodes() {
+        let arena = &mut Arena::default();
+        let mut stack = Stack::new();
+        assert!(stack.flatten(arena));
+        for count in 1..=1000 {
+            let tree = leaf(arena, 2);
+            stack.flat.push(Entry {
+                tree,
+                end: Length::new(count, 0, count),
+                state: 5,
+                is_extra: false,
+                is_pending: false,
+                is_rival: false,
+            });
+        }
+        stack.unflatten(arena);
+        let slices = stack.pop_all(0, arena);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].subtrees.len(), 1000);
+        assert!(stack.nodes.len() < 10);
     }
 
     /// A reduction whose result goes into another version leaves a halted
