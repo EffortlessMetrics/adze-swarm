@@ -308,12 +308,20 @@ impl<'a> Shape<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Step {
+    id: NodeId,
+    is_first_child: bool,
+    /// The closest shown node above. Lists can nest hidden rules very deeply.
+    shown_above: Option<NodeId>,
+}
+
 /// A walk over the shown nodes and the spaces in front of them.
 struct Walker<'a> {
     shape: Shape<'a>,
     places: Vec<Place>,
-    /// The nodes from the root down, and whether each is a first child.
-    stack: Vec<(NodeId, bool)>,
+    /// The nodes from the root down.
+    stack: Vec<Step>,
     /// How many shown nodes the walker stands in.
     depth: usize,
     /// Whether it stands in the space in front of the last node.
@@ -329,7 +337,11 @@ impl<'a> Walker<'a> {
         }
         Self {
             places: shape.places(&extents),
-            stack: vec![(shape.syntax.root_id(), true)],
+            stack: vec![Step {
+                id: shape.syntax.root_id(),
+                is_first_child: true,
+                shown_above: None,
+            }],
             shape,
             depth: 1,
             in_space: false,
@@ -345,7 +357,7 @@ impl<'a> Walker<'a> {
     }
 
     fn top(&self) -> Option<(NodeId, Place)> {
-        self.stack.last().map(|(id, _)| (*id, self.place(*id)))
+        self.stack.last().map(|step| (step.id, self.place(step.id)))
     }
 
     fn start(&self) -> Length {
@@ -368,19 +380,29 @@ impl<'a> Walker<'a> {
         })
     }
 
+    fn push(&mut self, id: NodeId, is_first_child: bool) {
+        let above = self.stack.last().and_then(|step| {
+            let is_visible = self.shape.is_visible(step.id);
+            is_visible.then_some(step.id).or(step.shown_above)
+        });
+        self.stack.push(Step {
+            id,
+            is_first_child,
+            shown_above: above,
+        });
+    }
+
     fn top_is_visible(&self) -> bool {
         self.top().is_some_and(|(id, _)| self.shape.is_visible(id))
     }
 
     /// What is shown here: the kind and the name that an alias gives.
     fn shown(&self) -> Option<(adze_ir::SymbolId, Option<adze_ir::SymbolId>)> {
-        let id = self
-            .stack
-            .iter()
-            .rev()
-            .skip(usize::from(self.in_space))
-            .find(|(id, _)| self.shape.is_visible(*id))?
-            .0;
+        let step = self.stack.last()?;
+        let id = match self.shape.is_visible(step.id) && !self.in_space {
+            true => step.id,
+            false => step.shown_above?,
+        };
         let record = self.shape.syntax.node_record(id)?;
         Some((record.grammar_id(), record.alias_symbol_id()))
     }
@@ -406,8 +428,8 @@ impl<'a> Walker<'a> {
         if self.top_is_visible() && !self.in_space {
             self.depth = self.depth.saturating_sub(1);
         }
-        if let Some((_, is_first)) = self.stack.pop()
-            && !is_first
+        if let Some(step) = self.stack.pop()
+            && !step.is_first_child
         {
             self.in_space = false;
         }
@@ -423,7 +445,7 @@ impl<'a> Walker<'a> {
                 return false;
             };
             let is_first = self.shape.children(parent, 0).next() == Some(child);
-            self.stack.push((child, is_first));
+            self.push(child, is_first);
             if self.shape.is_visible(child) {
                 if self.place(child).start.bytes > goal {
                     self.in_space = true;
@@ -467,7 +489,7 @@ impl<'a> Walker<'a> {
             if self.top_is_visible() {
                 self.depth = self.depth.saturating_sub(1);
             }
-            let Some((id, _)) = self.stack.pop() else {
+            let Some(Step { id, .. }) = self.stack.pop() else {
                 return;
             };
             if self.is_done() {
@@ -481,7 +503,7 @@ impl<'a> Walker<'a> {
             let Some(next) = next else {
                 continue;
             };
-            self.stack.push((next, false));
+            self.push(next, false);
             if !self.shape.is_visible(next) {
                 self.descend(0);
             } else if self.place(next).start.bytes > self.place(next).space.bytes {
