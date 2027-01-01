@@ -129,6 +129,36 @@ fn a_stop_anywhere_after_an_edit_changes_nothing() {
     assert!(count > 1000, "only {count} stops");
 }
 
+/// A tree from a parse that stopped can be another one than without the stop,
+/// but after an edit it makes no difference any more.
+#[test]
+fn an_edit_after_a_stop_gives_the_tree_of_a_fresh_parse() {
+    let mut both = Both::default();
+    for seed in 0..40 {
+        let mut random = Random::new(10_000_000 + seed);
+        let mut text = document(&mut random, 60).into_bytes();
+        for _ in 0..seed % 4 {
+            Change::random(&mut random, &mut text);
+        }
+        let mut changed = text.clone();
+        let change = Change::random(&mut random, &mut changed);
+        let new = &changed[change.start as usize..change.new_end as usize];
+        for (before, text) in with_moved_stops(&text, b"/**/") {
+            let mut changed = text.clone();
+            let (start, end) = (change.start as usize, change.old_end as usize);
+            let change = Change::replace(&mut changed, before + start, before + end, new);
+            let fresh = both.c.parse(&changed, Input::Whole, None);
+            for_each_stop(|stop| {
+                let (mut old, places) = both.engine.parse_with_stops(&text, None, stop);
+                old.edit(&change);
+                let tree = both.engine.parse(&changed, Input::Whole, Some(&old));
+                compare(&fresh, &tree, &changed, Some(stop));
+                places
+            });
+        }
+    }
+}
+
 /// With `ts_parser_set_exact_reuse`, it is as in C after an edit too.
 #[test]
 fn a_stop_anywhere_after_an_edit_has_the_result_of_c() {
