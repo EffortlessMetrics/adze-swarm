@@ -174,6 +174,10 @@ Changes for the release after 0.10.0.
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
   are unchanged (#863).
+- `validate_fields` and `validate_children` accept valid documents of imported
+  grammars with supertypes or renamed hidden rules. They reported a missing child
+  or a wrong field for most Go and Rust files, and for some C, Lua and Ruby files
+  (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
