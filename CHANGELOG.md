@@ -69,9 +69,8 @@ Changes for the release after 0.10.0.
   and need about half the memory on the way. A document takes a quarter less. Apart
   from the exceptions above, trees, messages and ambiguities are the same (#876).
 - Parsers without `glr`, and imported grammars that do not need it, such as CSS,
-  HTML, JSON, Lua and Ruby, take 20 to 35 % less time in optimized builds and a
-  sixth to a quarter less memory on the way. Trees and messages are the same
-  (#876).
+  HTML, JSON, Lua and Ruby, take about 30 % less time in optimized builds and a
+  fifth to a third less memory on the way. Trees and messages are the same (#876).
 - Files with syntax errors in an ambiguous imported grammar parse faster. Large C
   files full of macros take less than half the time, some an eighth. Results are
   the same (#876).
