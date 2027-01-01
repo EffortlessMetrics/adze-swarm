@@ -1120,12 +1120,15 @@ impl TSQueryCursor {
     /// of new states behind it.
     fn follow_alternatives(&mut self, query: &TSQuery, start: usize, visit: &mut Visit) -> usize {
         let steps = &query.steps;
-        let max_splits = match self.pool.limit {
-            _ if !query.has_endless_splits => usize::MAX,
-            u32::MAX => MAX_ENDLESS_SPLITS,
-            limit => (limit as usize)
-                .saturating_add(1)
-                .clamp(MAX_ENDLESS_SPLITS, 1 << 12),
+        let max_splits = if !query.has_endless_splits {
+            usize::MAX
+        } else if self.pool.limit == u32::MAX || self.states[start].captures == NO_ID {
+            MAX_ENDLESS_SPLITS
+        } else {
+            // Each new state takes a list from the pool or from another state,
+            // and that ends it.
+            let lists = self.pool.lists.len().max(self.pool.limit as usize);
+            (lists + self.states.len()).clamp(MAX_ENDLESS_SPLITS, 1 << 16)
         };
         let mut copies = 0;
         let mut index = start;
