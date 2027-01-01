@@ -107,6 +107,15 @@ impl<'a> SourceNodes<'a> {
                     .rev()
                     .map(|(index, child)| (child, Some(first + index))),
             );
+            if crate::parse_stop::requested() {
+                // Nobody gets to see the tree, so the root is enough.
+                nodes.truncate(1);
+                children.clear();
+                if let Some(root) = nodes.first_mut() {
+                    *root = root.clone().with_children(0..0);
+                }
+                break;
+            }
         }
         Self {
             root: 0,

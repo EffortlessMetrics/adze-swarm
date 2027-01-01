@@ -195,6 +195,9 @@ that calls them does not compile:
 | Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
 | Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
+To limit the time of a parse or to cancel it, call `parse` inside a closure of
+[`adze::parse_stop`](api.md#limit-the-time-of-a-parse). A stopped parse returns `None`.
+
 ### Generated compatibility matrix
 
 [`ts_compat_upstream_differential`](../../runtime/tests/ts_compat_upstream_differential.rs)

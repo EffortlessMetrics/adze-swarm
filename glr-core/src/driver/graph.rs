@@ -316,6 +316,8 @@ pub(super) struct StackGraph {
     vertices: Vec<Vertex>,
     /// Links that the search for paths has looked at.
     walked: Cell<usize>,
+    /// As in [`super::Driver::stop_when`].
+    pub(super) stop: Option<fn() -> bool>,
 }
 
 impl StackGraph {
@@ -328,6 +330,7 @@ impl StackGraph {
                 skipped: false,
             }],
             walked: Cell::new(0),
+            stop: None,
         };
         (graph, Head::new(0, snapshot))
     }
@@ -435,7 +438,11 @@ impl StackGraph {
         let mut uses = 0usize;
         while let Some(frame) = frames.last_mut() {
             // A search that finds too many paths has also followed links.
-            self.walked.set(self.walked.get().saturating_add(1));
+            let walked = self.walked.get().saturating_add(1);
+            self.walked.set(walked);
+            if walked.is_multiple_of(LINKS_PER_STOP_CHECK) && self.stop.is_some_and(|stop| stop()) {
+                return Err(PathError::Graph(stopped()));
+            }
             #[cfg(test)]
             PATH_STEPS.set(PATH_STEPS.get() + 1);
             let (at, cursor) = *frame;
@@ -855,6 +862,14 @@ fn widen(
 /// Vertex numbers are stored in 32 bits.
 fn narrow(vertex: usize) -> Result<u32, GlrError> {
     u32::try_from(vertex).map_err(|_| GlrError::Parse("the parse needs too many stacks".into()))
+}
+
+/// How many links a search for paths follows before it asks whether to stop.
+const LINKS_PER_STOP_CHECK: usize = 64;
+
+/// The end of a parse that the caller has stopped.
+pub(super) fn stopped() -> GlrError {
+    GlrError::Parse("parse stopped by the caller".into())
 }
 
 pub(super) fn underflow(rule: RuleId, required: usize, available: usize) -> GlrError {

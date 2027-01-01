@@ -540,7 +540,7 @@ fn parse_with_decoded_table<T: Extract<T>>(
     decoded: &decoded_language::DecodedLanguage,
     legacy_wrapper: bool,
 ) -> Result<T, Vec<crate::errors::ParseError>> {
-    match selected(decoded.dispatch) {
+    crate::parse_stop::watched_parse(|| match selected(decoded.dispatch) {
         EngineDispatch::DeterministicLr => {
             parse_with_pure_parser::<T>(input, || lang, legacy_wrapper)
         }
@@ -566,7 +566,7 @@ fn parse_with_decoded_table<T: Extract<T>>(
             end: 0,
             expected: vec![],
         }]),
-    }
+    })
 }
 
 /// Bind generated typed handles to their immutable native language object.
@@ -816,6 +816,19 @@ fn parse_document_with_decoded_table(
     decoded: &'static decoded_language::DecodedLanguage,
     field_schema: crate::document::DocumentFieldSchema,
 ) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
+    crate::parse_stop::watched_parse(|| {
+        parse_document_unwatched(input, lang, grammar_name, decoded, field_schema)
+    })
+}
+
+#[cfg(feature = "pure-rust")]
+fn parse_document_unwatched(
+    input: &str,
+    lang: &'static crate::pure_parser::TSLanguage,
+    grammar_name: &str,
+    decoded: &'static decoded_language::DecodedLanguage,
+    field_schema: crate::document::DocumentFieldSchema,
+) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
     // Same table-derived dispatch as `parse()` (#896): both entry points
     // execute the one decision made for this decoded table.
     let dispatch = selected(decoded.dispatch);
@@ -1053,7 +1066,14 @@ impl std::fmt::Debug for LaterAmbiguities {
 impl LaterAmbiguities {
     /// Parse `source` again with every reading. Text that has more of them than
     /// the driver can keep has no summary.
-    pub(crate) fn find(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
+    pub(crate) fn find(
+        &self,
+        source: &str,
+    ) -> Result<Vec<crate::document::AmbiguitySummary>, crate::parse_stop::StopCause> {
+        crate::parse_stop::watched(|| self.find_all(source))
+    }
+
+    fn find_all(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
         // A lower limit around this call is not for a parse that has ended.
         let parsed = crate::ambiguity_budget::without_ambiguity_limit(|| {
             let table = self.decoded.execution();
@@ -2467,7 +2487,9 @@ fn convert_subtree_to_pure(
             let (node, children) = frames.last().expect("root frame exists");
             (*node, children.len())
         };
-        if let Some(edge) = node.children.get(child_index) {
+        let next = node.children.get(child_index);
+        // Nobody gets to see the tree of a parse that has to stop.
+        if let Some(edge) = next.filter(|_| !crate::parse_stop::requested()) {
             let child = &*edge.subtree;
             frames.push((child, Vec::with_capacity(child.children.len())));
             continue;
@@ -2536,7 +2558,9 @@ fn convert_subtree_to_document_node(
             let (node, children) = frames.last().expect("root frame exists");
             (*node, children.len())
         };
-        if let Some(edge) = node.children.get(child_index) {
+        let next = node.children.get(child_index);
+        // Nobody gets to see the tree of a parse that has to stop.
+        if let Some(edge) = next.filter(|_| !crate::parse_stop::requested()) {
             let child = &*edge.subtree;
             frames.push((child, Vec::with_capacity(child.children.len())));
             continue;

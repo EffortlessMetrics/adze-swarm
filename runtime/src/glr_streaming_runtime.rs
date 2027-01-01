@@ -414,6 +414,15 @@ pub(crate) fn followed_tree_mark(
     Some(TreeMark::of(selection_entries(&tree.root)))
 }
 
+/// Fail if the caller wants the parse to stop. Another engine or a repair must
+/// not begin then. `parse_stop::watched` replaces the error.
+fn check_stop() -> Result<(), GlrError> {
+    if crate::parse_stop::requested() {
+        return Err(GlrError::Parse("the parse was stopped".to_owned()));
+    }
+    Ok(())
+}
+
 fn note_streaming_parse() {
     record_route(TrueGlrParseRoute::StreamingDriver);
     #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
@@ -435,9 +444,12 @@ fn parse_streaming_inner(
             "generated language is missing lex_fn for streaming driver".to_string(),
         ));
     }
+    // Tree-sitter's steps may have ended because of a stop.
+    check_stop()?;
 
     note_streaming_parse();
     let mut driver = Driver::with_tables(parse_table);
+    driver.stop_when(Some(crate::parse_stop::requested));
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
         driver.read_tokens_per_stack();
@@ -456,6 +468,7 @@ fn parse_streaming_inner(
         ambiguities,
         failure,
     );
+    check_stop()?;
     if mistakes == Mistakes::Stop {
         return parsed.map(|result| (result, Vec::new()));
     }

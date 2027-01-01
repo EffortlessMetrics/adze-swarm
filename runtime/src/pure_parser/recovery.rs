@@ -215,6 +215,7 @@ impl Parser {
         let spaces = self.is_space(position);
         let mut length = token.length;
         while position + length < source_len
+            && !crate::parse_stop::requested()
             && self.is_space(position + length) == spaces
             // Without any allowance left, the whole word is one mistake.
             && (recovery.exhausted()
@@ -362,7 +363,7 @@ impl Parser {
             .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
-            if !recovery.may_scan() {
+            if !recovery.may_scan() || crate::parse_stop::requested() {
                 break;
             }
             let mut unread = usize::MAX;
@@ -1303,6 +1304,9 @@ impl Parser {
         symbol: TSSymbol,
         steps: &mut usize,
     ) -> Step {
+        if crate::parse_stop::requested() {
+            *steps = 0;
+        }
         while *steps > 0 {
             *steps -= 1;
             let Some(state) = trial.state(&self.stack) else {

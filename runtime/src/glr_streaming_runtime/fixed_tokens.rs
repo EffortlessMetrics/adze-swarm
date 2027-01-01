@@ -35,6 +35,7 @@ pub(super) fn parse(
         crate::glr_lexer::GLRLexer::new(&table.grammar, input.to_owned()).map_err(GlrError::Lex)?;
     let mut tokens = Vec::new();
     while let Some(token) = lexer.next_token() {
+        super::check_stop()?;
         tokens.push((
             token.symbol_id,
             offset(token.byte_offset)?,
@@ -56,6 +57,7 @@ pub(super) fn parse(
 
     let final_token = (u32::from(table.eof_symbol.0), eof, eof);
     let mut driver = Driver::with_tables(table);
+    driver.stop_when(Some(crate::parse_stop::requested));
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     record_route(TrueGlrParseRoute::FixedPretokenizationBridge);
     #[cfg(feature = "runtime-e2e")]

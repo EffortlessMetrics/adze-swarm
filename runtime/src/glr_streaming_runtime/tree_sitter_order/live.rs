@@ -622,6 +622,9 @@ impl<S: Source> Replay<'_, S> {
     pub(super) fn walk(&self, root: u32, mut add: impl FnMut(Walked) -> Option<()>) -> Option<()> {
         let mut pending = vec![Work::Visit(root)];
         while let Some(work) = pending.pop() {
+            if crate::parse_stop::requested() {
+                return None;
+            }
             let tree = match work {
                 Work::Visit(tree) => self.tree(tree)?,
                 Work::Node(node) => {

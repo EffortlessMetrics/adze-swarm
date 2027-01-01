@@ -147,6 +147,23 @@ fn build_nodes(
             pending.push((child, edges.len()));
         }
         pending[base..].reverse();
+        if crate::parse_stop::requested() {
+            // Nobody gets to see the tree, so the root is enough.
+            nodes.truncate(1);
+            for root in &mut nodes {
+                root.edge_range = EdgeRange::new(0, 0);
+            }
+            return SyntaxTree {
+                root_id: NodeId::new(0),
+                nodes,
+                edges: Vec::new(),
+                links: vec![NodeLinks {
+                    incoming: Short(0),
+                    subtree_end: Short(1),
+                }],
+                vectors: Default::default(),
+            };
+        }
     }
 
     // Outgoing edges follow incoming edges, so each child is complete

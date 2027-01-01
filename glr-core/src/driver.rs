@@ -270,6 +270,8 @@ pub struct Driver<'t> {
     shared_links_per_token: usize,
     /// A stricter limit that the caller set, however long the input is.
     shared_link_cap: usize,
+    /// See [`Self::stop_when`].
+    stop: Option<fn() -> bool>,
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
     /// The tokens of [`Scan::Later`] by state, as far as known.
@@ -578,6 +580,7 @@ impl<'t> Driver<'t> {
             shared_link_limit: Self::MAX_SHARED_LINKS,
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             shared_link_cap: usize::MAX,
+            stop: None,
             tokens_per_stack: false,
             later: std::sync::Mutex::default(),
             joining_extras: Vec::new(),
@@ -593,6 +596,25 @@ impl<'t> Driver<'t> {
     /// effect.
     pub fn lower_shared_link_limit(&mut self, limit: usize) {
         self.shared_link_cap = limit;
+    }
+
+    /// End each later parse once `stop` returns `true`. The driver asks between
+    /// small steps, also while it looks for repairs. The parse then fails with
+    /// some [`GlrError`], so ask the source of `stop` whether that was the reason.
+    /// From then on `stop` must return `true` until the parse has ended.
+    pub fn stop_when(&mut self, stop: Option<fn() -> bool>) {
+        self.stop = stop;
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|stop| stop())
+    }
+
+    fn check_stop(&self) -> Result<(), GlrError> {
+        if self.stopped() {
+            return Err(graph::stopped());
+        }
+        Ok(())
     }
 
     /// Let every stack read its own token, as Tree-sitter does.
@@ -1014,6 +1036,7 @@ impl<'t> Driver<'t> {
         };
         let estimated_nodes = (input.len() / 10).max(64);
         let mut state = GlrState::new(&self.tables, input.len(), estimated_nodes, initial_snapshot);
+        state.graph.stop = self.stop;
 
         let mut pos = self.first_byte;
         let mut inserts_at_pos: u32 = 0;
@@ -1032,6 +1055,7 @@ impl<'t> Driver<'t> {
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !(state.heads.is_empty() && ahead.is_empty()) {
+            self.check_stop()?;
             if let Some(first) = ahead.keys().next().copied()
                 && (first <= pos || state.heads.is_empty())
             {
@@ -1827,6 +1851,7 @@ impl<'t> Driver<'t> {
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
         let mut state = GlrState::new(&self.tables, 0, 0, None);
+        state.graph.stop = self.stop;
 
         // Keep the token until it shifts. A zero-width repair changes
         // the stack but consumes none of the supplied input.
@@ -1979,6 +2004,7 @@ impl<'t> Driver<'t> {
         }
 
         while let Some(item) = work.pop_front() {
+            self.check_stop()?;
             let (sources, required): (SmallVec<[(usize, usize); 1]>, _) = match item {
                 Work::Vertex(vertex, snapshot) => {
                     let added = vertex >= closure.first_vertex();
@@ -2051,6 +2077,7 @@ impl<'t> Driver<'t> {
             let alone = work.is_empty() && ready.is_empty() && results == 1;
             for (rule, lhs, (snapshot, read), paths, last) in reductions {
                 for (at, path) in paths.into_iter().enumerate() {
+                    self.check_stop()?;
                     #[cfg(feature = "perf_counters")]
                     perf::inc_reductions(1);
                     #[cfg(feature = "glr_telemetry")]

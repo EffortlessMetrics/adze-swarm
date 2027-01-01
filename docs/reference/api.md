@@ -226,10 +226,49 @@ For many files, use a thread pool instead of one thread for each file.
   same language wait for that. The program keeps one copy until it ends, shared by
   all threads. For a large imported grammar that copy can take several hundred
   megabytes with `glr`.
-- `with_depth_limit` and `with_ambiguity_limit` apply to the current thread only. Set
-  them inside the closure that runs on a worker thread.
+- `with_depth_limit`, `with_ambiguity_limit`, `with_time_limit` and `with_stop_flag`
+  apply to the current thread only. Set them inside the closure that runs on a worker
+  thread. Several threads can share one stop flag.
 - Each parse creates its own external scanner. A scanner must keep its state in that
   instance. See [scanners and threads](../how-to/external-scanners.md#scanners-and-threads).
+
+### Limit the time of a parse
+
+`adze::parse_stop::with_time_limit` stops every parse that one closure starts on
+the current thread and that is not done in time. All parses in the closure share
+the time. `with_stop_flag` stops them once a flag is set, usually from another
+thread:
+
+```rust
+use adze::errors::ParseErrorReason;
+use adze::parse_stop::{StopCause, with_stop_flag, with_time_limit};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
+
+// Set this to `true` from another thread when the text has changed.
+let stop = Arc::new(AtomicBool::new(false));
+let result = with_stop_flag(&stop, || {
+    with_time_limit(Duration::from_secs(1), || grammar::parse_document(source))
+});
+if let Err(errors) = &result
+    && let Some(ParseErrorReason::Stopped(cause)) = errors.first().map(|error| &error.reason)
+{
+    // `StopCause::TimeLimit` or `StopCause::StopFlag`.
+}
+```
+
+- This holds for `parse`, `parse_document`, `AdzeDocument::reparse` and
+  `ts_compat::Parser::parse` with the language of a generated grammar, which returns
+  `None`. It holds for both parsing engines and while they look for a way past a
+  mistake.
+- A stopped parse returns one error at `0..0` with the reason `Stopped`. It says
+  nothing about the text, so there is no partial document. Parse the same text again
+  to get the usual result.
+- Limits can be nested. The deadline that ends first counts, and so does every flag.
+- A parse that the closure starts on another thread has no limit. Call
+  `with_time_limit` on that thread.
+- The parser looks at the limits between its steps, so it can end a little later. See
+  [how large an input can I accept](known-limitations.md#how-large-an-input-can-i-accept).
 
 ## Feature Flags
 
