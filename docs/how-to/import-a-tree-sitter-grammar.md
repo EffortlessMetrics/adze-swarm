@@ -9,7 +9,7 @@ grammar in Rust instead, as in [Getting started](../tutorials/getting-started.md
 
 ## Set up the project
 
-Run `cargo new json-app` beside your Adze checkout. Copy `grammar.js` from the
+Run `cargo new json-app`. Copy `grammar.js` from the
 grammar's repository into the project, next to `Cargo.toml`. For JSON it is
 [this file](https://github.com/tree-sitter/tree-sitter-json/blob/v0.24.8/grammar.js).
 You don't need Node.js or the `tree-sitter` command. If the file loads others
@@ -24,14 +24,15 @@ json-app/
     └── main.rs
 ```
 
-Add this to `Cargo.toml`. Adjust the paths if your checkout is elsewhere.
+Add this to `Cargo.toml`. To use unreleased changes, see
+[how to use a checkout](../tutorials/quickstart-10-minutes.md#use-the-checkout-in-your-own-crate).
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false, features = ["pure-rust", "query"] }
+adze = { version = "0.10.0", default-features = false, features = ["pure-rust", "query"] }
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 # Without these, building a large grammar takes minutes.
 [profile.dev.build-override]
@@ -44,6 +45,11 @@ Most programming languages also need the `glr` feature. Tree-sitter follows
 several readings at once where a grammar has conflicts, and Adze does so only with
 `glr`. The build prints a warning if your grammar needs it and the feature is
 missing. JSON doesn't.
+
+The steps for JSON, for a scanner and for `grammar.json` files work with 0.10.0.
+The build warnings in this guide, and building a grammar that loads other files
+from its JavaScript source, describe the next release. The
+[changelog](../../CHANGELOG.md#unreleased) lists what it adds.
 
 Create `build.rs`. Cargo runs it again when the grammar changes.
 
