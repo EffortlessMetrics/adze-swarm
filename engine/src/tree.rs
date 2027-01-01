@@ -74,6 +74,16 @@ impl TSTree {
             .add(edit.start_byte, edit.old_end_byte, edit.new_end_byte);
         subtree_edit(&mut self.root, edit, &mut self.arena.lock());
     }
+
+    /// `ts_tree_get_changed_ranges`. Both trees are of the same language.
+    pub(crate) fn changed_ranges(&self, new: &Self) -> Vec<TSRange> {
+        let differences = included_range_differences(&self.included_ranges, &new.included_ranges);
+        let mut ranges = subtree_changed_ranges(self.root, new.root, self.lang(), &differences);
+        if !new.is_exact {
+            add_visible_differences(self.root, new.root, self.lang(), &mut ranges);
+        }
+        ranges
+    }
 }
 
 impl Drop for TSTree {
@@ -362,11 +372,7 @@ pub unsafe extern "C" fn ts_tree_get_changed_ranges(
 ) -> *mut TSRange {
     // SAFETY: see above.
     let (old, new) = unsafe { (&*old_tree, &*new_tree) };
-    let differences = included_range_differences(&old.included_ranges, &new.included_ranges);
-    let mut ranges = subtree_changed_ranges(old.root, new.root, old.lang(), &differences);
-    if !new.is_exact {
-        add_visible_differences(old.root, new.root, old.lang(), &mut ranges);
-    }
+    let ranges = old.changed_ranges(new);
     // SAFETY: see above.
     unsafe { length.write(ranges.len() as u32) };
     if ranges.is_empty() {

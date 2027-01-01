@@ -109,6 +109,17 @@ impl AdzeDocument {
     }
 }
 
+/// The text `new` as a source, if `edits` lead there from `old`. `None` as well
+/// if an edit cuts a character, since the engine could not see that it changed.
+#[cfg(feature = "ts-compat")]
+pub(super) fn source_after(old: &Source, new: &str, edits: &[SourceEdit]) -> Option<Source> {
+    let kept = kept_pieces(old.len(), new.len(), edits)?;
+    let same = whole_characters(old, new, &kept);
+    let is_whole = kept.len() == same.len()
+        && (kept.iter().zip(&same)).all(|(kept, same)| kept.size == same.old.len());
+    is_whole.then(|| old.with_edits(new, &same)).flatten()
+}
+
 /// A limit refuses texts by all their readings, and only a parse from the start
 /// counts those.
 fn has_ambiguity_limit() -> bool {

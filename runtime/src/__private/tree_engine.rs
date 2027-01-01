@@ -3,7 +3,7 @@
 use super::Input;
 use super::decoded_language::DecodedLanguage;
 use crate::Extract;
-use crate::document::{AdzeDocument, DocumentFieldSchema, DocumentRuntime, EngineTree};
+use crate::document::{AdzeDocument, DocumentFieldSchema, DocumentRuntime, EngineTree, Source};
 use crate::errors::{ParseError, ParseErrorReason};
 use crate::pure_parser::TSLanguage;
 
@@ -44,12 +44,20 @@ pub(super) fn parse_document(
     {
         return Ok(refused);
     }
+    #[cfg(feature = "ts-compat")]
+    let older = (input.older).and_then(|older| older.for_text(input.text, symbols));
+    #[cfg(not(feature = "ts-compat"))]
+    let older = None;
+    let (old_tree, source) = match older {
+        Some((tree, source)) => (Some(tree), source),
+        None => (None, Source::from(input.text.to_owned())),
+    };
     // After a stop, `parse_stop::watched` replaces this error.
-    let mut tree = EngineTree::parse(input.bytes, symbols, None)
+    let mut tree = EngineTree::parse(input.bytes, symbols, old_tree)
         .ok_or_else(|| refuse("the text is longer than 4 GiB"))?;
     tree.is_of_text = input.text.as_bytes() == input.bytes;
     let document = AdzeDocument::from_engine(
-        input.text.to_owned(),
+        source,
         tree,
         DocumentRuntime {
             language_name: grammar_name,

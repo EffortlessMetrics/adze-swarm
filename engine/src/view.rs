@@ -17,15 +17,18 @@ use crate::parser::{
 use crate::subtree::{Subtree, flag};
 use std::collections::HashMap;
 use std::ffi::CStr;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ptr::{NonNull, null};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 mod mistakes;
 mod parsers;
+mod pick;
 mod search;
 
 use parsers::Parser;
+use pick::HiddenTokens;
 
 pub use crate::query::Passing;
 pub use mistakes::{Found, Mistake};
@@ -63,9 +66,6 @@ impl Shape {
     }
 }
 
-/// Lists longer than this are kept once somebody asks for a child by number.
-const LONG: usize = 16;
-
 /// How often searches can go through a whole tree, see
 /// [`Tree::is_searched_through`]. The way to a node in a usual text is shorter.
 const SEARCHES: usize = 64;
@@ -89,15 +89,39 @@ pub fn name_of_field(language: Lang, field: TSFieldId) -> &'static str {
 pub struct Tree {
     tree: TSTree,
     /// The children of nodes with many of them.
-    lists: RwLock<HashMap<(usize, Shape), List>>,
+    lists: RwLock<Lists>,
     /// All nodes in the order of the text, parents first, for each shape.
     orders: [OnceLock<Vec<Place>>; 3],
     /// How many nodes searches for a parent have looked at.
     searched: AtomicUsize,
+    /// Set if Adze generated the language.
+    generated: Option<Generated>,
+    hidden_tokens: OnceLock<HiddenTokens>,
 }
 
-/// Where the children of one node are.
-type List = Arc<[Place]>;
+/// Where the children of a node are, by its number and the shape.
+type Lists = HashMap<usize, Box<[Place]>, BuildHasherDefault<NumberHasher>>;
+
+/// Spreads the numbers of nodes, which nobody from outside chooses.
+#[derive(Default)]
+struct NumberHasher(u64);
+
+impl Hasher for NumberHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_usize(usize::from(*byte));
+        }
+    }
+
+    fn write_usize(&mut self, number: usize) {
+        let mixed = (self.0 ^ number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// A [`Node`] of the same tree.
 #[derive(Clone, Copy)]
@@ -176,7 +200,10 @@ pub fn parse_generated(
 ) -> Option<Tree> {
     let parser = Parser::of(language)?;
     // SAFETY: the parser is valid and has a language.
-    let tree = unsafe { parse_with(parser.as_ptr(), text.as_ref(), old, stop) };
+    let mut tree = unsafe { parse_with(parser.as_ptr(), text.as_ref(), old, stop) };
+    if let Some(tree) = &mut tree {
+        tree.generated = Some(language);
+    }
     // It is gone if the parse panicked.
     parser.wait();
     tree
@@ -214,18 +241,25 @@ unsafe fn parse_with(
     unsafe {
         let input = input.as_input(ENCODING_UTF8);
         let tree = ts_parser_parse_with_options(parser, old, input, options);
-        NonNull::new(tree).map(|tree| Tree::new(*Box::from_raw(tree.as_ptr())))
+        NonNull::new(tree).map(|tree| Tree::new(*Box::from_raw(tree.as_ptr()), None))
     }
 }
 
 impl Tree {
-    fn new(tree: TSTree) -> Self {
+    fn new(tree: TSTree, generated: Option<Generated>) -> Self {
         Self {
             tree,
             lists: RwLock::default(),
             orders: Default::default(),
             searched: AtomicUsize::new(0),
+            generated,
+            hidden_tokens: OnceLock::new(),
         }
+    }
+
+    #[inline]
+    fn hidden_tokens(&self) -> HiddenTokens {
+        *(self.hidden_tokens).get_or_init(|| HiddenTokens::of(self.language(), self.generated))
     }
 
     /// The language of the tree.
@@ -242,7 +276,26 @@ impl Tree {
         for edit in edits {
             tree.edit(edit);
         }
-        Self::new(tree)
+        Self::new(tree, self.generated)
+    }
+
+    /// Move the nodes as this edit moves the text. It counts from the text that
+    /// the edits before it left. This is `ts_tree_edit`.
+    pub fn edit(&mut self, edit: &TSInputEdit) {
+        self.tree.edit(edit);
+        // These hold places in the tree as it was.
+        self.lists = RwLock::default();
+        self.orders = Default::default();
+        *self.searched.get_mut() = 0;
+    }
+
+    /// Where the nodes of a newer tree differ from those of this one, which has
+    /// the edits that lead to the newer text. This is
+    /// `ts_tree_get_changed_ranges`. `None` if the trees are of two languages.
+    #[must_use]
+    pub fn changed_ranges(&self, newer: &Self) -> Option<Vec<TSRange>> {
+        let is_same = self.language().as_ptr() == newer.language().as_ptr();
+        is_same.then(|| self.tree.changed_ranges(&newer.tree))
     }
 
     /// The root.
@@ -348,16 +401,20 @@ impl Tree {
         Some(first + index)
     }
 
-    fn list<'t>(&'t self, node: Node<'t>, shape: Shape) -> List {
-        let key = (node.id(), shape);
+    /// Look at the list of the children of a node. The first use makes it.
+    fn in_list<T>(&self, node: Node<'_>, shape: Shape, see: impl FnOnce(&[Place]) -> T) -> T {
+        // Nodes lie at multiples of eight.
+        let key = node.id() | shape as usize;
         let known = self.lists.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(list) = known.get(&key) {
-            return list.clone();
+            return see(list);
         }
         drop(known);
-        let list: List = node.children(shape).map(Place::of).collect();
+        let list: Box<[Place]> = node.children(shape).map(Place::of).collect();
+        let seen = see(&list);
         let mut lists = self.lists.write().unwrap_or_else(PoisonError::into_inner);
-        lists.entry(key).or_insert(list).clone()
+        lists.insert(key, list);
+        seen
     }
 }
 
@@ -541,34 +598,25 @@ impl<'t> Node<'t> {
         }
     }
 
-    /// Whether the children are not the ones that the parser gave the node.
-    fn is_reshaped(self, shape: Shape) -> bool {
-        let mut level = Level::new(self, 0);
-        std::iter::from_fn(|| level.advance())
-            .any(|(child, _)| shape.drops(*child.place) || shape.opens(*child.place, child.alias))
-    }
-
     /// How many children there are.
     #[must_use]
+    #[inline]
     pub fn child_count(self, shape: Shape) -> usize {
-        if let Err(left) = self.children(shape).skip_to(LONG) {
-            return LONG - left;
+        let mut count = 0;
+        if self.place.child_count() == 0 || pick::count(self, shape, &mut count) {
+            return count;
         }
-        if self.is_reshaped(shape) {
-            self.tree.list(self, shape).len()
-        } else {
-            self.place.child_count() as usize
-        }
+        self.tree.in_list(self, shape, <[Place]>::len)
     }
 
     /// A child by its number.
     #[must_use]
+    #[inline]
     pub fn child(self, shape: Shape, index: usize) -> Option<Self> {
-        if index < LONG {
-            return self.children(shape).nth(index);
-        }
-        let list = self.tree.list(self, shape);
-        list.get(index).map(|child| child.node(self.tree))
+        pick::child(self, shape, index).unwrap_or_else(|_| {
+            let child = (self.tree).in_list(self, shape, |list| list.get(index).copied());
+            child.map(|child| child.node(self.tree))
+        })
     }
 
     /// The number of a child.

@@ -2653,3 +2653,260 @@ fn an_injection_has_the_text_between_the_children() {
     }
     assert_eq!(names, ["a", "b", "f", "g", "c", "x"]);
 }
+
+/// An editor hands each change to the old tree and then to the next parse. The
+/// old nodes move as in Tree-sitter, the new tree is the one that a fresh parse
+/// gives, and all changes that Tree-sitter finds are reported.
+#[test]
+fn an_edited_tree_moves_and_is_reused_as_in_tree_sitter() {
+    use adze::ts_compat::{InputEdit, Node, Parser, Point};
+
+    // Each node with its kind, its places and whether it is an error.
+    macro_rules! places {
+        ($tree:expr) => {{
+            let mut found = Vec::new();
+            let mut open = vec![$tree.root_node()];
+            while let Some(node) = open.pop() {
+                let (start, end) = (node.start_position(), node.end_position());
+                let points = [(start.row, start.column), (end.row, end.column)];
+                let errors = (node.is_error(), node.is_missing(), node.has_error());
+                // Hidden tokens stay as nodes here, and Tree-sitter leaves them out.
+                if !node.kind().starts_with('_') {
+                    found.push((node.kind().to_owned(), node.byte_range(), points, errors));
+                }
+                open.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+            }
+            found
+        }};
+    }
+    fn ids(tree: &Tree) -> std::collections::HashSet<usize> {
+        let mut found = std::collections::HashSet::new();
+        let mut open = vec![tree.root_node()];
+        while let Some(node) = open.pop() {
+            found.insert(node.id());
+            open.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+        }
+        found
+    }
+    fn point(text: &[u8], at: usize) -> (usize, usize) {
+        let before = &text[..at];
+        let line = before.iter().rposition(|byte| *byte == b'\n');
+        let rows = before.iter().filter(|byte| **byte == b'\n').count();
+        (rows, at - line.map_or(0, |line| line + 1))
+    }
+    let (mut compared, mut reused) = (0, 0);
+    macro_rules! check {
+        ($module:ident, $language:expr, $text:expr, $typed:expr) => {{
+            let language = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut ours = Parser::new();
+            ours.set_language(&language.unwrap()).unwrap();
+            let mut theirs = tree_sitter::Parser::new();
+            theirs.set_language(&$language.into()).unwrap();
+            let (text, all_typed): (&[u8], &[&[u8]]) = ($text, &$typed);
+            let first = ours.parse(text, None).unwrap();
+            let fresh = places!(first);
+            for start in 0..=text.len() {
+                let insert = all_typed.iter().map(|typed| (start, *typed));
+                let next = (start + 1).min(text.len());
+                let far = (start + 7).min(text.len());
+                for (end, typed) in insert.chain([(next, &b""[..]), (far, b""), (far, b"\n ")]) {
+                    let new = [&text[..start], typed, &text[end..]].concat();
+                    let new_end = start + typed.len();
+                    let [at, old_at, new_at] =
+                        [point(text, start), point(text, end), point(&new, new_end)];
+                    let mut old = if start % 2 == 0 {
+                        first.clone()
+                    } else {
+                        ours.parse(text, None).unwrap()
+                    };
+                    old.edit(&InputEdit {
+                        start_byte: start,
+                        old_end_byte: end,
+                        new_end_byte: new_end,
+                        start_position: at.into(),
+                        old_end_position: old_at.into(),
+                        new_end_position: new_at.into(),
+                    });
+                    let mut expected = theirs.parse(text, None).unwrap();
+                    let c_point = |(row, column)| tree_sitter::Point::new(row, column);
+                    expected.edit(&tree_sitter::InputEdit {
+                        start_byte: start,
+                        old_end_byte: end,
+                        new_end_byte: new_end,
+                        start_position: c_point(at),
+                        old_end_position: c_point(old_at),
+                        new_end_position: c_point(new_at),
+                    });
+                    let about = || {
+                        let [old, new] = [text, &new].map(String::from_utf8_lossy);
+                        format!("{old:?} -> {new:?}")
+                    };
+                    assert_eq!(places!(old), places!(expected), "{}", about());
+                    // The edit is for one of the copies only.
+                    assert_eq!(places!(first), fresh, "{}", about());
+
+                    let next = ours.parse(&new, Some(&old)).unwrap();
+                    let alone = ours.parse(&new, None).unwrap();
+                    assert_eq!(places!(next), places!(alone), "{}", about());
+                    reused += usize::from(!ids(&old).is_disjoint(&ids(&next)));
+                    // Without the edit, the old tree is of no use.
+                    let wrong = ours.parse(&new, Some(&first)).unwrap();
+                    assert_eq!(places!(wrong), places!(alone), "{}", about());
+
+                    let expected_next = theirs.parse(&new, None).unwrap();
+                    if places!(expected_next) == places!(next) {
+                        let ranges: Vec<_> = old.changed_ranges(&next).collect();
+                        assert!(ranges.is_sorted_by(|a, b| a.end_byte < b.start_byte));
+                        for change in expected.changed_ranges(&expected_next) {
+                            let has = |range: &&adze::ts_compat::Range| {
+                                range.start_byte <= change.start_byte
+                                    && change.end_byte <= range.end_byte
+                            };
+                            let found = ranges.iter().find(has);
+                            assert!(found.is_some(), "{}: {change:?} {ranges:?}", about());
+                        }
+                        compared += 1;
+                    }
+                }
+            }
+        }};
+    }
+    let typed = [&b"]"[..], b"1", b"\"", b" ", b"\n\n", b","];
+    let json = "{\"a\": [1, -2.5e10, \"x é\"],\n \"b\": {\"c\": true}} // end";
+    check!(json, tree_sitter_json::LANGUAGE, json.as_bytes(), typed);
+    // Bytes that are no text, and parts of a character that come together.
+    let damaged = b"[1, \"\xc3\", 2] // \xff";
+    let typed = [&b"\xa9"[..], b"\xc3", b"1"];
+    check!(json, tree_sitter_json::LANGUAGE, damaged, typed);
+    let calls = unsafe { LanguageFn::from_raw(tree_sitter_calls) };
+    let source = b"def a: b(c) <<x #{f(a) do b end}\n y>> do d end; e";
+    check!(calls, calls, source, [&b"("[..], b"x", b" ", b"<<", b"}"]);
+    let lists = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    check!(lists, lists, b"a, b, c", [&b"a"[..], b",", b" ", b"\n"]);
+    assert!(compared > 800, "compared only {compared}");
+    assert!(reused > 800, "reused only {reused}");
+
+    // Numbers that fit no text, and the tree of another language.
+    let language = |name, descriptor, identity| {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&Language::from_generated(name, descriptor, identity).unwrap())
+            .unwrap();
+        parser
+    };
+    let mut ours = language(
+        json::GRAMMAR_NAME,
+        &json::LANGUAGE_DESCRIPTOR_V2,
+        &json::START_IDENTITY,
+    );
+    let mut others = language(
+        lists::GRAMMAR_NAME,
+        &lists::LANGUAGE_DESCRIPTOR_V2,
+        &lists::START_IDENTITY,
+    );
+    let other = others.parse("a, b", None).unwrap();
+    let far = usize::MAX;
+    for text in ["", "[1, 2]", "{\"a\" 1}", "\n\n[1]\n"] {
+        let alone = ours.parse(text, None).unwrap();
+        let next = ours.parse(text, Some(&other)).unwrap();
+        assert_eq!(places!(next), places!(alone));
+        for ranges in [other.changed_ranges(&next), next.changed_ranges(&other)] {
+            assert!(
+                ranges
+                    .into_iter()
+                    .all(|range| range.start_byte < range.end_byte)
+            );
+        }
+        for (start_byte, old_end_byte, new_end_byte) in [
+            (0, 0, 0),
+            (1, 3, 2),
+            (3, 1, 0),
+            (0, far, 1),
+            (1, 1, far),
+            (far, far, far),
+        ] {
+            let mut old = ours.parse("[1, [2]]", None).unwrap();
+            for _ in 0..3 {
+                old.edit(&InputEdit {
+                    start_byte,
+                    old_end_byte,
+                    new_end_byte,
+                    start_position: Point::new(start_byte, far),
+                    old_end_position: Point::new(old_end_byte, 0),
+                    new_end_position: Point::new(new_end_byte, 1),
+                });
+                let last = old.root_node().child(0).and_then(|list| list.child(3));
+                let _ = last.and_then(|node| node.parent()).as_ref().map(Node::id);
+                places!(old);
+                old.walk().goto_descendant(3);
+                let next = ours.parse(text, Some(&old)).unwrap();
+                assert_eq!(places!(next), places!(alone));
+                old.changed_ranges(&next).count();
+            }
+        }
+    }
+}
+
+/// A child that a caller asks for by its number is the one that a cursor finds
+/// there. Long lists and hidden tokens take other ways to it.
+#[test]
+fn children_by_number_are_those_of_a_cursor() {
+    let mut looked = 0;
+    macro_rules! check {
+        ($module:ident, $text:expr) => {{
+            let language = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut parser = adze::ts_compat::Parser::new();
+            parser.set_language(&language.unwrap()).unwrap();
+            let text: &str = &$text;
+            for cut in [0, 1, 2, 3, 5, 9] {
+                let middle = text.len() / 2;
+                let text = [&text[..middle], &text[(middle + cut).min(text.len())..]].concat();
+                let tree = parser.parse(&text, None).unwrap();
+                let mut open = vec![tree.root_node()];
+                while let Some(node) = open.pop() {
+                    let mut cursor = node.walk();
+                    let mut more = cursor.goto_first_child();
+                    let mut count = 0;
+                    while more {
+                        let (expected, child) = (cursor.node(), node.child(count));
+                        assert_eq!(child, Some(expected), "{count} of {node:?}: {text:?}");
+                        let child = child.unwrap();
+                        assert_eq!(child.range(), expected.range(), "{text:?}");
+                        assert_eq!(child.kind(), expected.kind(), "{text:?}");
+                        assert_eq!(child.field_name(), cursor.field_name(), "{text:?}");
+                        open.push(child);
+                        count += 1;
+                        more = cursor.goto_next_sibling();
+                    }
+                    assert_eq!(node.child_count(), count, "{node:?}: {text:?}");
+                    assert_eq!(node.child(count), None, "{node:?}: {text:?}");
+                    looked += count;
+                }
+            }
+        }};
+    }
+    for count in [1, 2, 7, 15, 16, 17, 18, 33, 65, 130, 300] {
+        check!(json, format!("[{}1]", "1, {\"a\": 2}, ".repeat(count)));
+        check!(blocks, "a(b)\ndef f(a):\n  g(a)\n".repeat(count));
+        check!(blocks, format!("def f(a):\n{}", "  g(a)\n".repeat(count)));
+        check!(calls, format!("all {}d", "let a; ".repeat(count)));
+        check!(
+            calls,
+            format!("<<{}>> def a: b;", "#{f(a) }x".repeat(count))
+        );
+        check!(lists, format!("{}a", "a, ".repeat(count)));
+        check!(
+            comments,
+            "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i\n".repeat(count)
+        );
+    }
+    assert!(looked > 50_000, "looked at {looked} children only");
+}

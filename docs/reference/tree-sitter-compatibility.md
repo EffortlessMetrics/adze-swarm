@@ -179,15 +179,25 @@ These methods exist but behave differently:
   Tree-sitter can return an unrelated child.
 - The root node of a cloned tree equals the root of the original. In
   Tree-sitter only the nodes below it do.
-- `Tree::edit` only records the edit. The nodes keep their old positions, and
-  `parse` ignores the old tree and reads the whole source.
+- With a grammar imported from Tree-sitter, `Tree::edit` moves the nodes of the
+  tree, and `parse` with that tree reads only what changed. If the recorded edits
+  do not lead to the new text, `parse` notices that and reads the whole text,
+  where Tree-sitter would return old nodes. With all other grammars, `edit` only
+  records the change: the nodes keep their old positions, and `parse` reads the
+  whole text.
 - `Tree::changed_ranges` uses the recorded edits, so call `edit` on the old tree
-  first, as with Tree-sitter. For the same grammar and text without errors the
-  ranges equal Tree-sitter's, with one exception: a hidden token that becomes
-  another hidden token is in a range here, because these tokens stay as nodes.
-  Where the two parsers repair damaged text in different ways, the ranges differ
-  too. The call applies each recorded edit and then reads both trees in full, so
-  even a small edit takes time that grows with the size of the file.
+  first, as with Tree-sitter. For an imported grammar the ranges hold those that
+  Tree-sitter finds between the trees of two fresh parses. A range can also hold
+  a change that Tree-sitter does not report, such as a node with another field.
+  The call passes over the parts that both trees share, so a small edit takes
+  little time.
+- For other grammars and text without errors the ranges equal those of a
+  Tree-sitter parser for the same grammar, with one exception: a hidden token
+  that becomes another hidden token is in a range here, because these tokens stay
+  as nodes. Where the two parsers repair damaged text in different ways, the
+  ranges differ too. The call applies each recorded edit and then reads both
+  trees in full, so even a small edit takes time that grows with the size of the
+  file.
 - `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
   one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
   parsers give the same text each time for the same input.

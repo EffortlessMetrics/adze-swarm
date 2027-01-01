@@ -61,7 +61,13 @@ Changes for the release after 0.10.0.
   and used as keys, and the names they return live as long as the tree (#878).
 - `ts_compat::Tree::changed_ranges` gives the ranges where the syntax of a new
   tree differs from the old one, as in Tree-sitter. Call `edit` on the old tree
-  first. `parse` still reads the whole text (#878).
+  first (#878).
+- `ts_compat::Parser::parse` uses the old tree that a caller passes, for a grammar
+  imported from Tree-sitter. Call `Tree::edit` for each change of the text first,
+  as with Tree-sitter. The parser then reads only what changed, and the nodes of
+  the old tree move with the text. The new tree is the one that a parse without an
+  old tree gives. Other grammars still read the whole text, and their old nodes
+  keep their positions (#876).
 
 ### Changed
 

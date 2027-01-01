@@ -689,6 +689,9 @@ pub(crate) struct Input<'a> {
     /// The same, or else what the caller gave and is not valid UTF-8. Then the
     /// text has another character for each wrong byte.
     pub(crate) bytes: &'a [u8],
+    /// An older text with the edits that lead to this one.
+    #[cfg(feature = "ts-compat")]
+    pub(crate) older: Option<crate::document::Older<'a>>,
 }
 
 #[cfg(feature = "pure-rust")]
@@ -697,6 +700,8 @@ impl<'a> From<&'a str> for Input<'a> {
         Self {
             text,
             bytes: text.as_bytes(),
+            #[cfg(feature = "ts-compat")]
+            older: None,
         }
     }
 }

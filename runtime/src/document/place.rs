@@ -183,6 +183,7 @@ impl<'doc> TreeView<'doc> {
         language.display_kind(ids.grammar, ids.alias)
     }
 
+    #[inline]
     pub(crate) fn byte_range(self, place: NodeRef<'doc>) -> Range<usize> {
         match place {
             NodeRef::Engine(node) => node.start_byte()..node.end_byte(),
@@ -250,10 +251,20 @@ impl<'doc> TreeView<'doc> {
         self.document.language().field_name_for_id(id?.get())
     }
 
+    #[inline]
     pub(crate) fn child_count(self, place: NodeRef<'doc>) -> usize {
         match place {
             NodeRef::Engine(node) => node.child_count(self.shape),
             NodeRef::Row(id) => self.table().child_edges(id).len(),
+        }
+    }
+
+    #[cfg(feature = "ts-compat")]
+    #[inline(always)]
+    pub(crate) fn child(self, place: NodeRef<'doc>, index: usize) -> Option<NodeRef<'doc>> {
+        match place {
+            NodeRef::Engine(parent) => parent.child(self.shape, index).map(NodeRef::Engine),
+            NodeRef::Row(id) => self.table().child_id(id, index).map(NodeRef::Row),
         }
     }
 

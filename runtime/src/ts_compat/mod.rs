@@ -7,12 +7,15 @@
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
 use crate::__private::{Input, parse_document_with_schema, parse_input};
-use crate::document::{AdzeDocument, DocumentFieldSchema, DocumentPoint, Ids, NodeRef, TreeView};
+use crate::document::{
+    AdzeDocument, DocumentFieldSchema, DocumentPoint, Ids, NodeRef, Older, SourceEdit, TreeView,
+};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
 use crate::parser_v4::Parser as CoreParser;
 use crate::pure_incremental::Edit as CoreEdit;
 use crate::pure_parser;
+use adze_engine::abi::{TSInputEdit, TSPoint, TSRange};
 use adze_glr_core::ParseTable;
 use adze_ir::Grammar;
 use std::borrow::Cow;
@@ -109,6 +112,33 @@ fn core_point(point: Point) -> pure_parser::Point {
     pure_parser::Point {
         row: narrow(point.row),
         column: narrow(point.column),
+    }
+}
+
+/// An edit for `adze-engine`. Text beyond its numbers cannot be parsed anyway.
+fn engine_edit(edit: &InputEdit) -> TSInputEdit {
+    let byte = |value| u32::try_from(value).unwrap_or(u32::MAX);
+    let point = |value| {
+        let pure_parser::Point { row, column } = core_point(value);
+        TSPoint { row, column }
+    };
+    TSInputEdit {
+        start_byte: byte(edit.start_byte),
+        old_end_byte: byte(edit.old_end_byte),
+        new_end_byte: byte(edit.new_end_byte),
+        start_point: point(edit.start_position),
+        old_end_point: point(edit.old_end_position),
+        new_end_point: point(edit.new_end_position),
+    }
+}
+
+fn engine_range(range: &TSRange) -> Range {
+    let point = |point: TSPoint| Point::new(point.row as usize, point.column as usize);
+    Range {
+        start_byte: range.start_byte as usize,
+        end_byte: range.end_byte as usize,
+        start_point: point(range.start_point),
+        end_point: point(range.end_point),
     }
 }
 
@@ -397,22 +427,37 @@ impl Parser {
         Ok(())
     }
 
-    /// Parse source code, optionally reusing an old tree for incremental parsing.
+    /// Parse a text, with the tree of an older one if there is any.
     ///
-    /// Note: Incremental parsing is currently disabled and falls back to fresh parsing
-    /// for consistency. The `old` parameter is accepted for API compatibility but ignored.
+    /// Tell the old tree about each change of the text with [`Tree::edit`]
+    /// first. Then a grammar imported from Tree-sitter reads only the parts that
+    /// changed, and takes over all other nodes. If the edits do not lead to this
+    /// text, or cut a character, it reads the whole text. All other grammars
+    /// always do. The new tree is the one that the text gives without an old
+    /// tree, if the rows and columns of the edits are right.
     ///
     /// Text that is not valid UTF-8 is read too. Each wrong byte counts as one
     /// unknown character (U+001A).
-    pub fn parse(&mut self, source: impl AsRef<[u8]>, _old: Option<&Tree>) -> Option<Tree> {
+    pub fn parse(&mut self, source: impl AsRef<[u8]>, old: Option<&Tree>) -> Option<Tree> {
         let bytes = source.as_ref();
         let source = &*as_utf8(bytes);
         let lang = self.lang.as_ref()?;
 
         if let Some(native) = &lang.source {
+            let edits: Vec<_> = (old.iter().flat_map(|old| &old.edits))
+                .map(|edit| SourceEdit {
+                    start_byte: edit.start_byte,
+                    old_end_byte: edit.old_end_byte,
+                    new_end_byte: edit.new_end_byte,
+                })
+                .collect();
             let input = Input {
                 text: source,
                 bytes,
+                older: old.map(|old| Older {
+                    document: &old.document,
+                    edits: &edits,
+                }),
             };
             let document = match native {
                 NativeSource::Raw(language) => parse_document_with_schema(
@@ -453,6 +498,7 @@ impl Default for Parser {
 /// A parsed syntax tree.
 #[derive(Clone, Debug)]
 pub struct Tree {
+    /// The nodes of an engine tree are where the edits move them.
     document: AdzeDocument,
     edits: Vec<InputEdit>,
     pub(crate) language: Language,
@@ -488,11 +534,14 @@ impl Tree {
         &self.language
     }
 
-    /// Record an edit.
+    /// Tell the tree about a change of the text, so that [`Parser::parse`] can
+    /// use it for the new text.
     ///
-    /// Nodes keep their positions, and [`Parser::parse`] reads the whole
-    /// source again.
+    /// In a grammar imported from Tree-sitter, the nodes move as they do there:
+    /// those behind the change keep their text, and those around it get longer
+    /// or shorter. The nodes of all other grammars keep their positions.
     pub fn edit(&mut self, edit: &InputEdit) {
+        self.document.edit_nodes(&engine_edit(edit));
         self.edits.push(edit.clone());
     }
 
@@ -504,7 +553,11 @@ impl Tree {
     /// text that changed without another kind of node, such as a new name for a
     /// variable, is not in them, and a range can hold more than what changed.
     pub fn changed_ranges(&self, other: &Self) -> impl ExactSizeIterator<Item = Range> + use<> {
-        changed_ranges::changed_ranges(self, other).into_iter()
+        let ranges = match self.document.engine_changes(&other.document) {
+            Some(ranges) => ranges.iter().map(engine_range).collect(),
+            None => changed_ranges::changed_ranges(self, other),
+        };
+        ranges.into_iter()
     }
 
     /// Get the root node of this tree.
@@ -574,6 +627,7 @@ impl<'a> Node<'a> {
         Self { tree, place }
     }
 
+    #[inline]
     fn view(&self) -> TreeView<'a> {
         self.tree.view()
     }
@@ -590,9 +644,10 @@ impl<'a> Node<'a> {
     /// Get a number that no other node of this tree has.
     ///
     /// Clones of a tree share the numbers. So do the nodes that
-    /// [`AdzeDocument::reparse`] takes over from an older document, as in
-    /// Tree-sitter. All other nodes of documents that exist at the same time
-    /// have different numbers.
+    /// [`Parser::parse`] or [`AdzeDocument::reparse`] takes over from an older
+    /// tree, as in Tree-sitter. An [edit](Tree::edit) can give a new number to
+    /// the nodes that it changes. All other nodes of trees that exist at the same
+    /// time have different numbers.
     pub fn id(&self) -> usize {
         self.view().address(self.place)
     }
@@ -643,11 +698,13 @@ impl<'a> Node<'a> {
     }
 
     /// Get the start byte of this node.
+    #[inline]
     pub fn start_byte(&self) -> usize {
         self.byte_range().start
     }
 
     /// Get the end byte of this node.
+    #[inline]
     pub fn end_byte(&self) -> usize {
         self.byte_range().end
     }
@@ -673,6 +730,7 @@ impl<'a> Node<'a> {
     }
 
     /// Get the number of children.
+    #[inline]
     pub fn child_count(&self) -> usize {
         self.view().child_count(self.place)
     }
@@ -684,8 +742,9 @@ impl<'a> Node<'a> {
     }
 
     /// Get a child by index.
+    #[inline]
     pub fn child(&self, index: usize) -> Option<Node<'a>> {
-        (self.view().edge(self.place, index)).map(|edge| Node::new(self.tree, edge.child()))
+        (self.view().child(self.place, index)).map(|child| Node::new(self.tree, child))
     }
 
     /// Iterate over this node's children.
@@ -1018,6 +1077,7 @@ impl<'a> Node<'a> {
     }
 
     /// Get the byte range of this node.
+    #[inline]
     pub fn byte_range(&self) -> std::ops::Range<usize> {
         self.view().byte_range(self.place)
     }
