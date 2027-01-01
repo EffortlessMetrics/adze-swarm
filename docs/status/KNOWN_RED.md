@@ -1,7 +1,8 @@
 # Known red
 
-**Last updated:** 2026-12-30
-**Update scope:** The limits users meet, the checks skipped or failing in
+**Last updated:** 2027-01-01
+**Update scope:** The crates.io install of 0.10.0, checked on Linux x86_64 only.
+On 2026-12-30: the limits users meet, the checks skipped or failing in
 advisory lanes, and the generated replay result (#873). The existing exclusions
 and historical results keep their original scope.
 
@@ -228,16 +229,9 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
 - performance regression canaries (`criterion-smoke.yml` weekly/dispatch and manual `pure-rust-ci.yml` jobs)
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
-- Release-surface-only published `cargo install adze-cli` proof. `just
-  package-local adze-cli` passed on 2026-05-19 and verifies the local CLI
-  package with co-release patches, but current product proof still uses the
-  repo-built CLI and
-  downstream fixtures. `cargo info --registry crates-io adze-cli` was refreshed
-  on 2026-05-20 and again on 2026-05-21 from `adze-swarm/main` at commit
-  `0df9f420`, then again at commit `ae317e42`; it reported that `adze-cli` is
-  not present in crates.io. The explicit registry flag avoids resolving the
-  local workspace package. Treat crates.io CLI installation as release-surface
-  work until an install receipt exists.
+- Published `cargo install adze-cli` proof outside Linux. Version 0.10.0 has a
+  [crates.io install receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+  from Linux x86_64. No CI lane repeats it, and Windows and macOS are not covered.
 
 ---
 

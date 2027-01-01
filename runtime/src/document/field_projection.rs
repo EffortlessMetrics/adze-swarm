@@ -107,6 +107,13 @@ struct ProjectionIndex {
     recovered: BTreeMap<NodeId, RecoveryFields>,
     #[cfg(feature = "query")]
     positional: bool,
+    // The generated parser labelled its own edges, from the build that also
+    // made the program. They name the fields of a node even when no single
+    // alternative explains its children, or when the text has an error.
+    // Fields behind a helper that the tree shows are the exception, because
+    // its edge can lack the label. They are listed by owner.
+    #[cfg(feature = "query")]
+    behind_shown_helpers: Option<BTreeMap<adze_ir::SymbolId, BTreeSet<String>>>,
 }
 
 #[cfg(feature = "query")]
@@ -394,6 +401,9 @@ impl AdzeDocument {
         let mut index = ProjectionIndex {
             #[cfg(feature = "query")]
             positional: !source.requires_tags(),
+            #[cfg(feature = "query")]
+            behind_shown_helpers: matches!(source, FieldSource::GeneratedAlternatives)
+                .then(|| self.behind_shown_helpers(&owners)),
             ..ProjectionIndex::default()
         };
         for node in self
@@ -452,11 +462,39 @@ impl AdzeDocument {
         index
     }
 
+    /// The fields that each owner declares behind a helper that is not hidden.
+    #[cfg(feature = "query")]
+    fn behind_shown_helpers(
+        &self,
+        owners: &[OwnerProjection],
+    ) -> BTreeMap<adze_ir::SymbolId, BTreeSet<String>> {
+        let shown = |helper| {
+            let kind = self.language().symbol(helper);
+            kind.is_none_or(|kind| kind.is_visible())
+        };
+        let mut found = BTreeMap::<_, BTreeSet<_>>::new();
+        for owner in owners {
+            for field in owner.alternatives.iter().flat_map(|rule| &rule.fields) {
+                let helpers = [
+                    field.optional.as_ref().map(|carrier| carrier.helper),
+                    field.repeat.as_ref().map(|carrier| carrier.helper),
+                    field.transparent.as_ref().map(|carrier| carrier.helper),
+                ];
+                if helpers.into_iter().flatten().any(shown) {
+                    let fields = found.entry(owner.owner).or_default();
+                    fields.insert(field.name.clone());
+                }
+            }
+        }
+        found
+    }
+
     /// Substitute just the requested fields in a checked sibling pattern.
     /// Each request is one place in the pattern with its alternatives: a field,
     /// or `None` for no field, and the kind it accepts, or `None` for any.
     /// One usable alternative is enough.
-    /// Facts-only documents keep their physical field semantics. A failed
+    /// Facts-only documents keep their physical field semantics, and so do the
+    /// nodes of a generated parser without a projection. Elsewhere a failed
     /// projection is distinct from an absent field, even for ? or *.
     #[cfg(feature = "query")]
     pub(crate) fn query_field_children<'a, V>(
@@ -468,7 +506,21 @@ impl AdzeDocument {
         let Some(projection) = self.projection_index() else {
             return Ok(None);
         };
-        if let Some(grants) = projection.recovered.get(&owner) {
+        let requested = |name: &str| {
+            let mut choices = fields_requested.iter().flatten();
+            choices.any(|(field, _)| *field == Some(name))
+        };
+        let labelled = projection
+            .behind_shown_helpers
+            .as_ref()
+            .is_some_and(|owners| {
+                let kind = self.tree().node(owner).map(|node| node.grammar_id());
+                let fields = kind.and_then(|kind| owners.get(&kind));
+                !fields.is_some_and(|fields| fields.iter().any(|field| requested(field)))
+            });
+        if let Some(grants) = projection.recovered.get(&owner)
+            && !labelled
+        {
             let mut mixed = false;
             for choices in fields_requested {
                 let mut usable = false;
@@ -504,12 +556,9 @@ impl AdzeDocument {
             }
             return Ok(Some(sequence));
         }
-        let requested = |name: &str| {
-            let mut choices = fields_requested.iter().flatten();
-            choices.any(|(field, _)| *field == Some(name))
-        };
         let fields = match projection.fields.get(&owner) {
             None | Some(Err(FieldProjectionError::Unavailable { .. })) => return Ok(None),
+            Some(Err(_)) if labelled => return Ok(None),
             Some(Err(_)) => return Err(()),
             Some(Ok(fields)) => fields,
         };
