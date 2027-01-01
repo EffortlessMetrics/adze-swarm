@@ -18,7 +18,7 @@ fn projections(document: &AdzeDocument) -> Tree {
     assert_eq!(root.kind_name(), Some("source_file"));
     assert_eq!(root.byte_range(), 0..source.len());
     let tree = Tree::from_document(
-        Language::from_ts_language(document.language().name(), grammar::language()).into(),
+        Language::from_ts_language(document.language().name(), grammar::language()),
         document,
     );
     assert_ts_node_matches_document(root, tree.root_node(), source.as_bytes());

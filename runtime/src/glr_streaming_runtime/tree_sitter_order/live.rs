@@ -20,8 +20,9 @@ use crate::pure_parser::TSLanguage;
 use adze_glr_core::driver::{
     BranchExternalScanner, ExternalScannerSnapshot, FinishedNode, GlrError, GlrUnexpectedToken,
 };
+use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, LexMode, ParseTable, SymbolMetadata};
+use adze_glr_core::{Action, LexMode, SymbolMetadata};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -474,7 +475,7 @@ impl Source for Live<'_> {
 pub(in super::super) fn follow<'a, T>(
     input: &'a str,
     language: &'static TSLanguage,
-    table: &'a ParseTable,
+    table: Tables<'a>,
     extras: &'a ExtraReader,
     finish: impl FnOnce(&Followed<'_, 'a>) -> Option<T>,
 ) -> Result<T, (usize, GlrError)> {
@@ -485,7 +486,7 @@ pub(in super::super) fn follow<'a, T>(
     let first = first
         .unwrap_or_else(|| Some(ExternalScannerSnapshot::empty()))
         .ok_or_else(|| stop("the external scanner cannot save its state"))?;
-    let primary_states = primary_states(language, table)
+    let primary_states = primary_states(language, &table)
         .ok_or_else(|| stop("the generated table has no primary states"))?;
     let modes: BTreeSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
     let fixed = table.symbol_metadata.iter().filter(is_text);
@@ -576,8 +577,7 @@ pub(in super::super) fn follow<'a, T>(
             (start, start)
         }
     };
-    let row = table.action_table.get(usize::from(state.0));
-    let expected = (row.into_iter().flatten())
+    let expected = (table.cells(state).into_iter().flatten())
         .zip(&table.index_to_symbol)
         .filter(|(cell, _)| !cell.is_empty());
     let found = token.and_then(|token| u16::try_from(token.symbol).ok());

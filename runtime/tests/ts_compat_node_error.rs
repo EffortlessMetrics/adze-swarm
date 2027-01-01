@@ -87,7 +87,7 @@ fn generated_tree_keeps_zero_width_missing_child_under_start_root() {
     assert!(root.has_error());
     assert_eq!(root.child_count(), 1);
     let missing = root.child(0).expect("one missing child at EOF");
-    assert!(missing.is_error());
+    assert!(!missing.is_error());
     assert!(missing.is_missing());
     assert_eq!(missing.byte_range(), 0..0);
     assert!(missing.has_error());
@@ -120,7 +120,7 @@ fn generated_tree_reports_recovered_missing_child_for_truncated_expression() {
     );
 
     for missing in missing_nodes {
-        assert!(missing.is_error());
+        assert!(!missing.is_error());
         assert!(missing.has_error());
         assert_eq!(missing.start_byte(), missing.end_byte());
         assert_eq!(missing.start_byte(), source.len());

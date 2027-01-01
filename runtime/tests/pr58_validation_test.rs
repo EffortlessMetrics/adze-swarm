@@ -82,7 +82,7 @@ mod pr58_validation {
         assert_eq!(start_pos.column, 0, "start position column should be 0");
         assert_eq!(
             end_pos.column,
-            source.len() as u32,
+            source.len(),
             "end position should match source"
         );
 

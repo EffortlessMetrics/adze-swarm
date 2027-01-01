@@ -158,6 +158,16 @@ impl ParseTable {
             .then_some(*inside)
     }
 
+    /// Whether the cells of this table are kept in [`crate::tables`] instead.
+    /// A decoded table has rules, an incomplete one that answers "no action"
+    /// need not.
+    fn has_lost_cells(&self) -> bool {
+        self.state_count > 1
+            && !self.rules.is_empty()
+            && self.action_table.is_empty()
+            && self.goto_table.is_empty()
+    }
+
     /// Builder method to auto-detect GOTO indexing
     pub fn with_detected_goto_indexing(mut self) -> Self {
         self.detect_goto_indexing();
@@ -299,6 +309,7 @@ impl ParseTable {
     /// ```
     #[inline]
     pub fn actions(&self, state: StateId, sym: SymbolId) -> &'_ [Action] {
+        debug_assert!(!self.has_lost_cells(), "read packed cells with `Tables`");
         let s = state.0 as usize;
         let Some(&col) = self.symbol_to_index.get(&sym) else {
             return &[];
@@ -338,6 +349,7 @@ impl ParseTable {
     /// ```
     #[inline]
     pub fn goto(&self, state: StateId, nt: SymbolId) -> Option<StateId> {
+        debug_assert!(!self.has_lost_cells(), "read packed cells with `Tables`");
         let s = state.0 as usize;
         let col = match self.goto_indexing {
             GotoIndexing::NonterminalMap => *self.nonterminal_to_index.get(&nt)?,

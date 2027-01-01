@@ -54,7 +54,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         // Parse simple input
@@ -78,7 +78,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let source = "123";
@@ -99,7 +99,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         // Test single line
@@ -123,7 +123,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         // This fixture parses the leading number token and reports that token's
@@ -142,7 +142,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let tree = parser.parse("123", None).expect("Parse should succeed");
@@ -160,7 +160,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let tree = parser.parse("123", None).expect("Parse should succeed");
@@ -181,7 +181,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         // Test parse result - check error states work correctly
@@ -200,7 +200,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let source = "12345";
@@ -216,7 +216,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let source = "67890";
@@ -239,7 +239,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let tree = parser.parse("", None).expect("recoverable empty input");
@@ -252,7 +252,7 @@ mod ts_compat_tests {
         assert!(!root.is_missing());
         assert_eq!(root.child_count(), 1);
         let missing = root.child(0).unwrap();
-        assert!(missing.is_error());
+        assert!(!missing.is_error());
         assert!(missing.is_missing());
         assert_eq!(missing.byte_range(), 0..0);
     }
@@ -262,7 +262,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         // Test with unicode content - might not parse successfully due to grammar, but shouldn't crash
@@ -286,7 +286,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let tree = parser.parse("789", None).expect("Parse should succeed");
@@ -322,7 +322,7 @@ mod ts_compat_tests {
         let language = create_test_language();
         let mut parser = Parser::new();
         parser
-            .set_language(language)
+            .set_language(&language)
             .expect("Failed to set language");
 
         let tree = parser.parse("999", None).expect("Parse should succeed");

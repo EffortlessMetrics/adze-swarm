@@ -64,6 +64,18 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
+  Tree-sitter. Remove the casts where you build one (#878).
+- `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use
+  `is_error() || is_missing()` to find both. Nodes of `adze::document` are
+  unchanged (#878).
+- `ts_compat::Parser::set_language` takes a `&Language`, and still an
+  `Arc<Language>`. It returns a `LanguageError` instead of a `String`.
+  `Parser::parse` takes text or bytes, also bytes that are not UTF-8.
+  `Parser::language()` returns an `Option<&Language>`, and a clone of a `Language`
+  shares its tables. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#tree-sitter-compatible-api) lists what to
+  change for these three entries (#878).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
   It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
@@ -89,11 +101,12 @@ Changes for the release after 0.10.0.
   optimized build script. The parsers and the typed accessors are the same. The
   [import guide](docs/how-to/import-a-tree-sitter-grammar.md) now also optimizes
   the build script of release builds, which Cargo does not do by default (#876).
-- With the `glr` feature, an imported grammar keeps less memory once it is
-  loaded, and loads in about half the time: 149 MB instead of 440 for Haskell, 110
-  instead of 246 for C++, and 19 instead of 39 for Python. The rows of
-  `ParseTable::action_table` in a decoded table now end with the last terminal,
-  because a nonterminal never has an action (#876).
+- With the `glr` feature, a generated parser keeps far less memory once its
+  language is loaded, and loads in a quarter to half of the time: 31 MB instead
+  of 440 for Haskell, 21 instead of 246 for C++, 16 instead of 305 for Ruby, and 8
+  instead of 39 for Python. It keeps equal table cells and rows once. Results are
+  the same. The rows of `ParseTable::action_table` from `decode_parse_table` now
+  end with the last terminal, because a nonterminal never has an action (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
