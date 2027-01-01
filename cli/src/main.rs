@@ -847,6 +847,7 @@ MIT
 fn resolve_build_roots(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
     let target = absolute_path(path)?;
     if target.is_file() {
+        grammar_source::refuse_tree_sitter_grammar(&target)?;
         if target.extension().is_none_or(|ext| ext != "rs") {
             anyhow::bail!(
                 "Build target must be a Rust grammar file or project directory: {}",
@@ -978,7 +979,19 @@ fn build_grammar(
     }
     drop(staged);
     if parsers.is_empty() {
-        anyhow::bail!("No adze grammar definitions found in {}", path.display());
+        let imported = ["grammar.js", "grammar.json", "src/grammar.json"];
+        let hint = if imported.iter().any(|name| project_dir.join(name).is_file()) {
+            format!(
+                ". It has a Tree-sitter grammar, which `cargo build` builds through `build.rs`. See {}",
+                grammar_source::IMPORT_GUIDE
+            )
+        } else {
+            String::new()
+        };
+        anyhow::bail!(
+            "No adze grammar definitions found in {}{hint}",
+            path.display()
+        );
     }
     for (name, parser, destination) in parsers {
         grammar_output::write(&destination, &sources, fs::File::open(parser)?)

@@ -221,16 +221,13 @@ mod tests {
             // heading must show CR and LF visibly, on a single line.
             let rendered = diagnostic.display_with_source(case.source).to_string();
             let heading = rendered.lines().next().expect("diagnostic heading");
-            // Input that cannot be repaired has its location in the message,
-            // which the heading replaces with the line and column.
-            let location = format!(
-                " at bytes {}..{}",
-                diagnostic.start_byte, diagnostic.end_byte
-            );
-            let message = diagnostic.message.trim_end_matches(&location);
-            let visible = message.replace('\r', r"\r").replace('\n', r"\n");
+            let visible = match diagnostic.found.as_deref() {
+                Some("end of input") => "unexpected end of input".to_owned(),
+                Some(found) => format!("unexpected token {found:?}"),
+                None => panic!("{} should name the offending token", case.label),
+            };
             assert!(
-                !visible.is_empty() && heading.starts_with(&visible),
+                heading.starts_with(&visible),
                 "{} expected {visible:?} in the heading, got {rendered:?}",
                 case.label
             );
@@ -249,7 +246,10 @@ mod tests {
 
             let rendered = first.display_with_source(source).to_string();
             let (heading, excerpt) = rendered.split_once('\n').expect("source excerpt");
-            assert!(heading.starts_with(visible), "{rendered:?}");
+            assert!(
+                heading.starts_with(&format!(r#"unexpected token "{visible}""#)),
+                "{rendered:?}"
+            );
             assert!(heading.contains(&format!("bytes 5..{end}")), "{rendered:?}");
             assert_eq!(excerpt, "if 1:\n     ^");
         }

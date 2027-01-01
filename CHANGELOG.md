@@ -60,10 +60,10 @@ Changes for the release after 0.10.0.
   Trees and valid input are unchanged.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
-  assembly, which it refused. On more than 1,500 real files that Tree-sitter
-  accepts, two are refused and all other trees are equal. The block grammar of Markdown is
-  accepted too, with equal trees for 400 of 400 files. Perl remains refused,
-  with the reason. The [compatibility
+  assembly, which it refused. For the eleven of them with real files at hand, all
+  2,095 files that Tree-sitter accepts have an equal tree. The block grammar of
+  Markdown is accepted too, with equal trees for 400 of 400 files. The Perl grammar
+  of the crate `tree-sitter-perl` remains refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - The parser of an imported grammar no longer mixes up a named token of the
@@ -119,6 +119,18 @@ Changes for the release after 0.10.0.
   slowest rejected files of an imported SQL and an imported Fortran grammar, of
   20 to 165 KB, took up to 1 second in an optimized build and now take up to
   half a second. Trees and errors are unchanged (#875).
+- A build script that imports a `grammar.js` or `grammar.json` prints a warning if
+  the grammar has conflicts and the crate does not enable `glr`, or if the grammar
+  needs an external scanner and none is there. Such a parser refused valid text,
+  and nothing said why. If the import cannot read a `grammar.js`, the error now
+  begins with the cause, such as a module that is missing (#876).
+- `adze check`, `adze parse` and the other commands that read a grammar say what to
+  do when they get a `grammar.js` or `grammar.json`. They used to report a Rust
+  syntax error in it (#876).
+- The text form of a document's errors reads the same with and without `glr`:
+  `unexpected token "@", expected one of: number`. Without `glr` it was
+  `@; expected one of: number`. The `message` field and the JSON are unchanged
+  (#875).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).
@@ -184,8 +196,8 @@ Changes for the release after 0.10.0.
   that score out, so ambiguous input could get another tree than there (#876).
 - The parser of an imported grammar no longer refuses valid input when one
   reading accepts it and another reads its end again without success. Most
-  MATLAB files failed with "too many reductions without a token" since the
-  change for `reserved` word sets below, and a few before it (#876).
+  MATLAB files failed with "too many reductions without a token" after the change
+  for `reserved` word sets above, and a few before it (#876).
 - In imported grammars, a stray token can no longer hide the text behind it. Kotlin
   accepted `val x = 1 }` and everything that followed, without an error (#876).
 - Imported grammars without ambiguity keep a token through the reductions in front
@@ -195,6 +207,11 @@ Changes for the release after 0.10.0.
   `--  --`. Such a line was an error (#876).
 - Imported grammars choose between equal readings as Tree-sitter does where
   repetitions meet, as in `static const a;` of a D-like grammar (#876).
+- Errors in imported grammars show a pattern as the grammar has it, without the
+  `(?-U)` that the generator adds, and the token `'\0'` as `end of input` instead of
+  an empty name (#875).
+- Generated parsers of large grammars compile without the warnings "unnecessary
+  `unsafe` block" and "should have a snake case name" (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
