@@ -126,9 +126,9 @@ def report(rows, slower, faster, limit):
         lines.append(f"| {case} | {number(old)} | {number(new)} | {percent} | {result} |")
     lines.append("")
     if slower:
-        lines.append(f"Parsing got slower or was not compared: {', '.join(slower)}.")
+        lines.append(f"More instructions than recorded, or not compared: {', '.join(slower)}.")
     if faster:
-        lines.append(f"Parsing got faster: {', '.join(faster)}.")
+        lines.append(f"Fewer instructions than recorded: {', '.join(faster)}.")
     if slower or faster:
         lines.append(
             "If this is meant, put the `expected.json` from the run's artifact into "

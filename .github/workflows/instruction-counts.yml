@@ -10,12 +10,19 @@ on:
     branches: [main]
     paths:
       - runtime/src/**
+      - runtime/Cargo.toml
       - glr-core/src/**
+      - glr-core/Cargo.toml
       - tablegen/src/**
+      - tablegen/Cargo.toml
       - tool/src/**
+      - tool/Cargo.toml
       - ir/src/**
+      - ir/Cargo.toml
       - common/src/**
+      - common/Cargo.toml
       - crates/**
+      - Cargo.toml
       - benchmarks/instructions/**
       - scripts/count-parse-instructions.py
       - Cargo.lock
@@ -33,7 +40,7 @@ concurrency:
 
 jobs:
   count:
-    name: Instruction Counts
+    name: Advisory / Instruction Counts
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

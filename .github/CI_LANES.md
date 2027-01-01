@@ -136,7 +136,7 @@ These jobs use nightly toolchains, unstable features, or are explicitly marked
 | `ci.yml` | `Advisory / Unsafe Audit` | Schedule + dispatch | `cargo-geiger` may lag toolchain; `continue-on-error` |
 | `product-proof.yml` | `ci-product advisory canaries` | Scheduled (weekly) + dispatch with `lane=all` | Broad advisory lane; `continue-on-error`; skipped on PRs and stable-only manual dispatches |
 | `criterion-smoke.yml` | `benchmark` | Scheduled (weekly) + dispatch | Non-blocking; compile-checks `adze-benchmarks` |
-| `instruction-counts.yml` | `Instruction Counts` | Path-routed push to `main` + dispatch | Red means that one of five parses needs more instructions than recorded; see [`benchmarks/README.md`](../benchmarks/README.md#instruction-counts) |
+| `instruction-counts.yml` | `Advisory / Instruction Counts` | Path-routed push to `main` + dispatch | Red means that one of five parses needs more instructions than recorded, or that the count failed. Without `continue-on-error`, because nobody would see it otherwise; see [`benchmarks/README.md`](../benchmarks/README.md#instruction-counts) |
 | `ts-bridge-parity.yml` | `parity` | Scheduled (nightly) + dispatch | Non-blocking; `continue-on-error` |
 
 ---
