@@ -185,7 +185,7 @@ run_example_tests() {
 run_engine_parity() {
   local output status
   set +e
-  output="$(cargo test --locked --manifest-path engine/parity/Cargo.toml --target-dir engine/parity/target --test same_results -- "${test_args[@]}" 2>&1)"
+  output="$(cargo test --locked --manifest-path engine/parity/Cargo.toml --target-dir engine/parity/target --test same_results --test stops -- "${test_args[@]}" 2>&1)"
   status=$?
   set -e
   printf '%s\n' "$output"
