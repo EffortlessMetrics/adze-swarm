@@ -4,7 +4,7 @@
 
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze_example::statements::{
-    far_reading,
+    calls, far_reading,
     grammar::{self, Statement, Value},
     quoted_text,
 };
@@ -298,4 +298,46 @@ fn a_number_outside_its_type_is_a_conversion_error() {
         errors[0].reason,
         adze::errors::ParseErrorReason::ConversionFailed(_)
     ));
+}
+
+/// Leaving out a token or adding a `,` reads a few more tokens here, and then
+/// every later line gives an error too. Closing the call explains them all.
+#[test]
+fn a_missing_part_of_a_call_is_reported_once() {
+    let after = "\ng(2)\nh('it is', k(3))\n".repeat(12);
+    let complete = calls::parse(&format!("f(1, 'a')\n{after}")).expect("valid");
+    assert_eq!(complete.statements.len(), 25);
+    for (first, span) in [
+        // The missing `)` is noticed at the `g` or `(` of the next line.
+        ("f(1", 4..5),
+        ("f(1, k(2)", 10..11),
+        ("f(1, 'a'", 9..10),
+        ("f(1, k(2, 3)", 13..14),
+        // A stray separator.
+        ("f(1,, 2)", 4..5),
+        ("f(1, )", 5..6),
+        ("f(1),", 4..5),
+        ("f(1))", 4..5),
+        // A missing separator.
+        ("f(1 2)", 4..5),
+    ] {
+        let source = format!("{first}{after}");
+        let document = calls::parse_document(&source).expect("document");
+        assert_eq!(spans(&document), [span], "{source:?}");
+        let kept = intact(&document, &source);
+        assert_eq!(kept.last(), Some(&"h('it is', k(3))"), "{source:?}");
+        assert!(kept.len() >= 23, "{source:?}: {kept:?}");
+    }
+}
+
+/// A guessed quote before the stray one fits as well. It would swap what is quoted
+/// and what is not in the rest of the file.
+#[test]
+fn a_missing_quote_does_not_turn_the_rest_around() {
+    let after = "\ng(2)\nh('it is', k(3))".repeat(12);
+    let source = format!("f(1', 2){after}");
+    let document = calls::parse_document(&source).expect("document");
+    assert!(spans(&document).len() <= 2, "{:?}", spans(&document));
+    let kept = intact(&document, &source);
+    assert!(kept.len() >= 23, "{kept:?}");
 }

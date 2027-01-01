@@ -2091,10 +2091,10 @@ impl ParseDiagnostic {
     // once. Only an exact native rendering at this checkpoint qualifies.
     // Typed extraction uses the retained driver fact, never this test.
     fn display_error(&self) -> Option<crate::errors::ParseError> {
-        // LR stores the flattened token and list, without a location. Preserve
-        // that field and custom notes, but render an ambiguous list from the
-        // structured names when the stored text matches exactly.
-        if crate::errors::needs_quoted_names(&self.expected)
+        // The message can be the flattened token and list, without a location.
+        // Preserve that field and custom notes, but render the sentence from
+        // the structured facts when the stored text matches exactly.
+        if !self.expected.is_empty()
             && let Some(found) = &self.found
             && self.message
                 == crate::diagnostic_format::unexpected_token_message(

@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.875.far-repair.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "In both parsers, one left out or added token after which the parser reads 24 more tokens or finishes is chosen before any repair that reads only three. A missing bracket, a stray separator or a missing separator in the call controls gives one error. Unfinished text of the block grammar keeps a tree. A document diagnostic is shown as the sentence of a parse error, and a long list of expected tokens is shown in part."
+non_goals = ["No change to valid input, the message and expected fields, the JSON, the limits of the search or support tiers, and no single error for every mistake."]
+return_conditions = ["Compare broken real files of several languages with the previous parser again when the order of repairs, the distance a repair must read or the check for free text changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-875-far-repair-v1.toml",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/reference/parser-cookbook.md",
+    "example/src/statements.rs",
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/recovery.rs",
+    "glr-core/src/driver/tests.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/diagnostic_format.rs",
+    "runtime/src/document.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/recovery.rs",
+    "runtime/tests/syntax_error_recovery.rs",
+    "scripts/check-cookbook.py",
+    "tool/tests/upstream_grammar_import.rs",
+]
+forbidden_seams = ["ir/src", "macro/src", "tablegen/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

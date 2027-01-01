@@ -2318,15 +2318,6 @@ pub mod errors {
         }
     }
 
-    pub(crate) fn needs_quoted_names(expected: &[String]) -> bool {
-        expected.iter().any(|name| {
-            name.is_empty()
-                || name.trim() != name
-                || name.contains(',')
-                || name.chars().any(char::is_control)
-        })
-    }
-
     impl ParseError {
         fn summary(&self) -> String {
             if self.expected.is_empty() {
@@ -2349,17 +2340,7 @@ pub mod errors {
                 ParseErrorReason::UnexpectedEof => self.reason.to_string(),
                 _ => return self.reason.to_string(),
             };
-            // Keep ordinary names readable. Quote the entire list if a name
-            // could be mistaken for a separator or disappear in the output.
-            let names = if needs_quoted_names(&self.expected) {
-                self.expected
-                    .iter()
-                    .map(|name| format!("{name:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            } else {
-                joined
-            };
+            let names = crate::diagnostic_format::expected_list(&self.expected);
             format!("{unexpected}, expected one of: {names}")
         }
 

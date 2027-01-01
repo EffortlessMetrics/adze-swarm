@@ -159,6 +159,19 @@ fn main() {
         &out,
     );
 
+    // A second rule reads a word and a bracket.
+    let marked = (
+        "choice($.name, $.call)",
+        "choice($.name, $.call, seq($.name, '(', '!', ')'))",
+    );
+    forked(
+        "blocks",
+        "blocks/grammar.js",
+        "blocks/scanner.c",
+        marked,
+        &out,
+    );
+
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");
     import(Path::new(&std::env::var_os("UPSTREAM_JSON").unwrap()), &out);

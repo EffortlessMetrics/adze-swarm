@@ -51,6 +51,25 @@ Changes for the release after 0.10.0.
   of them, as they do before the limit. Each of them used to be its own error,
   so 100 KB could list tens of thousands. This applies with and without `glr`.
   Trees and valid input are unchanged.
+- Errors for broken source files point at the mistake more often, in imported
+  and in Rust grammars, with and without `glr` (#875):
+  - A missing bracket, a stray comma or a quote without a partner gives one error
+    instead of one on many later lines. The parser prefers a repair after which
+    it can read 24 more tokens.
+  - A stray `,` or `;` is marked alone. A token for the text of a macro or of an
+    unquoted value no longer names it together with the rest of the line.
+  - A document diagnostic is the same sentence as a parse error:
+    `unexpected token "@", expected one of: number` instead of
+    `@; expected one of: number`. The `message` field and the JSON are unchanged.
+  - A list of more than 12 expected tokens shows the 8 that are most often
+    missing and the number of the others. The `expected` field keeps them all.
+  - Patterns of an imported grammar are shown as they were written, without
+    `(?-U)`, and a line break is called `newline`.
+
+  Of about 3,500 broken files in 15 languages, with one mistake each, 577 give
+  fewer errors or keep more of the tree than before, and 70 give more errors or
+  keep less. Heavily damaged files can take up to twice as long and list more
+  errors, because fewer lines are skipped.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
@@ -140,6 +159,10 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- Unfinished text in imported Python and TypeScript grammars, such as
+  `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
+  parse failed with the internal error "too many zero-width tokens" and kept no
+  tree (#875).
 - With `glr`, `validate_fields` and `validate_children` accept a valid document
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees

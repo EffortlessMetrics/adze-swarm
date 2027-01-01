@@ -503,7 +503,8 @@ fn a_stack_that_reads_an_extra_keeps_skipped_input() {
     }
     let lexer = |source: &str, at: usize, mode: crate::LexMode, _| {
         let letter = match source.as_bytes()[at] {
-            b'?' => {
+            // Recovery asks with words of its own whether a token is free text.
+            b'?' | b'x' => {
                 return Err(LexRefusal::NoToken {
                     at,
                     read_to: at + 1,
@@ -685,4 +686,22 @@ fn a_keyword_without_use_after_a_reduction_is_read_again() {
     driver.read_tokens_per_stack();
     let parsed = driver.parse_streaming("ak", lexer, None::<NoScanner>);
     assert!(parsed.is_ok(), "{:?}", parsed.err());
+}
+
+#[test]
+fn a_lone_quote_is_found_on_its_own_line_only() {
+    for (line, end) in [
+        ("a', 'b')", None),
+        ("a', b)", Some(2)),
+        ("a', \"b')", Some(5)),
+        ("a)\n'", None),
+        ("", None),
+    ] {
+        assert_eq!(after_lone_quote(line.as_bytes(), 0), end, "{line}");
+    }
+    assert_eq!(after_lone_quote(b"'a'", 1), Some(3));
+    assert_eq!(after_lone_quote(b"a", 9), None);
+    // Every mistake asks, so a long line is not read to its end.
+    let long = format!("'{}", "a".repeat(5_000));
+    assert_eq!(after_lone_quote(long.as_bytes(), 0), None);
 }

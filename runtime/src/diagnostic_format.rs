@@ -102,6 +102,59 @@ pub(crate) fn write_with_source(
     write!(f, "\n{line}\n{padding}{marker}")
 }
 
+/// Lists up to this length are shown whole.
+const WHOLE_LIST: usize = 12;
+/// Names shown of a longer list.
+const SHORT_LIST: usize = 8;
+
+/// The names in one line. A list that is too long to read starts with what is
+/// most often missing, and ends with the number of names left out.
+pub(crate) fn expected_list(expected: &[String]) -> String {
+    let mut shown: Vec<&str> = expected.iter().map(String::as_str).collect();
+    if shown.len() > WHOLE_LIST {
+        shown.sort_by_key(|name| expected_rank(name));
+        shown.truncate(SHORT_LIST);
+    }
+    // Keep ordinary names readable. Quote the entire list if a name could be
+    // mistaken for a separator or disappear in the output.
+    let quoted = shown.iter().any(|name| {
+        name.is_empty()
+            || name.trim() != *name
+            || name.contains(',')
+            || name.chars().any(char::is_control)
+    });
+    let mut list = if quoted {
+        let names: Vec<_> = shown.iter().map(|name| format!("{name:?}")).collect();
+        names.join(", ")
+    } else {
+        shown.join(", ")
+    };
+    let left_out = expected.len() - shown.len();
+    if left_out > 0 {
+        list.push_str(&format!(" and {left_out} more"));
+    }
+    list
+}
+
+/// What a reader most likely left out comes first: a closing bracket or a
+/// separator, then a name or a value. Operators fit almost everywhere, and
+/// hidden tokens and patterns say little.
+fn expected_rank(name: &str) -> u8 {
+    const VALUES: [&str; 4] = ["identifier", "number", "string", "literal"];
+    match name {
+        ")" | "]" | "}" | "end" | END_OF_INPUT => 0,
+        "," | ";" | ":" | "=" => 1,
+        _ if name.starts_with('_') || (name.len() > 2 && name.starts_with('/')) => 5,
+        _ if VALUES.iter().any(|value| name.contains(value)) => 2,
+        "(" | "[" | "{" => 3,
+        _ if name.starts_with(char::is_alphabetic) => 3,
+        _ => 4,
+    }
+}
+
+/// How diagnostics name the place after the last byte.
+pub(crate) const END_OF_INPUT: &str = "end of input";
+
 #[cfg(feature = "pure-rust")]
 pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
     // Generated regex tokens are named by their pattern, wrapped in slashes
@@ -113,6 +166,7 @@ pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
         .or_else(|| raw_name.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix('/'));
     if let Some(pattern) = pattern {
+        let pattern = written_pattern(pattern);
         return friendly_pattern_name(pattern)
             .map(str::to_string)
             .unwrap_or_else(|| format!("/{pattern}/"));
@@ -128,6 +182,41 @@ pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
     }
 }
 
+/// The pattern without what the import of a `grammar.js` adds around it.
+#[cfg(feature = "pure-rust")]
+fn written_pattern(pattern: &str) -> &str {
+    let Some(pattern) = pattern.strip_prefix("(?-U)") else {
+        return pattern;
+    };
+    let Some(inner) = pattern
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return pattern;
+    };
+    // The parentheses must belong together, unlike those of `(a)|(b)`.
+    let (mut depth, mut class, mut escaped) = (0_usize, false, false);
+    for ch in inner.chars() {
+        match ch {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' if !class => class = true,
+            ']' => class = false,
+            '(' if !class => depth += 1,
+            ')' if !class => match depth.checked_sub(1) {
+                Some(open) => depth = open,
+                None => return pattern,
+            },
+            _ => {}
+        }
+    }
+    if depth == 0 && !escaped && !inner.starts_with('?') {
+        inner
+    } else {
+        pattern
+    }
+}
+
 /// Stable display name for an exact regex pattern, when one is unambiguous.
 #[cfg(feature = "pure-rust")]
 fn friendly_pattern_name(pattern: &str) -> Option<&'static str> {
@@ -140,13 +229,49 @@ fn friendly_pattern_name(pattern: &str) -> Option<&'static str> {
         | "[A-Za-z_][A-Za-z0-9_]*" => Some("identifier"),
         r#""([^"\\]|\\.)*""# | "'([^'\\\\]|\\\\.)*'" => Some("string"),
         r"\s+" | r"\s" => Some("whitespace"),
+        r"\n" | r"\n+" | r"\r?\n" | r"(\r?\n)+" | r"\r\n|\n" | r"[\r\n]+" | r"[\r\n]" => {
+            Some("newline")
+        }
         _ => None,
     }
 }
 
 #[cfg(all(test, feature = "pure-rust"))]
 mod tests {
-    use super::diagnostic_symbol_name;
+    use super::{diagnostic_symbol_name, expected_list};
+
+    fn list(names: &[&str]) -> String {
+        expected_list(&names.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_long_list_starts_with_what_is_most_often_missing() {
+        assert_eq!(list(&["+", "-", ")"]), "+, -, )");
+        let twelve = ["+", "-", "*", "/", "%", "<", ">", "==", "if", "}", ")", "&"];
+        assert_eq!(list(&twelve), twelve.join(", "));
+        let mut long = twelve.to_vec();
+        long.extend(["identifier", ";", "/[^x]+/", "_automatic_end"]);
+        assert_eq!(list(&long), "}, ), ;, identifier, if, +, -, * and 8 more");
+        // Names left out do not decide whether the others need quotes.
+        long.push(" ");
+        assert_eq!(list(&long), "}, ), ;, identifier, if, +, -, * and 9 more");
+        long.push(",");
+        assert!(list(&long).starts_with(r#""}", ")", ";", ",", "identifier""#));
+    }
+
+    #[test]
+    fn an_imported_pattern_is_shown_as_it_was_written() {
+        for (name, shown) in [
+            (r"/(?-U)(\d+)/", "number"),
+            (r"/(?-U)([^\n]+)/", r"/[^\n]+/"),
+            (r"/(?-U)(a)|(b)/", "/(a)|(b)/"),
+            (r"/(?-U)(a[)]b)/", "/a[)]b/"),
+            (r"/(?-U)(\)a)/", r"/\)a/"),
+            (r"/\r?\n/", "newline"),
+        ] {
+            assert_eq!(diagnostic_symbol_name(name.into()), shown, "{name}");
+        }
+    }
 
     #[test]
     fn test_diagnostic_symbol_name_when_digit_pattern_number() {

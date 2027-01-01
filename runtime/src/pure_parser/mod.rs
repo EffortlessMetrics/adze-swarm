@@ -1176,10 +1176,20 @@ impl Parser {
                     }
                     in_skipped_run = repair == Repair::Skip;
 
+                    if let Repair::InsertAt(_, (at, at_point)) = repair {
+                        // The parser reads this white space again.
+                        if let Some(top) = self.stack.last_mut() {
+                            top.pending.retain(|node| node.start_byte < at);
+                        }
+                        self.set_adjacency(Adjacency::new(language));
+                        (position, point) = (at, at_point);
+                    }
                     // Text that no repair keeps, and the symbols it lacked.
                     let (keep, resume, missing) = match repair {
                         Repair::Skip => (self.stack.len(), end_byte, Vec::new()),
-                        Repair::Insert(symbol) => (self.stack.len(), position, vec![symbol]),
+                        Repair::Insert(symbol) | Repair::InsertAt(symbol, _) => {
+                            (self.stack.len(), position, vec![symbol])
+                        }
                         Repair::Replace(symbol) => (self.stack.len(), end_byte, vec![symbol]),
                         Repair::Complete(symbols) => (self.stack.len(), position, symbols),
                         Repair::Discard {

@@ -19,7 +19,7 @@ mod tests;
 use graph::{Arrival, Head, Mark, PathError, Reduced, StackGraph};
 use nodes::{NodeId, Nodes};
 #[doc(hidden)]
-pub use recovery::free_text_sample;
+pub use recovery::{FREE_WORDS, after_lone_quote, free_text_sample};
 pub use recovery::{LexRefusal, RecoveredParse, RecoveryFailure};
 
 #[cfg(feature = "perf_counters")]
@@ -965,6 +965,8 @@ impl<'t> Driver<'t> {
         let mut zero_width_shifts = 0;
         let mut rereads = 0;
         let mut eof_expected = None;
+        // The first token that no stack could use. Repairs follow it.
+        let mut mistake: Option<(SymbolId, (usize, usize))> = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
         // Stacks at other positions. An empty token after padding moves only
         // the stacks that take it. The stacks furthest behind always go next.
@@ -1367,6 +1369,9 @@ impl<'t> Driver<'t> {
             if !again.is_empty() {
                 rereads += 1;
                 if rereads > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    if let Some(error) = self.first_mistake(mistake, eof_expected) {
+                        return Err(error);
+                    }
                     return Err(GlrError::Lex(format!(
                         "too many reductions without a token at byte {pos}"
                     )));
@@ -1421,6 +1426,8 @@ impl<'t> Driver<'t> {
                 let (token_start, token_end) = (failed.start as usize, failed.end as usize);
                 heads.extend(before);
                 state.heads = heads;
+
+                mistake.get_or_insert((token_sym, (token_start, token_end)));
 
                 // Recovery can insert several terminals at EOF. Preserve the
                 // first failing frontier, before any speculative insertion,
@@ -1534,6 +1541,9 @@ impl<'t> Driver<'t> {
             } else {
                 zero_width_shifts += 1;
                 if zero_width_shifts > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    if let Some(error) = self.first_mistake(mistake, eof_expected) {
+                        return Err(error);
+                    }
                     return Err(GlrError::Lex(format!(
                         "too many zero-width tokens at byte {pos}"
                     )));
@@ -1550,6 +1560,23 @@ impl<'t> Driver<'t> {
             }
             error
         })
+    }
+
+    /// Inserted symbols can make a scanner offer empty tokens forever. The input
+    /// is at fault then, not the scanner.
+    fn first_mistake(
+        &self,
+        mistake: Option<(SymbolId, (usize, usize))>,
+        expected: Option<Vec<SymbolId>>,
+    ) -> Option<GlrError> {
+        let (found, (byte_start, byte_end)) = mistake?;
+        Some(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
+            byte_start,
+            byte_end,
+            found: Some(found),
+            found_is_eof: found == self.tables.eof_symbol,
+            expected: expected.unwrap_or_default(),
+        })))
     }
 
     fn refuse_stacks(&mut self, checkpoint: usize, limit: usize, context: &str) -> GlrError {

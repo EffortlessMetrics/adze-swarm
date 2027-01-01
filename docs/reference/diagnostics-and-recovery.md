@@ -348,9 +348,18 @@ stay in the tree.
   name one either, because a missing quote pairs up with one on a later line.
 - Unusable tokens in a row, with nothing usable between them, give one error at
   the first of them.
-- The parser first tries to leave the token out, then to add one missing
-  token before it, then to put a missing token in its place. It accepts the
-  first repair after which it can read three more tokens or finish.
+- The parser first looks for one repair that explains what follows: it then
+  reads 24 more tokens or finishes. It leaves the token out, or adds one missing
+  token before it, or leaves out the end of a quotation that has no start.
+  So a call without its `)` gives one error, and the lines after it are not
+  read as more arguments.
+- If there is none, for example because the next mistake is near, it tries to
+  leave the token out, then to add one missing token before it, then to put a
+  missing token in its place. It accepts the first repair after which it can
+  read three more tokens or finish.
+- It adds no opening quote if the text after it would then read as quoted to the
+  end of the line. Such a guess fits anywhere and would swap quoted and unquoted
+  text in the rest of the file.
 - If a longer part is missing, such as a whole required statement, it adds up to
   six tokens. It then has to read eight more tokens or finish.
 - If none of these works, it gives up as little as possible around the
@@ -374,8 +383,10 @@ mistakes. The error nodes in the tree show all the text that was left out. For a
 imported grammar, the lists there can also name a token that another part of
 the grammar would allow, such as a `)` without a `(`.
 
-An external scanner takes part in the search if it can save its state. For a
-scanner that cannot, the parser still reports whole words, but leaves out each
+An external scanner takes part in the search if it can save its state. A missing
+token can then also belong in front of a line break, because a scanner may end a
+line only outside brackets. The error still names the first token that does not
+fit, which is on the next line. For a scanner that cannot, the parser still reports whole words, but leaves out each
 unexpected token without trying another repair.
 
 With `glr`, a grammar with conflicts uses a different parser that searches for
@@ -386,6 +397,11 @@ add a missing token or two. At any other unexpected token it stops and keeps
 no tree.
 
 ## UTF-8 And Multiline Spans
+
+A `ParseError` and a document diagnostic show the same sentence, such as
+`unexpected token "@", expected one of: number`. A list of more than 12 names
+shows 8 of them and the number of the others. It starts with closing brackets
+and separators, then names and values. The `expected` field holds every name.
 
 Diagnostic headings report one-based line numbers and byte columns.
 Document points use the same byte offsets with zero-based rows and columns.
