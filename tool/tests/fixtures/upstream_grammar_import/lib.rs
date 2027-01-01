@@ -1647,6 +1647,20 @@ fn a_comment_can_begin_behind_the_blanks_of_another() {
     );
 }
 
+/// No token follows, so all of the white space is skipped. Searching the rest
+/// of it again after each character took minutes here.
+#[test]
+fn trailing_white_space_takes_linear_time() {
+    let started = std::time::Instant::now();
+    let spaces = format!("a{}", " ".repeat(100_000));
+    let document = shell::parse_document(&spaces).unwrap();
+    assert!(document.diagnostics().is_empty());
+    let lines = format!("a{}", "\n".repeat(100_000));
+    let document = readings::parse_document(&lines).unwrap();
+    assert!(document.diagnostics().is_empty());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
 /// The scanner would end the statement with the rest of the text.
 #[test]
 fn a_stray_token_does_not_hide_the_rest() {

@@ -130,6 +130,13 @@ Changes for the release after 0.10.0.
   longer tries equal stacks twice, and naming the unusable text for its
   message is done once. A 47 KB file in an imported SQL grammar that refuses most
   of it took 38 seconds and now takes about 2 on the same machine (#875).
+- Very long damaged text and long white space take time in proportion to their
+  length. With `glr`, 64 KB of unusable tokens took 3 seconds and now take 0.3,
+  and 32 KB of open brackets in an imported C grammar took 18 seconds and now
+  take 1. In some imported grammars, such as Bash, white space at the end of the
+  text took time by the square of its length. A run of white space inside
+  damaged text is now one node of the tree instead of one for each character
+  (#875).
 - Damaged text parses in about half the time in large grammars, and generated
   lexers do less work for valid text too. A lexer only tries the tokens that can
   begin with the next byte, and the list of expected tokens takes less time. The
