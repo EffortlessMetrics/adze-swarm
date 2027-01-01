@@ -643,6 +643,120 @@ impl Stack {
         slices.push(Slice { subtrees, version });
     }
 
+    /// The entries that a reduction of `count` subtrees takes, if there is only
+    /// one way down the stack. Returns also the node below them.
+    #[inline]
+    pub(crate) fn linear_entries(
+        &mut self,
+        version: Version,
+        count: u32,
+        entries: &mut Vec<Entry>,
+        arena: &mut Arena,
+    ) -> Option<u32> {
+        entries.clear();
+        let mut number = self.heads[version].node;
+        let mut left = count;
+        while left > 0 {
+            let entry;
+            if number & FLAT != 0 && number & !FLAT < self.first_changed {
+                let index = number & !FLAT;
+                entry = self.flat[index as usize];
+                number = FLAT | index.wrapping_sub(1);
+            } else {
+                let index = self.index(number, arena);
+                let node = &self.nodes[index];
+                if node.link_count != 1 {
+                    return None;
+                }
+                let tree = node.first.subtree;
+                entry = Entry {
+                    tree,
+                    end: node.position,
+                    state: node.state,
+                    is_extra: tree.is_extra(),
+                    is_pending: node.first.is_pending,
+                };
+                number = node.first.node;
+            }
+            if entry.tree.is_null() {
+                return None;
+            }
+            left -= u32::from(!entry.is_extra);
+            entries.push(entry);
+        }
+        entries.reverse();
+        Some(number)
+    }
+
+    /// Take the references of the version to the `entries` that
+    /// [`Self::linear_entries`] gave. The version has no node until the next
+    /// call of [`Self::put_node`].
+    #[inline]
+    pub(crate) fn take_entries(&mut self, version: Version, entries: &[Entry], arena: &mut Arena) {
+        let mut number = std::mem::replace(&mut self.heads[version].node, NONE);
+        // Whether the reference to the node is ours.
+        let mut is_owned = number & FLAT == 0;
+        for entry in entries.iter().rev() {
+            if number & FLAT != 0 {
+                entry.tree.retain(arena);
+                number -= 1;
+                continue;
+            }
+            let node = &mut self.nodes[number as usize];
+            let next = node.first.node;
+            if is_owned && node.ref_count == 1 {
+                self.free.push(number);
+            } else {
+                entry.tree.retain(arena);
+                node.ref_count -= u32::from(is_owned);
+                is_owned = false;
+            }
+            number = next;
+        }
+        if !is_owned {
+            self.retain_node(number);
+        }
+    }
+
+    /// Put a node with these subtrees above `below`, whose reference it takes
+    /// over, and make it the top of a version. Returns whether the version
+    /// could be merged into another one, and was halted for that reason.
+    #[inline]
+    pub(crate) fn put_node(
+        &mut self,
+        version: Version,
+        below: u32,
+        trees: &[Entry],
+        arena: &mut Arena,
+    ) -> bool {
+        self.index(below, arena);
+        let mut node = below;
+        for entry in trees {
+            node = self.new_node(node, entry.tree, false, entry.state);
+        }
+        self.heads[version].node = node;
+        for other in 0..self.heads.len() {
+            if other != version && self.can_merge(other, version) {
+                self.merge_links(other, version, arena);
+                self.halt(version);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The position and state of a node.
+    #[inline]
+    pub(crate) fn place(&self, number: u32) -> (Length, TSStateId) {
+        if number & FLAT != 0 {
+            let entry = &self.flat[(number & !FLAT) as usize];
+            (entry.end, entry.state)
+        } else {
+            let node = &self.nodes[number as usize];
+            (node.position, node.state)
+        }
+    }
+
     /// `stack__iter`. `decide` gets the node, how many subtrees were passed,
     /// whether they all are pending, and the subtrees themselves if `collect`.
     fn walk(
@@ -1056,6 +1170,12 @@ impl Stack {
         if !self.can_merge(first, second) {
             return false;
         }
+        self.merge_links(first, second, arena);
+        self.remove_version(second, arena);
+        true
+    }
+
+    fn merge_links(&mut self, first: Version, second: Version, arena: &mut Arena) {
         let (target, source) = (self.heads[first].node, self.heads[second].node);
         let source = self.known_index(source);
         for index in 0..usize::from(self.nodes[source].link_count) {
@@ -1066,8 +1186,6 @@ impl Stack {
         if node.state == ERROR_STATE {
             self.heads[first].node_count_at_last_error = node.node_count;
         }
-        self.remove_version(second, arena);
-        true
     }
 
     /// `ts_stack_can_merge`.

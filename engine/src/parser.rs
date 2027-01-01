@@ -3,12 +3,13 @@
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
 use crate::changed_ranges::{included_range_differences, ranges_intersect};
+use crate::flat::{Action, action_of, new_parent};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
 use crate::memo::{self, Found, Memo, Probe};
 use crate::reuse::ReusableNode;
-use crate::stack::{ERROR_STATE, Stack, Version};
+use crate::stack::{ERROR_STATE, Entry, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
 use std::ffi::{CStr, c_char, c_void};
@@ -89,6 +90,16 @@ fn lex_only(mode: TSLexerMode) -> TSLexerMode {
     }
 }
 
+/// What [`TSParser::reduce_in_place`] did.
+enum Reduced {
+    /// The version is in this state now.
+    Done(TSStateId),
+    /// The version was merged into another one and halted.
+    Merged,
+    /// Nothing, because there are several ways down the stack.
+    NotLinear,
+}
+
 /// A parse stopped before its end, because the caller wants that or because
 /// the external scanner failed.
 pub(crate) struct Stopped;
@@ -130,6 +141,8 @@ pub struct TSParser {
     parse_state: TSParseState,
     /// The nodes that are still to balance.
     balance_stack: Vec<Subtree>,
+    /// Scratch space for a reduction.
+    entries: Vec<Entry>,
     canceled_balancing: bool,
     has_error: bool,
     /// What `ts_parser_set_wasm_store` got.
@@ -270,6 +283,7 @@ impl TSParser {
                 has_error: false,
             },
             balance_stack: Vec::new(),
+            entries: Vec::new(),
             canceled_balancing: false,
             has_error: false,
             wasm_store: null_mut(),
@@ -1053,6 +1067,53 @@ impl TSParser {
         }
     }
 
+    /// The same as a pop, a push, a merge and the move of the new version to the
+    /// place of the old one, for the only action of a version.
+    fn reduce_in_place(
+        &mut self,
+        language: &Tables,
+        version: Version,
+        action: ReduceAction,
+        is_fragile: bool,
+        lookahead: Subtree,
+    ) -> Reduced {
+        let arena = self.lexer.hold.get();
+        let count = action.child_count.into();
+        let mut entries = std::mem::take(&mut self.entries);
+        let below = (self.stack).linear_entries(version, count, &mut entries, arena);
+        let Some(below) = below else {
+            self.entries = entries;
+            return Reduced::NotLinear;
+        };
+        self.stack.take_entries(version, &entries, arena);
+        let extras = entries.iter().rev().take_while(|entry| entry.is_extra);
+        let end = entries.len() - extras.count();
+        let (position, state) = self.stack.place(below);
+        let has_competitors = self.stack.version_count() > 1 || !self.finished_tree.is_null();
+        let parent = new_parent(
+            language,
+            arena,
+            action,
+            &entries[..end],
+            (position, state),
+            is_fragile || has_competitors,
+            lookahead.is_null(),
+        );
+        let next_state = parent.state;
+        for extra in &mut entries[end..] {
+            extra.state = next_state;
+        }
+        let first = end.saturating_sub(1);
+        entries.splice(first..end, [parent]);
+        let did_merge = (self.stack).put_node(version, below, &entries[first..], arena);
+        self.entries = entries;
+        if did_merge {
+            Reduced::Merged
+        } else {
+            Reduced::Done(next_state)
+        }
+    }
+
     /// `ts_parser__reduce`. Returns the first new version, if there is any.
     fn reduce(
         &mut self,
@@ -1659,6 +1720,27 @@ impl TSParser {
             if let Err(stopped) = self.check_progress(Some(position), 1) {
                 lookahead.release(self.lexer.hold.get());
                 return Err(stopped);
+            }
+            if let Action::Reduce { action, is_fragile } = action_of(entry.as_slice())
+                && self.lexer.logger.log.is_none()
+                && self.stack.version_count() <= MAX_VERSION_COUNT
+            {
+                match self.reduce_in_place(language, version, action, is_fragile, lookahead) {
+                    Reduced::Done(next_state) => {
+                        state = next_state;
+                        if lookahead.is_null() {
+                            needs_lex = true;
+                        } else {
+                            entry = language.table_entry(state, lookahead.leaf_symbol());
+                        }
+                        continue;
+                    }
+                    Reduced::Merged => {
+                        lookahead.release(self.lexer.hold.get());
+                        return Ok(());
+                    }
+                    Reduced::NotLinear => {}
+                }
             }
             let mut did_reduce = false;
             let mut last_reduction_version = None;
