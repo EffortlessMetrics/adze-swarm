@@ -172,7 +172,7 @@ The CLI is **Stabilizing** for the starter and documented static parsing
 paths. Use `adze init` to create a project and check the
 [command reference](../../cli/README.md#command-reference) for the output
 formats of `adze parse`. The [installation notes](../../cli/README.md#common-commands)
-distinguish a checkout build from installing a published package.
+describe how to install the released command.
 
 The WASM demo has **Advisory** compile checks. Exercise it in your target
 browser before depending on its runtime behavior. See the

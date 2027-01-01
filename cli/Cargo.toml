@@ -7,7 +7,8 @@ authors = ["Steven Zimmerman, CPA"]
 description = "Command-line tools for Adze grammar development and validation"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-documentation = "https://docs.rs/adze-cli"
+# docs.rs builds no page for a package that only has a binary.
+documentation = "https://github.com/EffortlessMetrics/adze/blob/main/cli/README.md"
 readme = "README.md"
 publish = true
 keywords = ["parsing", "codegen", "grammar", "cli"]

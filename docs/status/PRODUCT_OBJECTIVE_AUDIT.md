@@ -584,7 +584,7 @@ cargo test -p adze-cli test_init_default_cwd_generates_buildable_project -- --ex
 cargo test -p adze-cli test_init_generates_buildable_project -- --exact --nocapture
 cargo test -p adze-cli getting_started_quickstart_builds_parses_and_reports_diagnostics -- --exact --nocapture
 cargo test -p adze-cli cargo_install_adze_cli_claims_stay_release_surface_bounded -- --exact --nocapture
-cargo test -p adze-cli co_release_dependency_snippets_stay_release_surface_bounded -- --exact --nocapture
+cargo test -p adze-cli first_pages_start_from_the_released_packages -- --exact --nocapture
 cargo test -p adze-cli test_parse_dynamic_without_feature_reports_feature_gate -- --exact --nocapture
 cargo test -p adze-cli --features dynamic dynamic -- --nocapture
 just package-local adze-cli
@@ -594,13 +594,11 @@ cargo info --registry crates-io adze-cli
 cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version X.Y.Z --locked
 ```
 
-The root README install block is now explicitly bounded as a release-surface
-dependency shape rather than a crates.io install receipt for every co-release
-crate. On 2026-05-20, `cargo info --registry crates-io adze` reported published
+The root README install block names the published 0.10.0 packages, which have a
+crates.io install receipt from Linux. Before that release, on 2026-05-20, `cargo info --registry crates-io adze` reported published
 `adze` 0.8.0, while `cargo info --registry crates-io adze-tool` reported that
-`adze-tool` could not be found in crates.io. Until the coordinated publish
-receipt exists, the README dependency block must not be treated as proof that
-the current repo can be consumed directly from crates.io.
+`adze-tool` could not be found in crates.io. The receipt does not show that the current
+repo, which may be newer than the release, can be consumed from crates.io.
 
 `just package-local adze-cli` packages and verifies the CLI crate with local
 patches for unpublished co-release crates. It passed on 2026-05-19 from
@@ -614,15 +612,15 @@ verification graph. This is local publish-readiness evidence, not a crates.io
 install receipt.
 
 `cargo_install_adze_cli_claims_stay_release_surface_bounded` keeps live
-beginner/status/spec docs from presenting `cargo install adze-cli` as a
-release-surface quickstart until a crates.io receipt exists. It is a
-claim-boundary canary, not registry installation proof.
+status, spec and CLI docs from naming `cargo install adze-cli` without its
+crates.io install receipt or a release-surface boundary. It is a claim-boundary canary, not
+registry installation proof.
 
-`co_release_dependency_snippets_stay_release_surface_bounded` keeps live
-README/FAQ/tutorial/book dependency snippets that name `adze-tool` or
-registry-shaped `cargo add --build adze-tool` commands explicitly bounded as
-release-surface shapes until co-release crates have crates.io receipts. It is a
-claim-boundary canary, not dependency-resolution or install proof.
+`first_pages_start_from_the_released_packages` checks that the README, the crate
+page and the first tutorials start from the published packages, and that every
+version they name is the version of this workspace. The 0.10.0 install has a
+[receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+from Linux. The test reads the docs and does not install anything.
 The `Product Proof` workflow path filter covers these live claim-boundary docs
 so edits to the scanned docs route to the stable product canaries while the lane
 remains advisory. The `product_proof_workflow_routes_stable_claim_surfaces`

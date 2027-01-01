@@ -17,15 +17,12 @@ If you want to run a generated project first, start with
 
 This example builds a library that parses a number into a Rust struct.
 
-Use Rust 1.95.0 or newer for this crate. A sibling crate does not inherit the
-Adze checkout's toolchain file, so make sure your own Cargo uses that version
-before continuing. For example, with rustup you can select it for a command
-with `cargo +1.95.0`. Rust also needs a native linker to build the crate.
+Use Rust 1.95.0 or newer for this crate. Rust also needs a native linker to
+build it.
 
 ### Installation
 
-Create a library next to a checkout named `adze-swarm`. From their parent
-folder, run:
+Create a library:
 
 ```bash
 cargo new --lib number-parser
@@ -33,15 +30,15 @@ cd number-parser
 ```
 
 Keep the generated `[package]` section in `Cargo.toml` and replace its empty
-`[dependencies]` table with the tables below. Adjust the two paths if your
-checkout is elsewhere.
+`[dependencies]` table with the tables below. To use unreleased changes, see
+[how to use a checkout](./quickstart-10-minutes.md#use-the-checkout-in-your-own-crate).
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]
