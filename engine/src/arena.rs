@@ -13,6 +13,9 @@
 //!   caller owns the tree.
 //! - The last owner of an arena drops it as a whole. Nobody has to walk the
 //!   nodes then. See [`SharedArena::is_last`].
+//! - Some memory stays in the process for the next document, at most
+//!   [`MAX_SPARE_CHUNKS`] chunks of 1 MB. New memory from the system costs more
+//!   than a tenth of a parse, for the system clears it page by page.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::ptr::{NonNull, null_mut};
@@ -22,6 +25,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 const SMALL_WORDS: usize = 64;
 const FIRST_CHUNK_WORDS: usize = 256;
 const MAX_CHUNK_WORDS: usize = 1 << 17;
+/// How many chunks of the largest size [`SPARE`] keeps.
+pub const MAX_SPARE_CHUNKS: usize = 32;
+
+/// Chunks with [`MAX_CHUNK_WORDS`] that no arena uses. The last one is the next
+/// one to use, as it is most likely still in the cache of the processor.
+static SPARE: Mutex<SpareChunks> = Mutex::new(SpareChunks(Vec::new()));
+
+struct SpareChunks(Vec<NonNull<u64>>);
+
+// SAFETY: nobody else has a pointer to these chunks.
+unsafe impl Send for SpareChunks {}
 
 /// An arena that several trees can share.
 #[derive(Clone, Default)]
@@ -171,7 +185,16 @@ fn layout(words: usize) -> Layout {
     Layout::array::<u64>(words).unwrap_or(Layout::new::<u64>())
 }
 
+fn spare_chunks() -> MutexGuard<'static, SpareChunks> {
+    SPARE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn new_chunk(words: usize) -> NonNull<u64> {
+    if words == MAX_CHUNK_WORDS
+        && let Some(chunk) = spare_chunks().0.pop()
+    {
+        return chunk;
+    }
     // SAFETY: `words` is not zero.
     let chunk = unsafe { alloc(layout(words)) };
     NonNull::new(chunk.cast()).unwrap_or_else(|| handle_alloc_error(layout(words)))
@@ -179,9 +202,35 @@ fn new_chunk(words: usize) -> NonNull<u64> {
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        for (chunk, words) in &self.chunks {
+        for (chunk, words) in self.chunks.iter().rev() {
+            if *words == MAX_CHUNK_WORDS {
+                let mut spare = spare_chunks();
+                if spare.0.len() < MAX_SPARE_CHUNKS {
+                    spare.0.push(*chunk);
+                    continue;
+                }
+            }
             // SAFETY: `new_chunk` made it with the same layout.
             unsafe { dealloc(chunk.as_ptr().cast(), layout(*words)) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, SMALL_WORDS, spare_chunks};
+
+    #[test]
+    fn the_memory_kept_for_the_next_document_has_a_limit() {
+        for _ in 0..2 {
+            let mut arena = Arena::default();
+            while arena.size() < (MAX_SPARE_CHUNKS + 3) * MAX_CHUNK_WORDS * size_of::<u64>() {
+                let block = arena.alloc(SMALL_WORDS);
+                // SAFETY: the block has that many words.
+                unsafe { block.write_bytes(1, SMALL_WORDS) };
+            }
+            drop(arena);
+            assert!(spare_chunks().0.len() <= MAX_SPARE_CHUNKS);
         }
     }
 }
