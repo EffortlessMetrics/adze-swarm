@@ -4157,16 +4157,11 @@
         "cdylib",
         "staticlib"
       ],
-      "declared_features": [
-        "capi",
-        "default"
-      ],
+      "declared_features": [],
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [
-            "default"
-          ]
+          "effective_features": []
         }
       },
       "items": {
