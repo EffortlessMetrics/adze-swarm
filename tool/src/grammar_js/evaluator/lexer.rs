@@ -55,6 +55,16 @@ fn is_identifier_part(ch: char) -> bool {
         || (!ch.is_ascii() && unicode_normalization::char::is_combining_mark(ch))
 }
 
+/// Whether the next token is the literal of a `String.raw` template.
+fn follows_string_raw(tokens: &[Token]) -> bool {
+    let word = |token: &Token, word: &str| matches!(&token.kind, TokenKind::Ident(name) if &**name == word);
+    matches!(
+        tokens,
+        [.., object, dot, tag]
+            if word(object, "String") && dot.kind == TokenKind::Punct(".") && word(tag, "raw")
+    )
+}
+
 pub(super) fn tokenize(source: &str) -> Result<Vec<Token>> {
     let mut lexer = Lexer {
         rest: source,
@@ -122,11 +132,17 @@ impl Lexer<'_> {
             } else if ch == '"' || ch == '\'' {
                 self.string(ch)?
             } else if ch == '`' {
-                self.template()?
+                self.template(follows_string_raw(&tokens))?
             } else if ch == '/' && regex_allowed(tokens.last()) {
                 self.regex()?
             } else {
-                let Some(punct) = PUNCTUATION.iter().find(|p| self.rest.starts_with(**p)) else {
+                // `a?.5:1` is a condition and a number.
+                let next = self.rest.chars().nth(2);
+                let number = next.is_some_and(|next| next.is_ascii_digit());
+                let Some(punct) = PUNCTUATION
+                    .iter()
+                    .find(|p| self.rest.starts_with(**p) && (**p != "?." || !number))
+                else {
                     bail!("line {line}: unexpected character {ch:?}");
                 };
                 match *punct {
@@ -300,7 +316,8 @@ impl Lexer<'_> {
         parse_hex(digits, line)
     }
 
-    fn template(&mut self) -> Result<TokenKind> {
+    /// Read a template literal, with its escapes kept as written if it is `raw`.
+    fn template(&mut self, raw: bool) -> Result<TokenKind> {
         let line = self.line;
         if self.depth >= MAX_TEMPLATE_DEPTH {
             bail!("line {line}: template literals nest more than {MAX_TEMPLATE_DEPTH} levels");
@@ -320,6 +337,10 @@ impl Lexer<'_> {
             }
             match self.bump() {
                 Some('`') => break,
+                Some('\\') if raw => {
+                    chunk.push('\\');
+                    chunk.extend(self.bump());
+                }
                 Some('\\') => self.escape(&mut chunk)?,
                 Some(ch) => chunk.push(ch),
                 None => bail!("line {line}: unterminated template literal"),
