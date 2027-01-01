@@ -127,7 +127,8 @@ IfElse(
 - **Queries.** The [query subset](query-compatibility.md#start-with-a-generated-parser)
   is **Stabilizing**. Compile the pattern against your document and check
   captures with `matches_document`. Test the fields and predicates you use.
-  Full highlighting and injection semantics remain outside that subset.
+  [Highlighting](query-compatibility.md#highlight-a-document) covers injections
+  and local names. Editor directives such as `#offset!` are not applied.
 - **Ambiguous input.** GLR conflict routing is **Stabilizing**. Inspect
   the [selected parse and ambiguity summaries](../tutorials/glr-quickstart.md).
   A query over the selected tree sees only that choice.

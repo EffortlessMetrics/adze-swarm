@@ -31,6 +31,8 @@ pub struct QueryParser<'a> {
     predicates: Vec<Predicate>,
     property_settings: Vec<PropertySetting>,
     property_predicates: Vec<PropertyPredicate>,
+    /// The number of that pattern.
+    pattern_index: usize,
 }
 
 impl<'a> QueryParser<'a> {
@@ -59,6 +61,7 @@ impl<'a> QueryParser<'a> {
             predicates: Vec::new(),
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            pattern_index: 0,
         }
     }
 
@@ -110,6 +113,7 @@ impl<'a> QueryParser<'a> {
                 predicates: std::mem::take(&mut self.predicates),
                 start_byte,
             });
+            self.pattern_index = patterns.len();
 
             self.skip_whitespace();
         }
@@ -167,7 +171,15 @@ impl<'a> QueryParser<'a> {
         }
         self.depth -= 1;
         self.skip_whitespace();
-        let alone = parts.len() == 1;
+        // An anchor at the end counts for nothing below a node, and the top of a
+        // query refuses it.
+        let alone = match parts.split_first() {
+            Some((first, rest)) => {
+                let is_anchor = |part: &PatternChild| matches!(part, PatternChild::Anchor);
+                !is_anchor(first) && rest.iter().all(is_anchor)
+            }
+            None => false,
+        };
         if self.peek_char() == Some('@') || alone {
             // What stands behind the group belongs to its node. Of several
             // siblings, Tree-sitter gives a capture to the first.
@@ -319,6 +331,7 @@ impl<'a> QueryParser<'a> {
                 capture,
                 value,
             } => self.property_settings.push(PropertySetting {
+                pattern_index: self.pattern_index,
                 key: property,
                 value,
                 capture,
@@ -328,6 +341,7 @@ impl<'a> QueryParser<'a> {
                 capture,
                 value,
             } => self.property_predicates.push(PropertyPredicate {
+                pattern_index: self.pattern_index,
                 key: property,
                 value,
                 capture,
@@ -338,6 +352,7 @@ impl<'a> QueryParser<'a> {
                 capture,
                 value,
             } => self.property_predicates.push(PropertyPredicate {
+                pattern_index: self.pattern_index,
                 key: property,
                 value,
                 capture,
@@ -415,6 +430,9 @@ impl<'a> QueryParser<'a> {
                 PatternNode::matching(NodeTest::Error)
             } else {
                 let symbol = self.find_symbol(&node_type)?;
+                if !bare {
+                    self.skip_whitespace();
+                }
                 if !bare && self.consume_char('/') {
                     let kind = self.parse_identifier()?;
                     let kind = self.find_symbol(&kind)?;
