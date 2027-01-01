@@ -246,8 +246,9 @@ impl HighlightLanguage {
         languages: impl Fn(&str) -> Option<&'a HighlightLanguage>,
     ) -> Result<Vec<HighlightEvent<'a>>, QuerySchemaError> {
         let source = document.source_text();
-        // The other queries were compiled for the same schema.
-        QueryMatcher::new(&self.highlights.query, source, &[]).verify_document_schema(document)?;
+        for LayerQuery { query, .. } in [&self.highlights, &self.injections, &self.locals] {
+            QueryMatcher::new(query, source, &[]).verify_document_schema(document)?;
+        }
         let mut run = Run {
             source,
             languages: &languages,

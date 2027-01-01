@@ -520,6 +520,8 @@ The query files mean the same as in the `tree-sitter-highlight` crate:
 Text in a language that your function does not return, or that its parser
 refuses, keeps the highlights around it. An inner `injection.parent` names the
 language directly around it, where the crate always names the outermost one.
+Two highlights that start at the same place can be nested the other way around if
+a pattern names a token that the grammar makes optional.
 
 Both were run on up to 100 real files in each of 15 languages, with 19 grammars
 for the languages inside them. Every file without a syntax error got the same
