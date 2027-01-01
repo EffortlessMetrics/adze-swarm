@@ -1088,8 +1088,8 @@ impl TSParser {
     }
 
     /// [`Self::reduce`] if there is only one way down the stack. For the only
-    /// action of the version, it also does what comes next: the result takes
-    /// the place of the version, or the version is halted.
+    /// action of the version, the result takes the place of the version. If that
+    /// was merged into another version, the caller has to halt this one.
     #[inline]
     fn reduce_linear(
         &mut self,
@@ -1139,9 +1139,7 @@ impl TSParser {
         if !(self.stack).put_node(new_version, below, entries, version, arena) {
             return Reduced::Done(new_version, next_state);
         }
-        if is_only_action {
-            self.stack.halt(version);
-        } else {
+        if !is_only_action {
             self.stack.remove_version(new_version, arena);
         }
         Reduced::Merged
@@ -1771,6 +1769,7 @@ impl TSParser {
                     }
                     Reduced::Merged => {
                         lookahead.release(self.lexer.hold.get());
+                        self.stack.halt_in(version, state);
                         return Ok(());
                     }
                     Reduced::NotLinear => {}
