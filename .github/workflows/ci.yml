@@ -690,6 +690,15 @@ jobs:
           cargo test -p adze --no-default-features \
             --features pure-rust,glr,external_scanners --lib --tests -- --test-threads=$RUST_TEST_THREADS
       
+      # The next step builds the whole workspace. Together with the builds for
+      # each feature that is more than the runner's disk holds.
+      - name: Remove the builds for each feature
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
+        run: |
+          df -h .
+          cargo clean
+          df -h .
+
       - name: Test incremental_glr feature
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
         # Doctests run first; see matrix-smoke.
