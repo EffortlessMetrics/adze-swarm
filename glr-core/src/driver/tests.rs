@@ -686,3 +686,92 @@ fn a_keyword_without_use_after_a_reduction_is_read_again() {
     let parsed = driver.parse_streaming("ak", lexer, None::<NoScanner>);
     assert!(parsed.is_ok(), "{:?}", parsed.err());
 }
+
+/// Gives a token without text wherever a state has an action for it.
+struct EmptyEnd(SymbolId);
+
+impl BranchExternalScanner for EmptyEnd {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        Some(ExternalScannerSnapshot(Vec::new()))
+    }
+
+    fn restore(&mut self, _: &ExternalScannerSnapshot) -> bool {
+        true
+    }
+
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        _: &[bool],
+        _: crate::LexMode,
+    ) -> Option<crate::ts_lexer::NextToken> {
+        matches!(input.as_bytes().get(pos), None | Some(b'?')).then_some(
+            crate::ts_lexer::NextToken {
+                kind: u32::from(self.0.0),
+                start: pos as u32,
+                end: pos as u32,
+            },
+        )
+    }
+}
+
+// The state after `n` reduces before the scanner's `z`, which then has no use
+// inside the brackets. The mistake is the text behind that empty token.
+#[test]
+fn recovery_reads_on_behind_an_empty_scanner_token() {
+    let mut grammar = GrammarBuilder::new("ends")
+        .token("n", "n")
+        .token("l", "l")
+        .token("r", "r")
+        .external("z")
+        .rule("S", vec!["E", "z"])
+        .rule("E", vec!["l", "E", "r"])
+        .rule("E", vec!["n"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let (r, z) = (
+        table.symbol_to_index[&id("r")],
+        table.symbol_to_index[&id("z")],
+    );
+    for state in 0..table.state_count {
+        table.lex_modes[state].external_lex_state = 1;
+        let ends = table.action_table[state][r].clone();
+        if matches!(ends.first(), Some(Action::Reduce(_))) {
+            table.action_table[state][z] = ends;
+            table.external_scanner_states[state] = vec![true];
+        }
+    }
+    let lexer = |source: &str, at: usize, _, _| {
+        let name = &source[at..=at];
+        let symbol = grammar
+            .find_symbol_by_name(name)
+            .ok_or(LexRefusal::NoToken {
+                at,
+                read_to: at + 1,
+            })?;
+        Ok(crate::ts_lexer::NextToken {
+            kind: u32::from(symbol.0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    for (input, mistakes) in [
+        ("lnr", &[][..]),
+        ("ln?r", &[(2, 3)]),
+        ("ln", &[(2, 2)]),
+        // Both belong to one mistake.
+        ("lln?", &[(3, 4)]),
+    ] {
+        let mut scanner = EmptyEnd(id("z"));
+        let parsed = Driver::new(&table).parse_with_recovery(input, lexer, Some(&mut scanner));
+        let parsed = parsed.unwrap_or_else(|failure| panic!("{input}: {failure:?}"));
+        let errors = parsed.errors.iter();
+        let spans: Vec<_> = errors.map(|e| (e.byte_start, e.byte_end)).collect();
+        assert_eq!(spans, mistakes, "{input}");
+        assert!(!parsed.forest.view().roots().is_empty(), "{input}");
+    }
+}
