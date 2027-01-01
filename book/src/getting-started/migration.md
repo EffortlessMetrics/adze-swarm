@@ -90,7 +90,7 @@ truth:
 
 ```rust
 let document = grammar::parse_document(source)?;
-let tree = adze::ts_compat::Tree::from_document(language.clone(), &document);
+let tree = adze::ts_compat::Tree::from_document(&language, &document);
 ```
 
 See the API reference and known limitations before assuming Tree-sitter method,

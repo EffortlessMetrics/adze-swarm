@@ -58,6 +58,18 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
+  Tree-sitter. Remove the casts where you build one (#878).
+- `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use
+  `is_error() || is_missing()` to find both. Nodes of `adze::document` are
+  unchanged (#878).
+- `ts_compat::Parser::set_language` takes a `&Language`, and still an
+  `Arc<Language>`. It returns a `LanguageError` instead of a `String`.
+  `Parser::parse` takes text or bytes, also bytes that are not UTF-8.
+  `Parser::language()` returns an `Option<&Language>`, and a clone of a `Language`
+  shares its tables. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#tree-sitter-compatible-api) lists what to
+  change for these three entries (#878).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
   It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the

@@ -32,11 +32,11 @@ module. The constructor checks the versions, language pairing, field
 metadata and start symbols before it returns a language.
 
 ```rust
-let language = std::sync::Arc::new(adze::ts_compat::Language::from_generated(
+let language = adze::ts_compat::Language::from_generated(
     grammar::GRAMMAR_NAME,
     &grammar::LANGUAGE_DESCRIPTOR_V2,
     &grammar::START_IDENTITY,
-)?);
+)?;
 ```
 
 Use `ts_compat::Parser` to parse source directly into a Tree-sitter-shaped
@@ -44,7 +44,7 @@ selected tree:
 
 ```rust
 let mut parser = adze::ts_compat::Parser::new();
-parser.set_language(language.clone())?;
+parser.set_language(&language)?;
 if let Some(tree) = parser.parse(source, None) {
     let root = tree.root_node();
     // Traverse the selected tree from root.
@@ -66,7 +66,7 @@ and wants a compatibility view over the same parse truth:
 
 ```rust
 let document = grammar::parse_document(source)?;
-let tree = adze::ts_compat::Tree::from_document(language.clone(), &document);
+let tree = adze::ts_compat::Tree::from_document(&language, &document);
 let root = tree.root_node();
 ```
 
@@ -93,7 +93,7 @@ Use this decision rule:
 | --- | --- |
 | Typed Rust values only | `grammar::parse(source)` |
 | Diagnostics, ambiguity summaries, JSON, or multiple projections | `grammar::parse_document(source)` |
-| Tree-sitter-shaped traversal from an existing document | `Tree::from_document(language, &document)` |
+| Tree-sitter-shaped traversal from an existing document | `Tree::from_document(&language, &document)` |
 | Parse source directly for Tree-sitter-shaped traversal | `ts_compat::Parser` |
 
 ## Concept Map
@@ -149,6 +149,7 @@ table and the source differ.
 
 | Type | Methods |
 | --- | --- |
+| `Point` | `new` |
 | `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
 | `Parser` | `new`, `set_language`, `language`, `parse` |
 | `Tree` | `from_document`, `language`, `root_node`, `walk`, `root_kind`, `edit`, `error_count`, `has_errors` |
@@ -161,7 +162,8 @@ table and the source differ.
 
 A `Node` is a small copy that can be compared with `==` and kept in a `HashSet`
 or a `HashMap`. Two nodes are equal only if they are the same node of the same
-document. `{:?}` writes the kind and the positions, as in Tree-sitter.
+document. `is_error` is false for a missing node, unlike `AdzeNode::is_error` in
+`adze::document`. `{:?}` writes the kind and the positions, as in Tree-sitter.
 Clippy's `mutable_key_type` warns about such keys, because a node refers to its
 tree. You can allow it there: the hash and `==` use only the node's
 number, which does not change.
@@ -171,14 +173,12 @@ These methods exist but behave differently:
 - `child`, `named_child` and the counts use `usize`, as in version 0.25 of the
   binding. Versions from 0.26 take a `u32` index. `field_name_for_child` takes a
   `usize` here and a `u32` there.
-- `Point` has `u32` fields and no `new`. In Tree-sitter they are `usize`.
 - `child_with_descendant` returns `None` for a node that is not below this one.
   Tree-sitter can return an unrelated child.
 - The root node of a cloned tree equals the root of the original. In
   Tree-sitter only the nodes below it do.
 - `Tree::edit` only records the edit. The nodes keep their old positions, and
   `parse` ignores the old tree and reads the whole source.
-- `is_error` is also true for a missing node. In Tree-sitter it is false.
 - `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
   one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
   parsers give the same text each time for the same input.
