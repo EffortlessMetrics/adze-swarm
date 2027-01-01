@@ -267,11 +267,19 @@ fn hash_of(hash: u64, bytes: &[u8]) -> u64 {
         let hash = (hash ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         hash ^ hash >> 32
     };
-    let (words, rest) = bytes.as_chunks::<8>();
-    let hash = (words.iter()).fold(hash, |hash, word| mix(hash, u64::from_le_bytes(*word)));
-    let rest = rest
-        .iter()
-        .fold(0, |rest, &byte| rest << 8 | u64::from(byte));
+    // The last word can have some bytes of the one before it.
+    let rest = if let Some(rest) = bytes.last_chunk() {
+        u64::from_le_bytes(*rest)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        u64::from(u32::from_le_bytes(*first)) | u64::from(u32::from_le_bytes(*last)) << 32
+    } else if let [first, .., last] = bytes {
+        let middle = bytes.get(1).unwrap_or(last);
+        u64::from(u32::from_le_bytes([*first, *middle, *last, 0]))
+    } else {
+        bytes.first().copied().unwrap_or_default().into()
+    };
+    let words = bytes.as_chunks::<8>().0.iter();
+    let hash = words.fold(hash, |hash, word| mix(hash, u64::from_le_bytes(*word)));
     mix(hash ^ (bytes.len() as u64) << 56, rest)
 }
 
@@ -814,6 +822,7 @@ impl TSParser {
             return;
         }
         // Not each scanner saves the same again. What does a new one do?
+        // Zeros, to notice a scanner that does not write all that it counts.
         let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
         let Some(other) = with_new_scanner(language, token, &mut buffer, |_| true) else {
             return;
@@ -896,6 +905,7 @@ impl TSParser {
         lexer.set_column(place.1);
         lexer.start();
         let valid = language.enabled_external_tokens(mode.external_lex_state);
+        // Zeros, to notice a scanner that does not write all that it counts.
         let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
         let other = with_new_scanner(language, last, &mut buffer, |payload| {
             // SAFETY: as in `scan`.
@@ -3092,7 +3102,8 @@ impl TSParser {
                 }
             }
             self.balance_stack.pop();
-            let is_part = tree.is_part_of(tree.symbol());
+            // A part that is balanced already can begin with an element.
+            let is_part = is_linear || tree.is_part_of(tree.symbol());
             let arena = self.lexer.hold.get();
             // SAFETY: only nodes with one reference are in `balance_stack`, and
             // the lock is held.
@@ -3103,7 +3114,10 @@ impl TSParser {
                     && child.flags() & flag::PARTICULAR != 0
                     && child.has_one_reference();
                 let mut is_linear = is_linear && is_inner;
-                if is_particular && !is_inner && child.is_part_of(child.symbol()) {
+                if is_particular && !is_inner && child.symbol() == SYM_ERROR_REPEAT {
+                    // Nothing in it comes from a node of the old tree.
+                    is_linear = true;
+                } else if is_particular && !is_inner && child.is_part_of(child.symbol()) {
                     linearize(child, language, arena);
                     is_linear = true;
                 }
@@ -3270,7 +3284,9 @@ impl TSParser {
             log!(self, "new_parse");
             return;
         }
-        old_tree.root.retain(self.lexer.hold.get());
+        let arena = self.lexer.hold.get();
+        arena.expect_edits();
+        old_tree.root.retain(arena);
         self.old_tree = old_tree.root;
         self.edits.clone_from(&old_tree.edits);
         self.included_range_differences =
