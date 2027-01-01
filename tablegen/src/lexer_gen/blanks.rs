@@ -9,7 +9,7 @@
 //! This follows the tokens of each mode over the separators at the cursor, as
 //! Tree-sitter's lexer builder does. The other matchers do the rest.
 
-use super::dfa::DfaPattern;
+use super::dfa::{ByteSet, DfaPattern, add_byte};
 use super::interference::{band, token_automaton};
 use super::{LexCandidate, ModeCandidates, matched_pattern};
 use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId};
@@ -26,8 +26,6 @@ const MAX_STATES: usize = 64;
 const LEAVE: u8 = 0;
 const STOP: u8 = 1;
 const FIRST: usize = 2;
-
-type ByteSet = [u64; 4];
 
 fn has(set: &ByteSet, byte: u8) -> bool {
     set.get(usize::from(byte / 64))
@@ -91,10 +89,8 @@ impl Blanks {
                 let dfa = token_automaton(&matched_pattern(grammar, *id, token))?;
                 let mut first = [0; 4];
                 for byte in 0..=u8::MAX {
-                    if !DfaPattern::is_dead(dfa.next(dfa.start(), byte))
-                        && let Some(word) = first.get_mut(usize::from(byte / 64))
-                    {
-                        *word |= 1 << (byte % 64);
+                    if !DfaPattern::is_dead(dfa.next(dfa.start(), byte)) {
+                        add_byte(&mut first, byte);
                     }
                 }
                 let live = dfa.live_states();
@@ -298,6 +294,14 @@ fn follow(
         }
     }
 
+    // Every token treats a byte like the one before it, unless a run begins.
+    let mut runs: ByteSet = [0; 4];
+    for member in &members {
+        for (into, from) in runs.iter_mut().zip(member.automaton.dfa.runs()) {
+            *into |= from;
+        }
+    }
+
     // A state holds the threads that did not just begin, and whether all
     // tokens begin here.
     type State = (BTreeSet<(usize, u16)>, bool);
@@ -333,6 +337,12 @@ fn follow(
         // separator does, and whether the complete token does.
         let mut reads = Vec::with_capacity(256);
         for byte in 0..=u8::MAX {
+            if !has(&runs, byte)
+                && let Some(&last) = reads.last()
+            {
+                reads.push(last);
+                continue;
+            }
             let (mut best, mut separator, mut goes_on) = (None, false, false);
             let mut note = |member: &Member<'_>| {
                 if separates(member) {
@@ -373,6 +383,12 @@ fn follow(
 
         let mut row = Vec::with_capacity(256);
         for (byte, (best, separator, goes_on)) in (0..=u8::MAX).zip(reads) {
+            if !has(&runs, byte)
+                && let Some(&last) = row.last()
+            {
+                row.push(last);
+                continue;
+            }
             let stops = complete.is_some_and(|complete| {
                 let precedence = best.max(separator.then_some(0));
                 match precedence.cmp(&Some(complete.band)) {

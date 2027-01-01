@@ -1549,8 +1549,13 @@ fn generated_object_like_parser_error_contract_is_feature_stable() {
             "{} should render byte range {expected_byte_range}: {rendered}",
             case.label
         );
+        // A bare `:` would read as part of the sentence.
+        let names = match case.expected {
+            [":"] => "\":\"".to_owned(),
+            names => names.join(", "),
+        };
         assert!(
-            rendered.contains(&format!("expected one of: {}", case.expected.join(", "))),
+            rendered.contains(&format!("expected one of: {names}")),
             "{} should render the expected-token set: {rendered}",
             case.label
         );

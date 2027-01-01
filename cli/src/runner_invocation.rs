@@ -14,21 +14,22 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// Reserved authority boundary for a platform-proved empty execution owner.
+/// Proof that the process started for one cache owner, and every descendant of
+/// it, is gone.
 ///
-/// This is the *cache-owner* authority, not the success receipt: a capture may
-/// report a runner success with [`crate::runner_custody::CapturedOutput`]
-/// while this type stays uninhabited. No platform receipt is bound to a cache
-/// owner yet. It has no constructor, including under cfg(test); generic Output,
-/// exit status, an error name, pipe EOF, a descendant receipt and a destructor
-/// cannot produce release authority. The future platform-only producer must
-/// bind its private invocation/cleanup evidence to the exact opaque
-/// durable-owner binding supplied by its caller.
-pub(crate) enum OwnedCleanupReceipt {}
+/// Only [`ProcessRunner::capture_owned`] creates one, from the platform's own
+/// evidence for that invocation, and it names the owner given to that call.
+/// Exit status, output, pipe EOF, time and destructors cannot produce it. A
+/// cancelled, timed out or otherwise refused capture has none, so its owner
+/// stays reserved.
+#[derive(Debug)]
+pub(crate) struct OwnedCleanupReceipt {
+    binding: [u8; 32],
+}
 
 impl OwnedCleanupReceipt {
-    pub(crate) fn is_for(&self, _binding: &[u8; 32]) -> bool {
-        match *self {}
+    pub(crate) fn is_for(&self, binding: &[u8; 32]) -> bool {
+        self.binding == *binding
     }
 }
 
@@ -65,6 +66,21 @@ pub(crate) struct ProcessRunner {
 impl ProcessRunner {
     pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         self.capture_inner(invocation).context(ProcessFailure)
+    }
+
+    /// Run a process on behalf of a durable owner. The receipt is present when
+    /// the platform proved that no process of this invocation remains, whether
+    /// or not the program itself succeeded.
+    pub(crate) fn capture_owned(
+        &self,
+        invocation: &RunnerInvocation,
+        binding: [u8; 32],
+    ) -> Result<(CapturedOutput, Option<OwnedCleanupReceipt>)> {
+        let captured = self.capture(invocation)?;
+        let receipt = captured
+            .left_no_process()
+            .then_some(OwnedCleanupReceipt { binding });
+        Ok((captured, receipt))
     }
 
     fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {

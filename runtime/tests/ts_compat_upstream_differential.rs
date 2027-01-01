@@ -75,6 +75,9 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
         assert_eq!(children[i], shown_child);
         assert_ne!(shown_child.id(), node.id());
         assert_eq!(node.child_with_descendant(shown_child), Some(shown_child));
+        if let Some(deeper) = shown_child.child(shown_child.child_count().wrapping_sub(1)) {
+            assert_eq!(node.child_with_descendant(deeper), Some(shown_child));
+        }
         assert_eq!(shown_child.child_with_descendant(node), None);
         same_node(Some(native), shown_child.parent());
         same_node(sibling(Some(i + 1)), shown_child.next_sibling());

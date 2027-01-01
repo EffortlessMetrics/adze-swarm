@@ -29,12 +29,17 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
-- `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
-  It used to write the whole document (#878).
+- Error messages name more tokens. The usual patterns for quoted text, numbers
+  with separators, fractions or exponents, and mixed-case names are listed as
+  `string`, `number`, `decimal number` and `identifier` instead of the regular
+  expression. `ParseError::expected` holds the same names. A list that contains
+  `:` is quoted, so it no longer reads `expected one of: : at 1:14` (#875).
 - The crates of this release do not build together with those of 0.10.0. Update
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
+  It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
   outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
   missing tokens (#875).
@@ -50,6 +55,18 @@ Changes for the release after 0.10.0.
 - Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
   large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
   The trees, messages and ambiguities are the same (#876).
+- Projects with a large grammar build faster and with less memory. For the
+  published Swift grammar, compiling the generated module takes 9 seconds and
+  1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
+  their lookup. Generating the SQL parser takes about half as long in an
+  optimized build script. The parsers and the typed accessors are the same. The
+  [import guide](docs/how-to/import-a-tree-sitter-grammar.md) now also optimizes
+  the build script of release builds, which Cargo does not do by default (#876).
+- With the `glr` feature, an imported grammar keeps less memory once it is
+  loaded, and loads in about half the time: 149 MB instead of 440 for Haskell, 110
+  instead of 246 for C++, and 19 instead of 39 for Python. The rows of
+  `ParseTable::action_table` in a decoded table now end with the last terminal,
+  because a nonterminal never has an action (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
@@ -121,6 +138,13 @@ Changes for the release after 0.10.0.
   longer tries equal stacks twice, and naming the unusable text for its
   message is done once. A 47 KB file in an imported SQL grammar that refuses most
   of it took 38 seconds and now takes about 2 on the same machine (#875).
+- Very long damaged text and long white space take time in proportion to their
+  length. With `glr`, 64 KB of unusable tokens took 3 seconds and now take 0.3,
+  and 32 KB of open brackets in an imported C grammar took 18 seconds and now
+  take 1. In some imported grammars, such as Bash, white space at the end of the
+  text took time by the square of its length. A run of white space inside
+  damaged text is now one node of the tree instead of one for each character
+  (#875).
 - Damaged text parses in about half the time in large grammars, and generated
   lexers do less work for valid text too. A lexer only tries the tokens that can
   begin with the next byte, and the list of expected tokens takes less time. The
@@ -183,6 +207,15 @@ Changes for the release after 0.10.0.
   gave no error. The same patterns also work in text with a syntax error, and a
   quoted token such as `"$"` is found under the name that an alias gives it
   everywhere (#876).
+- With `glr`, damaged text in an imported grammar with an external scanner no
+  longer fails without a document when the scanner gives a token without text that
+  does not fit. Unfinished Python such as `def e):` with `assert` below it, and
+  Haskell with a stray `|`, returned a `GlrRuntimeFailure` from `parse_document` and
+  `reparse`. The mistake is now what follows that token, and the text around it stays
+  in the tree (#875).
+- `pure_incremental::IncrementalParser` no longer loses text that is typed in front
+  of the blank lines at the start of a file, or misses a byte order mark that an
+  edit adds or removes there, in imported grammars (#879).
 - With `glr`, `validate_fields` and `validate_children` accept a valid document
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees

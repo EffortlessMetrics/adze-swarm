@@ -163,7 +163,8 @@ A `Node` is a small copy that can be compared with `==` and kept in a `HashSet`
 or a `HashMap`. Two nodes are equal only if they are the same node of the same
 document. `{:?}` writes the kind and the positions, as in Tree-sitter.
 Clippy's `mutable_key_type` warns about such keys, because a node refers to its
-tree. The warning does not apply: the hash and `==` use only the node's number.
+tree. You can allow it there: the hash and `==` use only the node's
+number, which does not change.
 
 These methods exist but behave differently:
 
@@ -498,7 +499,8 @@ comparison for JSON and for grammars that combine the features below. Add
   `/\s/` and the token is not immediate, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
-  set `opt-level = 2` under `[profile.dev.build-override]`.
+  set `opt-level = 2` under `[profile.dev.build-override]`, and under
+  `[profile.release.build-override]` for release builds.
 
 ### Where Broader Coverage Is Needed
 

@@ -1210,12 +1210,13 @@ fn edit_everywhere(
     parser.set_language(language).unwrap();
     let first = parser.parse_string_with_tree(old, None).root.unwrap();
     let mut edits = Vec::new();
-    for at in 0..=old.len() {
+    for at in (0..=old.len()).filter(|&at| old.is_char_boundary(at)) {
+        let (before, after) = old.split_at(at);
         for typed in typed {
-            edits.push(format!("{}{typed}{}", &old[..at], &old[at..]));
+            edits.push(format!("{before}{typed}{after}"));
         }
-        if at < old.len() {
-            edits.push(format!("{}{}", &old[..at], &old[at + 1..]));
+        if let Some(next) = after.chars().next() {
+            edits.push(format!("{before}{}", &after[next.len_utf8()..]));
         }
     }
     for new in edits {
@@ -1646,6 +1647,20 @@ fn a_comment_can_begin_behind_the_blanks_of_another() {
     );
 }
 
+/// No token follows, so all of the white space is skipped. Searching the rest
+/// of it again after each character took minutes here.
+#[test]
+fn trailing_white_space_takes_linear_time() {
+    let started = std::time::Instant::now();
+    let spaces = format!("a{}", " ".repeat(100_000));
+    let document = shell::parse_document(&spaces).unwrap();
+    assert!(document.diagnostics().is_empty());
+    let lines = format!("a{}", "\n".repeat(100_000));
+    let document = readings::parse_document(&lines).unwrap();
+    assert!(document.diagnostics().is_empty());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
 /// The scanner would end the statement with the rest of the text.
 #[test]
 fn a_stray_token_does_not_hide_the_rest() {
@@ -1656,6 +1671,16 @@ fn a_stray_token_does_not_hide_the_rest() {
     for source in ["a )\nb", "a (b) ) c", "(a ( b\nc"] {
         let document = strays::parse_document(source).unwrap();
         assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
+/// The tree does not show the white space or the byte order mark before its
+/// root, but an edit there still changes what follows.
+#[test]
+fn an_edit_in_front_of_the_root_is_read() {
+    let typed = ["1 ", " ", "\n", "\u{feff}", "\u{feff}2", "]"];
+    for old in ["\n\n[1]\n{}", " 1 2", "[1]", "\u{feff}3 4", "\u{feff}\n3"] {
+        edit_everywhere(&json::LANGUAGE, old, &typed, |_| {});
     }
 }
 
