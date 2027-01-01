@@ -357,6 +357,13 @@ stay in the tree.
   token before it, or leaves out the end of a quotation that has no start.
   So a call without its `)` gives one error, and the lines after it are not
   read as more arguments.
+- A missing word can stand further back. Without its `match`, `match x { 1 => 2 }`
+  starts like a record, and only the `1` does not fit. So the parser next tries
+  one missing token in front of each of the last 12 parts that it has read, and
+  reads the text from there again. The repair has to read 24 tokens from the
+  mistake on, or finish. The error still names the `1`, and the tree holds the
+  missing `match` in front of the `x`. Text before an earlier mistake is not
+  read again.
 - If there is none, for example because the next mistake is near, it tries to
   leave the token out, then to add one missing token before it, then to put a
   missing token in its place. It accepts the first repair after which it can

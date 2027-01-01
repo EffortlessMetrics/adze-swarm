@@ -540,16 +540,7 @@ impl Parser {
 
     /// Release owned partial trees without recursing through a reduction chain.
     fn discard_stack_iteratively(&mut self) {
-        let mut pending = Vec::new();
-        for entry in self.stack.drain(..) {
-            if let Some(subtree) = entry.subtree {
-                pending.push(subtree);
-            }
-            pending.extend(entry.pending);
-        }
-        while let Some(mut subtree) = pending.pop() {
-            pending.append(&mut subtree.children);
-        }
+        drop_iteratively(std::mem::take(&mut self.stack));
     }
 
     /// Parses a UTF-8 string and returns a [`ParseResult`].
@@ -926,7 +917,9 @@ impl Parser {
                 let token_end = position + token.length;
                 self.skip_extra(language, token.symbol, position..token_end);
                 let end_point = advance_point(point, &source[position..token_end]);
-                self.commit_external_state(&token);
+                if self.commit_external_state(&token) || compound.is_some() {
+                    recovery.settled = recovery.settled.max(token_end);
+                }
                 let extra = compound.map(|extra| extra.tree).unwrap_or(Subtree {
                     symbol: token.symbol,
                     children: Vec::new(),
@@ -1028,7 +1021,9 @@ impl Parser {
                     // Create leaf node
                     let token_end = position + token.length;
                     let end_point = advance_point(point, &source[position..token_end]);
-                    self.commit_external_state(&token);
+                    if self.commit_external_state(&token) {
+                        recovery.settled = recovery.settled.max(token_end);
+                    }
                     let subtree = Subtree {
                         symbol: token.symbol,
                         children: Vec::new(),
@@ -1132,6 +1127,7 @@ impl Parser {
                     if goal.is_some() {
                         break;
                     }
+                    let mistake = position;
                     let token = self.whole_unusable_token(language, &mut recovery, position, token);
                     let mut expected = self.get_expected_symbols(language, current_state);
                     if !recovery.exhausted() {
@@ -1191,10 +1187,24 @@ impl Parser {
                         self.set_adjacency(Adjacency::new(language));
                         (position, point) = (at, at_point);
                     }
+                    if let Repair::Earlier { keep, at, .. } = repair {
+                        let given_up = self.stack.split_off(keep);
+                        drop_iteratively(given_up);
+                        if let Some(top) = self.stack.last_mut() {
+                            top.pending.retain(|node| node.start_byte < at.0);
+                        }
+                        if keep == 1 {
+                            prefix_nodes.retain(|node| node.start_byte < at.0);
+                        }
+                        self.go_back(language, at.0);
+                        (position, point) = at;
+                    }
                     // Text that no repair keeps, and the symbols it lacked.
                     let (keep, resume, missing) = match repair {
                         Repair::Skip => (self.stack.len(), end_byte, Vec::new()),
-                        Repair::Insert(symbol) | Repair::InsertAt(symbol, _) => {
+                        Repair::Insert(symbol)
+                        | Repair::InsertAt(symbol, _)
+                        | Repair::Earlier { symbol, .. } => {
                             (self.stack.len(), position, vec![symbol])
                         }
                         Repair::Replace(symbol) => (self.stack.len(), end_byte, vec![symbol]),
@@ -1238,6 +1248,7 @@ impl Parser {
                     top.point = resume_point;
                     position = resume;
                     point = resume_point;
+                    recovery.settled = mistake.max(position) + 1;
                     let inserted = missing.into_iter().all(|symbol| {
                         self.insert_missing(
                             language,
@@ -1269,7 +1280,8 @@ impl Parser {
 
     /// Keep the scanner's state once its token is on the stack. A reduction
     /// scans the same token again, which must start from the earlier state.
-    fn commit_external_state(&mut self, token: &Token) {
+    /// Returns whether it is another state than before.
+    fn commit_external_state(&mut self, token: &Token) -> bool {
         if token.is_external
             && let Some(external) = self
                 .lexer
@@ -1277,8 +1289,11 @@ impl Parser {
                 .and_then(|lexer| lexer.external.as_mut())
             && let Some(state) = external.pending.take()
         {
+            let changed = external.committed.as_ref() != Some(&state);
             external.committed = Some(state);
+            return changed;
         }
+        false
     }
 
     /// Lex a token at the current position
@@ -2568,6 +2583,18 @@ impl<'a> ChildWalker<'a> {
 impl Default for Parser {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Release owned partial trees without recursing through a reduction chain.
+fn drop_iteratively(entries: Vec<StackEntry>) {
+    let mut pending = Vec::new();
+    for entry in entries {
+        pending.extend(entry.subtree);
+        pending.extend(entry.pending);
+    }
+    while let Some(mut subtree) = pending.pop() {
+        pending.append(&mut subtree.children);
     }
 }
 
