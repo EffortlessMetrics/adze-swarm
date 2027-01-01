@@ -8,6 +8,8 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-tablegen"
 readme = "README.md"
+keywords = ["parser", "glr", "grammar", "codegen", "tree-sitter"]
+categories = ["parsing"]
 publish = true
 include = ["Cargo.toml", "LICENSE*", "README*", "src/**", "MIGRATING.md"]
 
