@@ -1039,6 +1039,12 @@ impl TSParser {
                     && language.table_entry(state, symbol).count > 0
             };
             if is_same {
+                // Another version may find it there.
+                let arena = self.lexer.hold.get();
+                leaf.retain(arena);
+                let token = leaf.with_leaf_state(state, arena);
+                self.set_cached_token(position, last_external_token, token);
+                token.release(self.lexer.hold.get());
                 return Some(state);
             }
             if leaf == tree {
@@ -1056,6 +1062,9 @@ impl TSParser {
                 tree.padding(),
                 tree.size(),
                 tree.is_keyword(),
+                // What a later edit changes.
+                tree.lookahead_bytes(),
+                tree.depends_on_column(),
             )
         };
         let is_same = facts(token) == facts(leaf) && !token.is_error();
