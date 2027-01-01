@@ -180,6 +180,7 @@ impl TSParser {
     ) -> Result<Pending, Stopped> {
         let must_count = self.options.progress_callback.is_some();
         let has_pure_scanner = self.has_pure_scanner();
+        // After a stop, `last_position` is 0 up to the next token, as in C.
         let mut did_shift = false;
         loop {
             let entries = self.stack.entries::<IS_SEGMENT>();
@@ -264,7 +265,6 @@ impl TSParser {
                         }
                         let state = if is_extra { state } else { next };
                         self.shift_flat::<IS_SEGMENT>(state, lookahead, is_extra, position);
-                        // After a stop, `last_position` is 0 up to the first token.
                         did_shift = true;
                         if IS_SEGMENT {
                             self.stack.note_segment();
