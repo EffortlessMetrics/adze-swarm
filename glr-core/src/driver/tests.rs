@@ -703,10 +703,10 @@ impl BranchExternalScanner for EmptyEnd {
         &mut self,
         input: &str,
         pos: usize,
-        _: &[bool],
+        valid: &[bool],
         _: crate::LexMode,
     ) -> Option<crate::ts_lexer::NextToken> {
-        matches!(input.as_bytes().get(pos), None | Some(b'?')).then_some(
+        (valid == [true] && matches!(input.as_bytes().get(pos), None | Some(b'?'))).then_some(
             crate::ts_lexer::NextToken {
                 kind: u32::from(self.0.0),
                 start: pos as u32,
@@ -774,4 +774,47 @@ fn recovery_reads_on_behind_an_empty_scanner_token() {
         assert_eq!(spans, mistakes, "{input}");
         assert!(!parsed.forest.view().roots().is_empty(), "{input}");
     }
+}
+
+// Nothing is wrong with a scanner whose empty tokens fit only behind text that
+// the driver has added. The mistake is the end of the input.
+#[test]
+fn empty_tokens_behind_an_insertion_are_a_mistake_in_the_input() {
+    let mut grammar = GrammarBuilder::new("ends")
+        .token("l", "l")
+        .token("k", "k")
+        .token("r", "r")
+        .external("z")
+        .rule("S", vec!["l", "k", "B", "r"])
+        .rule("B", vec!["B", "z"])
+        .rule("B", vec!["z"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    for mode in &mut table.lex_modes {
+        mode.external_lex_state = 1;
+    }
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let parse = |input: &str| {
+        let lexer = |source: &str, at: usize, _| {
+            Some(crate::ts_lexer::NextToken {
+                kind: u32::from(id(source.get(at..=at)?).0),
+                start: at as u32,
+                end: at as u32 + 1,
+            })
+        };
+        let mut scanner = EmptyEnd(id("z"));
+        Driver::new(&table).parse_streaming_with_branch_scanner(input, lexer, Some(&mut scanner))
+    };
+    let Err(GlrError::UnexpectedToken(mistake)) = parse("l") else {
+        panic!("the end of the input is the mistake");
+    };
+    assert_eq!((mistake.byte_start, mistake.found_is_eof), (1, true));
+    assert_eq!(mistake.expected, [id("k")]);
+    // Here the scanner repeats itself on its own.
+    let Err(GlrError::Lex(message)) = parse("lk") else {
+        panic!("the scanner never ends");
+    };
+    assert!(message.contains("too many zero-width tokens"), "{message}");
 }

@@ -157,6 +157,9 @@ Changes for the release after 0.10.0.
   Haskell with a stray `|`, returned a `GlrRuntimeFailure` from `parse_document` and
   `reparse`. The mistake is now what follows that token, and the text around it stays
   in the tree (#875).
+- With `glr`, unfinished JavaScript or TypeScript such as `(function(` gives a document
+  with its mistakes. Repairs made room for endless automatic semicolons there, and the
+  parse failed with "too many zero-width tokens" (#875).
 - `pure_incremental::IncrementalParser` no longer loses text that is typed in front
   of the blank lines at the start of a file, or misses a byte order mark that an
   edit adds or removes there, in imported grammars (#879).

@@ -7,8 +7,9 @@ change_class = "behavior_change"
 claim_boundary = "In imported grammars, an incremental parse reads text and byte order marks that an edit puts in front of the root. With glr, an external scanner token without text that does not fit is repaired like other mistakes instead of ending the parse without a document."
 non_goals = ["No new reuse of old trees, no change to trees of valid input and no change to support tiers."]
 return_conditions = ["Rerun the random edit comparison of imported languages when recovery, external scanning or tree reuse changes."]
-owned_seams = []
+owned_seams = [".allow/spec-system/slices/adze-879-imported-edits-v1.toml"]
 shared_seams = [
+    "glr-core/src/driver.rs",
     "glr-core/src/driver/recovery.rs",
     "glr-core/src/driver/tests.rs",
     "runtime/src/pure_parser/mod.rs",
