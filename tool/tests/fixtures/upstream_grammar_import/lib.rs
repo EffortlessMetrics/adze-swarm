@@ -560,6 +560,72 @@ fn a_field_is_found_where_several_forms_fit_the_children() {
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
+/// The generator once listed the parts of the hidden rule as the field, and the
+/// runtime then refused every text in the language.
+#[test]
+fn a_field_can_hold_a_hidden_rule_under_an_alias() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    same!(queried, QUERIED, source);
+    let patterns = [
+        "(step from: (pair) @f to: (name) @t)",
+        "(step from: (pair _ @n (list) @l))",
+        "(step from: (_) @f)",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// A supertype is not shown, so its fields are those of the node around it.
+#[test]
+fn a_query_finds_the_fields_inside_a_supertype() {
+    let source = "unit 1; unit a;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = [
+        "(unit size: (number) @s)",
+        "(unit label: (_) @l)",
+        "(unit !size) @u",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+    assert!(compile_query_for_document("(unit from: (_) @f)", &document).is_err());
+}
+
+/// The label of a child tells which form of the rule it belongs to.
+#[test]
+fn a_supertype_follows_the_field_of_the_child() {
+    let source = "pick a; pick 1; pick b.c;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(value) @v", "(pick (value) @v)", "(pick key: (_) @k)"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// No node has the root among its children, but the top of a query sees it.
+#[test]
+fn a_group_can_hold_the_root() {
+    for source in ["", "# one\na = b;"] {
+        let document = queried::parse_document(source).unwrap();
+        let patterns = [
+            "(source)+ @s",
+            "((comment)* @c . (source) @s)",
+            "((source) @s . (comment)* @c)",
+            // No text equals one of no values, not even the empty one.
+            "((source) @s (#not-any-of? @s))",
+        ];
+        same_captures(&document, QUERIED, source, &patterns);
+    }
+}
+
+/// Tree-sitter shows no node for a hidden token, so its field selects nothing.
+#[test]
+fn a_field_on_a_hidden_token_selects_nothing() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    for pattern in ["(step end: _ @e)", "(step end: (_) @e)"] {
+        assert!(reference_captures(QUERIED, source, pattern).is_empty());
+        assert!(captures(&document, pattern).is_empty(), "{pattern}");
+    }
+    same_captures(&document, QUERIED, source, &["(step _ @n)"]);
+}
+
 /// The schema lists a supertype, and not what else can stand for it.
 #[test]
 fn documents_with_every_form_of_a_supertype_pass_their_checks() {
@@ -608,6 +674,79 @@ fn a_quoted_token_can_be_the_name_of_an_alias() {
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
+/// Published highlight, tag and local files use each of these forms.
+#[test]
+fn queries_read_the_syntax_of_published_files() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        // A field that must be absent.
+        "(entry !name) @e",
+        "(entry !name value: (_) @v) @e",
+        "(define name: (name) @n !kind) @e",
+        // Several captures, and groups around one pattern.
+        "(name) @a @b",
+        "(entry name: (name) @a @b @c)",
+        "((name)) @a",
+        "(entry (\"=\") @e)",
+        "(entry name: ((name) @n (#eq? @n \"a\")))",
+        // Siblings.
+        "((comment)* @doc . (define name: (name) @name) @def)",
+        "((comment)+ @doc . (define name: (name) @name) @def)",
+        "((comment) @doc . (define) @def)",
+        "((define) @a (entry) @b)",
+        "((comment)? @doc . [(define name: (name) @n) (entry name: (name) @n)] @def)",
+        "(list ((value) @a . \",\" . (value) @b))",
+        "((define) @a . (define) @b) @c",
+        "name: (name) @n",
+        "value: (number) @v",
+        "(entry name: ((name) @n .))",
+        "(list ((number) @r .))",
+        "(comment)+ @c",
+        "((comment)+ @c)",
+        // Predicates.
+        "((name) @n (#is-not? local) (#set! a.b c) (#set! \"x\" \"y\") (#set! p))",
+        "((name) @n (#strip! @n \"a\") (#lua-match? @n \"^a\"))",
+        "((name) @n (#not-any-of? @n \"a\" \"b\"))",
+        "((name) @n (#any-of? @n a b))",
+        "((name) @n (#eq? @n a))",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    let source = "a = b; def c d; ) $f(1);";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(ERROR) @e", "[(ERROR) (name)] @e"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// A name is a value or a target in some places only.
+#[test]
+fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        "(value) @v",
+        "(target) @v",
+        "(value/number) @v",
+        "(target/name) @v",
+        "(entry value: (target/name) @v)",
+        "(loop name: (target/name) @v)",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    // A grammar with conflicts, where the document keeps every hidden rule.
+    let source = "let a, b: T = c\nd.e = f(g)\nnew U { h: i }\n";
+    let document = features::parse_document(source).unwrap();
+    let patterns = [
+        "(expression/identifier) @e",
+        "(expression/selector) @e",
+        "(expression) @e",
+        "(assignment right: (expression/call_expression) @c)",
+        "[(expression/identifier) (type_name)] @e",
+    ];
+    same_captures(&document, FEATURES, source, &patterns[..1]);
+    same_captures(&document, FEATURES, source, &patterns[2..]);
+    assert!(captures(&document, patterns[1]).is_empty());
+}
+
 #[test]
 fn a_query_can_name_a_comment_inside_a_node() {
     let source = "[1, /* a */ /* b */ 2, 3 /* c */]\n// end\n";
@@ -627,6 +766,21 @@ fn a_query_can_name_a_comment_inside_a_node() {
     for pattern in ["(pair value: (comment) @c)", "(comment (comment) @c)"] {
         let refused = compile_query_for_document(pattern, &document);
         assert!(refused.is_err(), "{pattern}");
+    }
+}
+
+/// A comment that is a rule with parts stands anywhere too, for both engines.
+#[test]
+fn a_query_can_name_a_comment_with_parts() {
+    let source = "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i";
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+    for (document, language) in [
+        (comments::parse_document(source).unwrap(), plain),
+        (forked_comments::parse_document(source).unwrap(), forked),
+    ] {
+        let patterns = ["(source (line) @c)", "(source [(line) (block) (long)] @c)"];
+        same_captures(&document, language, source, &patterns);
     }
 }
 
@@ -1907,6 +2061,56 @@ fn a_document_finds_its_ambiguities_when_asked() {
     assert_eq!(refused.outcome(), ParseOutcome::Failed);
     let refused = &refused.diagnostics()[0].message;
     assert!(refused.contains("limit"), "{refused}");
+}
+
+/// Each parse has its own C scanner, so threads that parse with the same and
+/// with other grammars at once do not see each other's scanner state.
+#[test]
+fn threads_do_not_share_the_state_of_a_scanner() {
+    type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+    let inputs: [(Parse, &str); 8] = [
+        (comments::parse_document, r#""a""b"%-"c""d"%+"e""f""#),
+        (comments::parse_document, r#""a""b"%+"c""d"%-"e""f""#),
+        (
+            forked_comments::parse_document,
+            "%-\"a\"\"b\" [=[ %+ ]=]\"c\"\"d\"",
+        ),
+        (readings::parse_document, "@a /* one */ b;"),
+        (readings::parse_document, "/* first */ a /* two */;"),
+        (readings::parse_document, "a /b;"),
+        (ties::parse_document, "a * b;"),
+        (features::parse_document, "let a = 1\nlet b, c: []T = a"),
+    ];
+    let describe = |index: usize| {
+        let (parse, source) = inputs[index];
+        let document = parse(source).unwrap();
+        format!("{document:?} {:?}", document.ambiguities())
+    };
+    let start = std::sync::Barrier::new(8);
+    let results: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|worker| {
+                let (describe, start) = (&describe, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let mut found = vec![String::new(); 8];
+                    for step in 0..400 {
+                        let index = (step * 3 + worker) % 8;
+                        let text = describe(index);
+                        assert!(step < 8 || found[index] == text);
+                        found[index] = text;
+                    }
+                    found
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    let alone: Vec<_> = (0..8).map(describe).collect();
+    assert!(results.iter().all(|result| *result == alone));
 }
 
 /// White space and hidden extras at the start are not part of the root.
