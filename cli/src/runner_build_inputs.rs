@@ -593,6 +593,21 @@ fn refuse_unpinned_config(bytes: &[u8]) -> Result<(), &'static str> {
     if config.contains_key("paths") || config.contains_key("patch") {
         return Err("a dependency is replaced by local or unpinned sources");
     }
+    // Another registry still has to match the recorded checksums. The content
+    // of a directory can change while the configuration stays the same.
+    let local_source = config
+        .get("source")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|sources| {
+            sources.values().any(|source| {
+                ["directory", "local-registry", "git"]
+                    .iter()
+                    .any(|key| source.get(key).is_some())
+            })
+        });
+    if local_source {
+        return Err("a source is replaced by local or unpinned files");
+    }
     if ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"]
         .iter()
         .any(|key| sets("build", key))
@@ -810,8 +825,16 @@ mod tests {
         assert_eq!(found.len(), before + places.len());
         assert!(places.iter().all(|path| found.contains_key(path)));
 
+        let mirror = "[source.crates-io]\nreplace-with = \"mirror\"\n\
+                      [source.mirror]\nregistry = \"sparse+https://example.com/\"\n";
+        std::fs::write(&places[2], mirror).unwrap();
+        assert!(read().is_ok(), "checksums still hold for a registry mirror");
+
         for refused in [
             "include = [\"other.toml\"]\n",
+            "[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"vendor\"\n",
+            "[source.v]\nlocal-registry = \"/registry\"\n",
+            "[source.v]\ngit = \"https://example.com/index\"\n",
             "paths = [\"/local\"]\n",
             "[patch.crates-io]\nadze = { path = \"/local\" }\n",
             "[build]\nrustc-wrapper = \"sccache\"\n",
