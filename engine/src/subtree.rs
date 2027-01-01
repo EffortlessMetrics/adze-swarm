@@ -646,10 +646,13 @@ impl Subtree {
     }
 
     /// `ts_subtree_external_scanner_state_eq`.
+    #[inline]
     #[must_use]
     pub fn scanner_state_eq(self, other: Self) -> bool {
-        let bytes = |tree: Self| tree.scanner_state().map_or(&[][..], ScannerState::bytes);
-        bytes(self) == bytes(other)
+        self == other || {
+            let bytes = |tree: Self| tree.scanner_state().map_or(&[][..], ScannerState::bytes);
+            is_same_state(bytes(self), bytes(other))
+        }
     }
 
     /// `ts_subtree_last_external_token`.
@@ -1221,6 +1224,15 @@ impl Subtree {
         self.release(arena);
         copy
     }
+}
+
+/// Whether two states of a scanner are equal. Most are empty, and comparing
+/// those with `==` can be slow: the `memcmp` of some C libraries loads from the
+/// address even then, and that of an empty slice is not mapped.
+#[inline]
+#[must_use]
+pub fn is_same_state(first: &[u8], second: &[u8]) -> bool {
+    first.len() == second.len() && (first.is_empty() || first == second)
 }
 
 /// `ts_subtree__error_extent_cost`.

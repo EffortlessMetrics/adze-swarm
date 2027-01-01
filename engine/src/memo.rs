@@ -18,7 +18,7 @@ const MAX_SPACE: usize = 120;
 const MAX_KEY: usize = 32;
 const MAX_LEVEL: u64 = 2;
 const MIN_ENTRIES: usize = 1 << 7;
-const MAX_ENTRIES: usize = 1 << 13;
+const MAX_ENTRIES: usize = 1 << 16;
 
 /// What an entry says.
 #[derive(Clone, Copy, PartialEq, Eq)]

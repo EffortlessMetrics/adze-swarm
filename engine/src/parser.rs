@@ -553,7 +553,8 @@ impl TSParser {
                 if found {
                     let length = self.serialize_scanner(language);
                     let old = external_token.scanner_state().map(ScannerState::bytes);
-                    let changed = old.unwrap_or_default() != &self.scanner_buffer[..length];
+                    let changed =
+                        !is_same_state(old.unwrap_or_default(), &self.scanner_buffer[..length]);
                     // An empty token that changes nothing would come again and
                     // again.
                     if self.lexer.token_end().bytes <= position.bytes && !changed {
