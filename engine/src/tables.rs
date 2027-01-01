@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 /// packed.
 const MAX_ROW_BYTES: usize = 8 << 20;
 
+/// A place for each number that a state can have. The memory that no state uses
+/// is never touched.
+const STATES: Layout = Layout::new::<[State; 1 << 16]>();
+
 /// What the parser needs in a state.
 #[repr(C)]
 #[derive(Default)]
@@ -87,9 +91,8 @@ impl Tables {
 
     fn new(language: Lang) -> Self {
         let state_count = language.state_count().max(1) as usize;
-        let layout = Self::layout(state_count);
         // SAFETY: the layout is not empty. All parts of a `State` may be zero.
-        let states = unsafe { alloc_zeroed(layout) };
+        let states = unsafe { alloc_zeroed(STATES) };
         let symbol_count = language.symbol_count() as usize;
         let symbol_flags = (0..symbol_count)
             .map(|symbol| {
@@ -104,7 +107,7 @@ impl Tables {
         Self {
             language,
             has_aliases,
-            states: NonNull::new(states.cast()).unwrap_or_else(|| handle_alloc_error(layout)),
+            states: NonNull::new(states.cast()).unwrap_or_else(|| handle_alloc_error(STATES)),
             state_count,
             symbol_count,
             symbol_flags,
@@ -116,10 +119,6 @@ impl Tables {
         Layout::array::<u16>(length.max(1)).unwrap_or(Layout::new::<u16>())
     }
 
-    fn layout(state_count: usize) -> Layout {
-        Layout::array::<State>(state_count).unwrap_or(Layout::new::<State>())
-    }
-
     /// The language itself.
     #[inline]
     pub(crate) fn lang(&self) -> Lang {
@@ -129,7 +128,7 @@ impl Tables {
     #[inline]
     fn state(&self, state: TSStateId) -> &State {
         debug_assert!(usize::from(state) < self.state_count);
-        // SAFETY: a state from the tables is below their number.
+        // SAFETY: there is a place for each number of 16 bits.
         let state = unsafe { self.states.add(usize::from(state)).as_ref() };
         if state.row.load(Ordering::Acquire).is_null() {
             self.unpack(state);
@@ -155,7 +154,9 @@ impl Tables {
     #[cold]
     fn unpack(&self, state: &State) {
         let index = (&raw const *state).addr() - self.states.addr().get();
-        let id = (index / size_of::<State>()) as TSStateId;
+        // There is no other state in a valid table. But a wrong one must not
+        // read other memory.
+        let id = (index / size_of::<State>()).min(self.state_count - 1) as TSStateId;
         let mode = self.language.lex_mode(id);
         let relaxed = Ordering::Relaxed;
         state.lex_state.store(mode.lex_state, relaxed);
@@ -204,7 +205,8 @@ impl Tables {
     /// `ts_language_lookup`.
     #[inline]
     pub(crate) fn lookup(&self, state: TSStateId, symbol: TSSymbol) -> u16 {
-        let row = self.state(state).row.load(Ordering::Relaxed);
+        // Another thread may have stored another row since, with the same values.
+        let row = self.state(state).row.load(Ordering::Acquire);
         if std::ptr::eq(row, &raw const PACKED) {
             return self.language.lookup(state, symbol);
         }
@@ -283,7 +285,7 @@ impl Tables {
 impl Drop for Tables {
     fn drop(&mut self) {
         // SAFETY: `new` made it with the same layout.
-        unsafe { dealloc(self.states.as_ptr().cast(), Self::layout(self.state_count)) };
+        unsafe { dealloc(self.states.as_ptr().cast(), STATES) };
         let rows = self.rows.get_mut().unwrap_or_else(PoisonError::into_inner);
         for (block, length) in rows.blocks.drain(..) {
             // SAFETY: as above.

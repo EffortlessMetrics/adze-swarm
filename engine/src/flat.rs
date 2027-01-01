@@ -220,11 +220,16 @@ impl TSParser {
                     });
                 }
                 if must_count && let Err(stopped) = self.check_progress(Some(position.bytes), 1) {
-                    // The next call goes on with this token.
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);
                     }
-                    lookahead.release(self.lexer.hold.get());
+                    self.stopped_at = Some(Pending {
+                        lookahead,
+                        needs_lex: false,
+                        did_reuse: false,
+                        lex_state: None,
+                        entry,
+                    });
                     return Err(stopped);
                 }
                 match next {

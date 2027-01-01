@@ -13,6 +13,7 @@ use crate::arena::Arena;
 use crate::length::Length;
 use crate::list::List;
 use crate::subtree::{ERROR_COST_PER_RECOVERY, Subtree};
+use std::collections::HashSet;
 
 /// The state in which the parser skips tokens.
 pub(crate) const ERROR_STATE: TSStateId = 0;
@@ -1044,6 +1045,109 @@ impl Stack {
     pub(crate) fn mark_rival(&mut self, version: Version) {
         let index = self.known_index(self.heads.at(version).node);
         self.nodes.at_mut(index).first.is_rival = true;
+    }
+
+    /// Note that other versions, which are gone, looked at the text up to
+    /// `reach`. So what is on top of the only version depends on that too.
+    pub(crate) fn extend_lookahead(&mut self, reach: u32, arena: &mut Arena) {
+        let mut number = self.heads.at(0).node;
+        loop {
+            let index = self.index(number, arena);
+            let end = self.nodes.at(index).position.bytes;
+            let link_count = usize::from(self.nodes.at(index).link_count);
+            if end >= reach || link_count == 0 {
+                return;
+            }
+            for place in 0..link_count {
+                let link = self.nodes.at_mut(index).link_mut(place);
+                link.subtree = link.subtree.reaching(reach, end, arena);
+            }
+            // A reduction does not take the extras on top.
+            let first = self.nodes.at(index).first;
+            if first.subtree.is_null() || !first.subtree.is_extra() {
+                return;
+            }
+            number = first.node;
+        }
+    }
+
+    /// As [`Self::mark_rival`], for what is on the stack of the only version and
+    /// begins behind `low`. Other versions, which are gone, made nodes from there on. Whether
+    /// they could do so depends on what was on the stack below.
+    pub(crate) fn mark_rivals(&mut self, low: u32) {
+        // Mostly there is only one way down.
+        let Some(number) = self.mark_entries(self.heads.at(0).node, low) else {
+            return;
+        };
+        let mut pending = vec![number];
+        let mut seen = HashSet::new();
+        while let Some(number) = pending.pop() {
+            if !seen.insert(number) {
+                continue;
+            }
+            let node = self.known_index(number);
+            for index in 0..usize::from(self.nodes.at(node).link_count) {
+                let below = self.nodes.at(node).link(index).node;
+                if self.is_behind(below, low) {
+                    self.nodes.at_mut(node).link_mut(index).is_rival = true;
+                    pending.extend(self.mark_entries(below, low));
+                }
+            }
+        }
+    }
+
+    /// The part of [`Self::mark_rivals`] from this node down to the first one
+    /// with several links, which it returns.
+    fn mark_entries(&mut self, number: u32, low: u32) -> Option<u32> {
+        let mut number = number;
+        loop {
+            let node = self.flat_node(number);
+            let below = match node {
+                Some(node) => match self.nodes.at(node).link_count {
+                    0 => return None,
+                    1 => self.nodes.at(node).first.node,
+                    _ => return Some(number),
+                },
+                // An entry of the flat stack. The first one has a node.
+                None => number - 1,
+            };
+            if !self.is_behind(below, low) {
+                return None;
+            }
+            if let Some(node) = node {
+                self.nodes.at_mut(node).first.is_rival = true;
+            }
+            if number & FLAT != 0 {
+                self.flat.at_mut((number & !FLAT) as usize).is_rival = true;
+            }
+            number = below;
+        }
+    }
+
+    /// Whether what is above this node begins behind `low`. An empty node can be
+    /// between the two.
+    #[inline]
+    fn is_behind(&self, number: u32, low: u32) -> bool {
+        let position = self.place(number).0.bytes;
+        position > low
+            || position == low
+                && match self.flat_node(number) {
+                    Some(node) => (self.nodes.at(node).links())
+                        .any(|link| self.place(link.node).0.bytes == low),
+                    None => {
+                        let index = number & !FLAT;
+                        index > 0 && self.place(number - 1).0.bytes == low
+                    }
+                }
+    }
+
+    /// The index of a node, or `None` for a flat entry that has none.
+    fn flat_node(&self, number: u32) -> Option<usize> {
+        if number & FLAT == 0 {
+            return Some(number as usize);
+        }
+        let node = self.flat_nodes.get((number & !FLAT) as usize).copied();
+        node.filter(|&node| node != NONE).map(|node| node as usize)
     }
 
     /// `ts_stack_push`. Takes over the reference to the subtree.

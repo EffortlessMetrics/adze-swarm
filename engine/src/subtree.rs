@@ -842,6 +842,33 @@ impl Subtree {
         (lookahead < 16).then_some(Self(self.0 ^ (mine ^ lookahead) << 44))
     }
 
+    /// This node, which ends at `end`, with a lookahead that goes to `reach` at
+    /// least. Takes over a reference, and returns one.
+    pub(crate) fn reaching(self, reach: u32, end: u32, arena: &mut Arena) -> Self {
+        let lookahead_bytes = reach.saturating_sub(end);
+        if self.is_null() || lookahead_bytes <= self.lookahead_bytes() {
+            return self;
+        }
+        if self.is_inline() {
+            if lookahead_bytes < 16 {
+                return Self(self.0 & !(0xf << 44) | u64::from(lookahead_bytes) << 44);
+            }
+            let leaf = Leaf {
+                symbol: self.symbol(),
+                padding: self.padding(),
+                size: self.size(),
+                lookahead_bytes,
+                parse_state: self.parse_state(),
+                flags: 0,
+            };
+            return Self::new_heap_leaf(arena, self.flags(), &leaf);
+        }
+        let tree = self.make_mut(arena);
+        // SAFETY: `make_mut` gives the only reference, and the lock is held.
+        unsafe { tree.header_mut() }.lookahead_bytes = lookahead_bytes;
+        tree
+    }
+
     /// An inline token like another one.
     #[inline]
     pub(crate) fn from_template(template: Self, parse_state: TSStateId) -> Self {
@@ -1263,7 +1290,10 @@ impl Subtree {
             }
             if symbol == SYM_ERROR {
                 flags |= FRAGILE_LEFT | FRAGILE_RIGHT;
-                header.parse_state = STATE_NONE;
+                // See `list_state`.
+                if flags & LIST == 0 {
+                    header.parse_state = STATE_NONE;
+                }
             }
             structural_index += usize::from(child_flags & EXTRA == 0);
         }

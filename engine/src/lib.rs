@@ -31,6 +31,7 @@ pub mod tree;
 pub mod view;
 
 mod arena;
+mod differences;
 mod flat;
 mod length;
 mod lexer;

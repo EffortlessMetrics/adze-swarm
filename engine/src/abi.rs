@@ -122,6 +122,12 @@ pub struct TSTree {
     pub(crate) included_ranges: Vec<TSRange>,
     /// Where the nodes of this tree live.
     pub(crate) arena: crate::arena::SharedArena,
+    /// Whether this is the tree of a parse from the start without a stop. The
+    /// default way to parse after an edit uses no others.
+    pub(crate) is_from_start: bool,
+    /// Whether the parser used the exact way, see
+    /// [`TSParser::set_exact_reuse`](crate::parser::TSParser::set_exact_reuse).
+    pub(crate) is_exact: bool,
 }
 
 #[repr(C)]

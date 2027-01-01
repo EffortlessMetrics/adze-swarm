@@ -9,6 +9,7 @@ use crate::abi::*;
 use crate::alloc_c::c_array;
 use crate::arena::{Arena, SharedArena};
 use crate::changed_ranges::{edit_range, included_range_differences, subtree_changed_ranges};
+use crate::differences::add_visible_differences;
 use crate::language::Lang;
 use crate::length::Length;
 use crate::node::ts_node_new;
@@ -31,6 +32,8 @@ impl TSTree {
             language: language.as_ptr(),
             included_ranges,
             arena,
+            is_from_start: true,
+            is_exact: false,
         }
     }
 
@@ -50,12 +53,14 @@ impl TSTree {
     #[must_use]
     pub(crate) fn copy(&self) -> Self {
         self.root.retain(&mut self.arena.lock());
-        Self::new(
-            self.root,
-            self.lang(),
-            self.included_ranges.clone(),
-            self.arena.clone(),
-        )
+        Self {
+            root: self.root,
+            language: self.language,
+            included_ranges: self.included_ranges.clone(),
+            arena: self.arena.clone(),
+            is_from_start: self.is_from_start,
+            is_exact: self.is_exact,
+        }
     }
 
     /// `ts_tree_edit`.
@@ -284,6 +289,13 @@ pub unsafe extern "C" fn ts_tree_included_ranges(
 /// first one has the edits that lead to the text of the second one. The caller
 /// frees the ranges. Null if there are none, as in C.
 ///
+/// C does not see that two nodes of the same kind became one, or that a node
+/// without text came or went. Here there is a range at that place too, unless
+/// the second tree is from a parser with
+/// [`set_exact_reuse`](TSParser::set_exact_reuse). So each visible node that
+/// only one of the trees has lies at least next to a range. The only empty
+/// range that can occur is the one for a text that became empty.
+///
 /// # Safety
 ///
 /// The trees are from this library and not deleted. They have the same
@@ -297,7 +309,10 @@ pub unsafe extern "C" fn ts_tree_get_changed_ranges(
     // SAFETY: see above.
     let (old, new) = unsafe { (&*old_tree, &*new_tree) };
     let differences = included_range_differences(&old.included_ranges, &new.included_ranges);
-    let ranges = subtree_changed_ranges(old.root, new.root, old.lang(), &differences);
+    let mut ranges = subtree_changed_ranges(old.root, new.root, old.lang(), &differences);
+    if !new.is_exact {
+        add_visible_differences(old.root, new.root, old.lang(), &mut ranges);
+    }
     // SAFETY: see above.
     unsafe { length.write(ranges.len() as u32) };
     if ranges.is_empty() {
