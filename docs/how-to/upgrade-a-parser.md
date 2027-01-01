@@ -532,6 +532,63 @@ bytes now has its field name in the tree, as longer operators already had.
 `child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
 Remove code that worked around an empty `op: String`.
 
+### Behavior changes after 0.10.0
+
+These changes are on the development branch and come with the release after
+0.10.0. Without the `glr` feature, values and trees of a grammar written in Rust
+stay the same. Errors differ only in the message about integer limits and in
+long, badly damaged text.
+
+#### Update `adze` and `adze-tool` in one step
+
+The internal crates that both use have changed. With one of the two still at
+0.10.0, the build can stop with type errors inside `adze` or `adze-tool`. Move
+both to the same version, then regenerate the parser. Run
+`cargo update -p adze -p adze-tool` to update both. If `cargo tree -d` lists
+`adze` twice, another dependency still needs the old version. Update that
+dependency too.
+
+#### Syntax errors with `glr`
+
+This applies to grammars with conflicts. Valid text gives the same values and
+trees as in 0.10.0. For text with a mistake, the parser now continues behind the
+mistake, as it already did for other grammars:
+
+- `parse` can return several errors. The first one is at the same place as
+  before. Remove code that expects exactly one.
+- `outcome()` is often `Recovered` where it was `Failed`, and the tree holds the
+  text around the mistake. If you treat `Recovered` as usable, check the
+  diagnostics too.
+- Empty text that the grammar does not accept is now `Failed`. It used to be
+  `Recovered`, with a tree that held only missing tokens.
+- An error at the end of the input lists every token that fits there, not only
+  the one that the repair added.
+
+#### Fewer errors in long, damaged text
+
+This applies with and without `glr`. After many mistakes, unusable tokens in a
+row give one error, at the first of them. Each used to be its own error.
+
+#### Message for integers that are too large
+
+The text of `ConversionFailed` now names the type and its limits, as in
+``number too large for `u8` (0 to 255)``. It used to be the text of the standard
+library. Match the reason, not the text.
+
+#### Imported grammars
+
+Trees agree with Tree-sitter in more places, so some differ from 0.10.0. Compare
+the trees of a few real files. Look for these in particular:
+
+- The root starts behind white space at the beginning of the text.
+- Words that the grammar reserves are refused as names, such as `def False()`
+  in Python.
+- `NODE_TYPES.json` lists aliases, and supertypes as Tree-sitter's file does.
+  Update tools that read its rows.
+- `is_extra()` is true for a comment that consists of several tokens.
+
+The [changelog](../../CHANGELOG.md) has the whole list.
+
 ### Upgrading from 0.8.0
 
 The packages on crates.io are version 0.8.0. The other notes in this guide
