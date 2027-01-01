@@ -23,20 +23,23 @@ pub type FreeFn = unsafe extern "C" fn(*mut c_void);
 /// The function in use for `malloc`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
-pub static ts_current_malloc: AtomicPtr<c_void> = AtomicPtr::new(malloc as MallocFn as *mut c_void);
+pub(crate) static ts_current_malloc: AtomicPtr<c_void> =
+    AtomicPtr::new(malloc as MallocFn as *mut c_void);
 /// The function in use for `calloc`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
-pub static ts_current_calloc: AtomicPtr<c_void> = AtomicPtr::new(calloc as CallocFn as *mut c_void);
+pub(crate) static ts_current_calloc: AtomicPtr<c_void> =
+    AtomicPtr::new(calloc as CallocFn as *mut c_void);
 /// The function in use for `realloc`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
-pub static ts_current_realloc: AtomicPtr<c_void> =
+pub(crate) static ts_current_realloc: AtomicPtr<c_void> =
     AtomicPtr::new(realloc as ReallocFn as *mut c_void);
 /// The function in use for `free`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
-pub static ts_current_free: AtomicPtr<c_void> = AtomicPtr::new(free as FreeFn as *mut c_void);
+pub(crate) static ts_current_free: AtomicPtr<c_void> =
+    AtomicPtr::new(free as FreeFn as *mut c_void);
 
 /// Set the allocator. `None` sets the one of the C library.
 ///
@@ -69,7 +72,7 @@ pub unsafe extern "C" fn ts_set_allocator(
 
 /// Memory for a caller that frees it.
 #[must_use]
-pub fn allocate(size: usize) -> *mut c_void {
+pub(crate) fn allocate(size: usize) -> *mut c_void {
     let function = ts_current_malloc.load(Ordering::Acquire);
     // SAFETY: the static always holds a function of this type.
     unsafe { std::mem::transmute::<*mut c_void, MallocFn>(function)(size) }
@@ -80,7 +83,8 @@ pub fn allocate(size: usize) -> *mut c_void {
 /// # Safety
 ///
 /// The block comes from the current allocator, and nobody uses it any more.
-pub unsafe fn release(block: *mut c_void) {
+#[cfg(test)]
+pub(crate) unsafe fn release(block: *mut c_void) {
     let function = ts_current_free.load(Ordering::Acquire);
     // SAFETY: the static always holds a function of this type.
     unsafe { std::mem::transmute::<*mut c_void, FreeFn>(function)(block) }
@@ -88,7 +92,7 @@ pub unsafe fn release(block: *mut c_void) {
 
 /// A copy of the text for a caller that frees it, with a zero at the end.
 #[must_use]
-pub fn c_string(text: &[u8]) -> *mut c_char {
+pub(crate) fn c_string(text: &[u8]) -> *mut c_char {
     let copy = allocate(text.len() + 1).cast::<u8>();
     if !copy.is_null() {
         // SAFETY: the block has room for the text and the zero.
@@ -102,7 +106,7 @@ pub fn c_string(text: &[u8]) -> *mut c_char {
 
 /// A copy of the items for a caller that frees it.
 #[must_use]
-pub fn c_array<T: Copy>(items: &[T]) -> *mut T {
+pub(crate) fn c_array<T: Copy>(items: &[T]) -> *mut T {
     // C libraries may return null for nothing, but callers may not expect it.
     let copy = allocate(size_of_val(items).max(1)).cast::<T>();
     if !copy.is_null() {
