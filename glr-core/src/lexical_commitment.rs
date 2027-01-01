@@ -22,6 +22,7 @@
 //! first token.
 
 use crate::driver::GlrError;
+use crate::tables::Tables;
 use crate::ts_lexer::NextToken;
 use crate::{ParseTable, StateId, SymbolId};
 
@@ -115,7 +116,14 @@ pub fn compatible_stack_indices(
 /// Whether any active stack can act on `kind`.
 #[must_use]
 pub fn has_action_for_any_stack(tables: &ParseTable, stack_tops: &[StateId], kind: u32) -> bool {
-    !compatible_stack_indices(tables, stack_tops, kind).is_empty()
+    can_act(tables.into(), stack_tops, kind)
+}
+
+fn can_act(tables: Tables<'_>, stack_tops: &[StateId], kind: u32) -> bool {
+    u16::try_from(kind).is_ok_and(|symbol| {
+        let mut tops = stack_tops.iter();
+        tops.any(|top| !tables.actions(*top, SymbolId(symbol)).is_empty())
+    })
 }
 
 /// Select the best candidate for these stack tops: the earliest, then the
@@ -123,6 +131,14 @@ pub fn has_action_for_any_stack(tables: &ParseTable, stack_tops: &[StateId], kin
 /// lowest symbol ID.
 pub fn select_global_lexical_candidate(
     tables: &ParseTable,
+    candidates: &[TokenCandidate],
+    stack_tops: &[StateId],
+) -> Result<LexicalSelection, GlrError> {
+    select_candidate(tables.into(), candidates, stack_tops)
+}
+
+pub(crate) fn select_candidate(
+    tables: Tables<'_>,
     candidates: &[TokenCandidate],
     stack_tops: &[StateId],
 ) -> Result<LexicalSelection, GlrError> {
@@ -175,9 +191,8 @@ pub fn select_global_lexical_candidate(
             continue;
         }
 
-        let cand_actionable = has_action_for_any_stack(tables, stack_tops, token.kind);
-        let best_actionable =
-            has_action_for_any_stack(tables, stack_tops, best_candidate.token.kind);
+        let cand_actionable = can_act(tables, stack_tops, token.kind);
+        let best_actionable = can_act(tables, stack_tops, best_candidate.token.kind);
 
         if cand_actionable && !best_actionable {
             best = Some((

@@ -14,6 +14,7 @@
 
 use super::{ERROR_SYMBOL, ExtraReader, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
+use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Forest, LexMode, ParseTable};
 use adze_ir::{ExternalToken, RuleId, StateId, SymbolId};
@@ -73,7 +74,7 @@ pub(super) struct PrimaryStates {
 /// The parse that Tree-sitter would keep.
 pub(super) struct TreeSitterOrder<'a> {
     language: &'static TSLanguage,
-    table: &'a ParseTable,
+    table: Tables<'a>,
     /// The rule and children of each node. The children leave out extras,
     /// which have the same place in any node over the same children.
     nodes: HashMap<NodeKey, (RuleId, Vec<NodeKey>)>,
@@ -85,11 +86,11 @@ impl<'a> TreeSitterOrder<'a> {
         forest: &Forest,
         root: u32,
         language: &'static TSLanguage,
-        table: &'a ParseTable,
+        table: Tables<'a>,
         primary_states: PrimaryStates,
         extras: &'a SkippedExtras,
     ) -> Option<Self> {
-        let tokens = Tokens::new(forest, root, table, extras)?;
+        let tokens = Tokens::new(forest, root, &table, extras)?;
         let mut replay = Self::replay(language, table, primary_states, tokens);
         let tree = replay.run()?;
         let nodes = replay.nodes_below(tree)?;
@@ -102,7 +103,7 @@ impl<'a> TreeSitterOrder<'a> {
 
     fn replay<S: Source>(
         language: &'static TSLanguage,
-        table: &'a ParseTable,
+        table: Tables<'a>,
         primary_states: PrimaryStates,
         tokens: S,
     ) -> Replay<'a, S> {
@@ -150,7 +151,7 @@ impl<'a> TreeSitterOrder<'a> {
             let aliases = aliases.into_iter().flatten().enumerate();
             let aliases = aliases.filter_map(|(child, alias)| Some((child, (*alias)?)));
             (
-                fields_for_production(self.language, self.table, rule),
+                fields_for_production(self.language, &self.table, rule),
                 aliases.collect::<Vec<_>>(),
             )
         };
@@ -588,7 +589,7 @@ struct Empties {
 
 /// The parse table with the states that Tree-sitter has.
 struct States<'a> {
-    table: &'a ParseTable,
+    table: Tables<'a>,
     /// `ParseTable::symbol_to_index` as a list. `usize::MAX` stands for none.
     columns: Vec<usize>,
     primary: PrimaryStates,
@@ -605,7 +606,7 @@ struct States<'a> {
 }
 
 impl<'a> States<'a> {
-    fn new(table: &'a ParseTable, primary: PrimaryStates, units: Vec<Option<RuleId>>) -> Self {
+    fn new(table: Tables<'a>, primary: PrimaryStates, units: Vec<Option<RuleId>>) -> Self {
         let mut later: Vec<(u16, u16)> = (0u16..)
             .zip(primary.first)
             .filter(|&(state, &first)| state != first)
@@ -667,8 +668,8 @@ impl<'a> States<'a> {
         let mut only: Option<RuleId> = None;
         let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
         for state in states {
-            let cells = self.table.action_table.get(usize::from(state.0))?;
-            for (column, cell) in cells.iter().enumerate() {
+            let cells = self.table.cells(*state)?;
+            for (column, cell) in cells.enumerate() {
                 pending.extend(cell);
                 while let Some(action) = pending.pop() {
                     match action {
@@ -759,9 +760,7 @@ impl<'a> States<'a> {
     /// `ParseTable::actions`.
     fn cell(&self, state: StateId, symbol: SymbolId) -> &'a [Action] {
         let column = self.columns.get(usize::from(symbol.0));
-        let row = self.table.action_table.get(usize::from(state.0));
-        let cell = row.zip(column).and_then(|(row, column)| row.get(*column));
-        cell.map(Vec::as_slice).unwrap_or_default()
+        column.map_or(&[], |column| self.table.cell(state, *column))
     }
 
     /// The actions of a state, or those of a twin that has some. Twins never
@@ -872,7 +871,7 @@ struct Refused {
 }
 
 struct Replay<'a, S> {
-    table: &'a ParseTable,
+    table: Tables<'a>,
     states: States<'a>,
     /// Place of each rule's left side in the grammar, by symbol.
     places: Vec<Option<usize>>,
@@ -909,7 +908,7 @@ struct Replay<'a, S> {
 }
 
 impl<'a, S: Source> Replay<'a, S> {
-    fn new(table: &'a ParseTable, states: States<'a>, continues: Vec<bool>, tokens: S) -> Self {
+    fn new(table: Tables<'a>, states: States<'a>, continues: Vec<bool>, tokens: S) -> Self {
         let mut places = Vec::new();
         let mut names = Vec::new();
         for rule in &table.rules {
@@ -934,7 +933,7 @@ impl<'a, S: Source> Replay<'a, S> {
             places,
             names,
             continues,
-            rivals: rivals(table),
+            rivals: rivals(&table),
             own_rules: RefCell::default(),
             repetitions,
             nested: Vec::new(),
@@ -1377,7 +1376,7 @@ impl<'a, S: Source> Replay<'a, S> {
         let wanted = shape(rule)?;
         let mut found = None;
         let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
-        for cell in self.table.action_table.get(usize::from(state.0))? {
+        for cell in self.table.cells(state)? {
             pending.extend(cell);
             while let Some(action) = pending.pop() {
                 match action {
@@ -1870,7 +1869,7 @@ mod tests {
     static SCANS: std::sync::OnceLock<Scans> = std::sync::OnceLock::new();
 
     /// Two stack nodes at one place, each on top of the other.
-    fn circular<'a>(table: &'a ParseTable, readings: &'a Readings) -> Replay<'a, Tokens<'a>> {
+    fn circular<'a>(table: Tables<'a>, readings: &'a Readings) -> Replay<'a, Tokens<'a>> {
         let tokens = Tokens {
             readings,
             scans: SCANS.get_or_init(Scans::default),
@@ -1918,10 +1917,10 @@ mod tests {
         let (table, readings) = (ParseTable::default(), Readings::default());
         let circular = |table| circular(table, &readings);
         // Every step finds two more nodes to join.
-        assert!(circular(&table).add_links(0, 2).is_none());
+        assert!(circular((&table).into()).add_links(0, 2).is_none());
         // There is no way to the bottom.
-        assert!(circular(&table).pop(0, None).is_none());
+        assert!(circular((&table).into()).pop(0, None).is_none());
         // A path of a set length ends.
-        assert!(circular(&table).pop(0, Some(5)).is_some());
+        assert!(circular((&table).into()).pop(0, Some(5)).is_some());
     }
 }

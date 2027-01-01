@@ -155,7 +155,7 @@ impl<'a> NodeTrees<'a> {
 pub(super) struct RootTrees<'a> {
     forest: &'a Forest,
     language: &'static TSLanguage,
-    parse_table: &'a ParseTable,
+    parse_table: Tables<'a>,
     grammar: &'a Grammar,
     extras: &'a SkippedExtras,
     root: u32,
@@ -181,7 +181,7 @@ impl<'a> RootTrees<'a> {
         forest: &'a Forest,
         root: u32,
         language: &'static TSLanguage,
-        parse_table: &'a ParseTable,
+        parse_table: Tables<'a>,
         grammar: &'a Grammar,
         extras: &'a SkippedExtras,
         ambiguities: Ambiguities,
@@ -208,7 +208,7 @@ impl<'a> RootTrees<'a> {
         trees.table_symbols = !recorded
             && root_uses_table_symbols(
                 language,
-                parse_table,
+                &parse_table,
                 symbol,
                 view.best_children(root)
                     .iter()
@@ -486,7 +486,7 @@ impl<'a> RootTrees<'a> {
         let (forest, table, root) = (self.forest, self.parse_table, self.root);
         let (language, extras) = (self.language, self.extras);
         let order = self.tree_sitter.get_or_insert_with(|| {
-            let primary_states = primary_states(language, table)?;
+            let primary_states = primary_states(language, &table)?;
             TreeSitterOrder::new(forest, root, language, table, primary_states, extras)
         });
         order.as_ref().map_or(Fit::None, |order| {
@@ -720,7 +720,7 @@ impl<'a> RootTrees<'a> {
             // Only a constructed forest can lack the driver's rule witness.
             forest_rule_id(
                 self.language,
-                self.parse_table,
+                &self.parse_table,
                 self.grammar,
                 symbol,
                 child_subtrees
@@ -745,7 +745,7 @@ impl<'a> RootTrees<'a> {
             }
             let fields: &[(u16, usize)] = match self.fields.get_mut(rule_id) {
                 Some(known) => known.get_or_insert_with(|| {
-                    fields_for_production(self.language, self.parse_table, rule_id)
+                    fields_for_production(self.language, &self.parse_table, rule_id)
                 }),
                 None => &[],
             };
@@ -774,7 +774,7 @@ impl<'a> RootTrees<'a> {
                             .map(|id| {
                                 crate::__private::public_table_symbol_id(
                                     self.language,
-                                    self.parse_table,
+                                    &self.parse_table,
                                     id,
                                 )
                             })
@@ -911,7 +911,7 @@ mod tests {
                     &forest,
                     root,
                     language,
-                    &table,
+                    (&table).into(),
                     &table.grammar,
                     extras,
                     Ambiguities::Summarize,
@@ -972,7 +972,7 @@ mod tests {
                 &forest,
                 root,
                 language,
-                &table,
+                (&table).into(),
                 &table.grammar,
                 &extras,
                 ambiguities,
@@ -1021,7 +1021,7 @@ mod tests {
             &forest,
             *forest.view().roots().first().unwrap(),
             crate::pure_parser::work_budget_tests::eof_unwind_language(),
-            &table,
+            (&table).into(),
             &table.grammar,
             &extras,
             Ambiguities::Skip,

@@ -45,7 +45,7 @@ impl Followed<'_, '_> {
         let size = self.replay.trees.len();
         let mut rows = Rows {
             language,
-            table: self.replay.table,
+            table: &self.replay.table,
             extras,
             field_names,
             names: vec![None; self.replay.table.rules.len()],

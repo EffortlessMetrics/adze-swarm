@@ -1,10 +1,9 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
 use crate::forest_view::{Forest, ForestView, Span};
-use crate::lexical_commitment::{
-    CandidateOrigin, TokenCandidate, is_operator, select_global_lexical_candidate,
-};
+use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, is_operator, select_candidate};
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
+use crate::tables::Tables;
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -256,7 +255,7 @@ type SharedMask = std::sync::Arc<[bool]>;
 pub struct Driver<'t> {
     /// LR tables used by the driver
     #[allow(dead_code)]
-    tables: &'t ParseTable,
+    tables: Tables<'t>,
     /// Only needed when a declared extra shifts to the current state.
     required_extra_loops: OnceLock<HashSet<(StateId, SymbolId)>>,
     /// Last committed input boundary. Also used for token-stream EOF
@@ -552,6 +551,12 @@ impl<'t> Driver<'t> {
 
     /// Create a new driver with the given parse tables
     pub fn new(tables: &'t ParseTable) -> Self {
+        Self::with_tables(tables.into())
+    }
+
+    /// Create a driver for tables whose cells may be packed.
+    #[doc(hidden)]
+    pub fn with_tables(tables: Tables<'t>) -> Self {
         // EOF must be present in symbol_to_index mapping
         debug_assert!(
             tables.symbol_to_index.contains_key(&tables.eof_symbol),
@@ -794,18 +799,12 @@ impl<'t> Driver<'t> {
         // Symbol ids can be sparse in hand-built tables, so visit the mapped
         // symbols, which are in order. Most of them have no action, so look
         // there first: this runs at every mistake, for each column.
-        let rows: Vec<_> = tops
-            .iter()
-            .filter_map(|top| Some((*top, self.tables.action_table.get(usize::from(top.0))?)))
-            .collect();
         let columns = self.tables.symbol_to_index.iter();
         columns
             .filter(|&(&sym, &column)| {
-                rows.iter().any(|(top, row)| {
-                    row.get(column)
-                        .into_iter()
-                        .flatten()
-                        .any(|action| self.expects_lookahead(*top, sym, action))
+                tops.iter().any(|&top| {
+                    let mut actions = self.tables.cell(top, column).iter();
+                    actions.any(|action| self.expects_lookahead(top, sym, action))
                 }) && sym != ERROR_SYMBOL
                     && !self.tables.nonterminal_to_index.contains_key(&sym)
             })
@@ -1036,7 +1035,7 @@ impl<'t> Driver<'t> {
             None
         };
         let estimated_nodes = (input.len() / 10).max(64);
-        let mut state = GlrState::new(self.tables, input.len(), estimated_nodes, initial_snapshot);
+        let mut state = GlrState::new(&self.tables, input.len(), estimated_nodes, initial_snapshot);
         state.graph.stop = self.stop;
 
         let mut pos = self.first_byte;
@@ -1187,7 +1186,7 @@ impl<'t> Driver<'t> {
                                 && let Some((token, post)) =
                                     self.scan_branch(ext, head, top, input, pos, Scan::Any)
                                 && !*elsewhere.get_or_insert_with(|| {
-                                    some_mode_reads_text(self.tables, |mode| {
+                                    some_mode_reads_text(&self.tables, |mode| {
                                         internal_lexer(input, pos, mode)
                                     })
                                 })
@@ -1295,7 +1294,7 @@ impl<'t> Driver<'t> {
                             .filter(|&top| self.tables.lex_mode(top) == reader.0)
                             .collect();
                         if !own.is_empty() {
-                            let best = select_global_lexical_candidate(self.tables, own, &users)?;
+                            let best = select_candidate(self.tables, own, &users)?;
                             let best = own.iter().find(|known| known.token == best.token);
                             own_by_mode.extend(best.map(|own| (*reader, *own)));
                         }
@@ -1322,7 +1321,7 @@ impl<'t> Driver<'t> {
                             distinct.push(*own);
                         }
                     }
-                    Some(select_global_lexical_candidate(self.tables, &distinct, &tops)?.token)
+                    Some(select_candidate(self.tables, &distinct, &tops)?.token)
                 };
                 let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
 
@@ -1803,7 +1802,7 @@ impl<'t> Driver<'t> {
                         )?;
                     }
                     Action::Accept => {
-                        state.accept(&head, self.tables, symbol)?;
+                        state.accept(&head, &self.tables, symbol)?;
                         break;
                     }
                     _ => {}
@@ -1851,7 +1850,7 @@ impl<'t> Driver<'t> {
         self.last_token_end = 0;
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
-        let mut state = GlrState::new(self.tables, 0, 0, None);
+        let mut state = GlrState::new(&self.tables, 0, 0, None);
         state.graph.stop = self.stop;
 
         // Keep the token until it shifts. A zero-width repair changes
@@ -1882,7 +1881,7 @@ impl<'t> Driver<'t> {
             // returning a forest for an explicitly supplied EOF.
             state.check_accepts()?;
             if !state.roots.is_empty() {
-                return state.into_accepted_forest(self.tables);
+                return state.into_accepted_forest(&self.tables);
             }
             if next.is_empty() {
                 // Restore previous stacks for recovery
@@ -1941,12 +1940,12 @@ impl<'t> Driver<'t> {
         for head in self.reduce_heads(&mut state, &heads, eof, eof_byte)? {
             let actions = self.tables.actions(state.graph.head_state(&head)?, eof);
             if leaf_actions(actions).any(|action| matches!(action, Action::Accept)) {
-                state.accept(&head, self.tables, eof)?;
+                state.accept(&head, &self.tables, eof)?;
             }
         }
         state.check_accepts()?;
         if !state.roots.is_empty() {
-            return state.into_accepted_forest(self.tables);
+            return state.into_accepted_forest(&self.tables);
         }
         let expected = self.expected_terminals(&mut state, eof_byte)?;
         Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
@@ -2261,7 +2260,7 @@ impl<'t> Driver<'t> {
             nodes.push(symbol, span, rule, children);
         }
         let root = nodes.next_id().checked_sub(1)?;
-        finish_forest(nodes, vec![root], self.tables).ok()
+        finish_forest(nodes, vec![root], &self.tables).ok()
     }
 
     /// Convert internal parse forest to public Forest
