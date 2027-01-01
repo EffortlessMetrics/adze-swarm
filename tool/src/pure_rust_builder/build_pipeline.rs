@@ -27,6 +27,8 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
     /// Precedence of each step, when the grammar declares it.
     steps: Option<StepPrecedences>,
+    /// The `grammar.json` text of an imported grammar.
+    origin: Option<crate::grammar_js::Origin>,
     /// Tokens that Tree-sitter and Adze would tell apart in different ways.
     interrupted: Vec<(SymbolId, SymbolId)>,
     openings: Vec<(SymbolId, SymbolId)>,
@@ -140,6 +142,7 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             steps: None,
+            origin: None,
             interrupted: Vec::new(),
             openings: Vec::new(),
             nullable: Vec::new(),
@@ -163,6 +166,7 @@ impl BuildPipeline {
     ) -> Result<Self> {
         let mut pipeline = Self::new(flat.grammar, options)?;
         pipeline.steps = Some(flat.steps);
+        pipeline.origin = Some(flat.origin);
         pipeline.interrupted = flat.interrupted;
         pipeline.openings = flat.openings;
         pipeline.nullable = flat.nullable;
@@ -311,13 +315,20 @@ impl BuildPipeline {
 
         let fields = self.vectors.prepare(&self.grammar, &first_follow)?;
         let node_types_json = Self::generate_node_types_json(&fields.source)?;
-        let language_code = self.generate_language_code(&table, &first_follow, fields)?;
+        let engine = self.engine_module();
+        let language_code =
+            self.generate_language_code(&table, &first_follow, fields, engine.is_some())?;
         let directory =
             Path::new(&self.options.out_dir).join(format!("grammar_{}", self.grammar_name));
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
         self.write_formatted_language_code(&mut source, &language_code)?;
+        let mut parser_code = language_code.to_string();
+        if let Some(engine) = &engine {
+            source.extend_from_slice(engine.as_bytes());
+            parser_code.push_str(engine);
+        }
         let clashes = super::conflicts::find(&self.grammar, parse_table);
         let (grouping_warning, covered) =
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
@@ -335,7 +346,7 @@ impl BuildPipeline {
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
-            parser_code: language_code.to_string(),
+            parser_code,
             node_types_json,
             build_stats: compute_build_stats(
                 parse_table,
@@ -353,6 +364,23 @@ impl BuildPipeline {
             c_scanner: self.c_scanner.take(),
             artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
+    }
+
+    /// The language for `adze-engine`, as the text of a module. The parser of a
+    /// grammar that Tree-sitter would not accept runs on Adze's own tables, and
+    /// so does one whose scanner is not in C.
+    fn engine_module(&self) -> Option<String> {
+        let origin = self.origin.as_ref()?;
+        if !self.grammar.externals.is_empty() && self.c_scanner.is_none() {
+            return None;
+        }
+        match super::engine_module::write(origin) {
+            Ok(module) => Some(module),
+            Err(error) => {
+                super::engine_module::warn(&self.grammar_name, &error);
+                None
+            }
+        }
     }
 
     fn prepare_grammar(&mut self) -> Result<FirstFollowSets> {
@@ -637,9 +665,10 @@ impl BuildPipeline {
         table: &BuildTable,
         first_follow: &FirstFollowSets,
         fields: PreparedFields<'_>,
+        has_engine: bool,
     ) -> Result<TokenStream> {
         let parse_table = &table.0;
-        let language_code = self.generate_abi_language_code(table, first_follow)?;
+        let language_code = self.generate_abi_language_code(table, first_follow, has_engine)?;
         // Project the canonical authority while the complete prepared grammar
         // is available. Native production metadata cannot reconstruct these facts.
         let mut schema_facts = Vec::new();
@@ -855,6 +884,7 @@ impl BuildPipeline {
         &self,
         table: &BuildTable,
         first_follow: &FirstFollowSets,
+        has_engine: bool,
     ) -> Result<TokenStream> {
         let parse_table = &table.0;
         let scanner = match (&self.rust_scanner, &self.c_scanner) {
@@ -874,6 +904,11 @@ impl BuildPipeline {
         let builder = match &self.steps {
             Some(steps) => builder.with_repetitions(&steps.repetitions),
             None => builder,
+        };
+        let builder = if has_engine {
+            builder.with_engine(super::engine_module::pointer())
+        } else {
+            builder
         };
         // The intermediate form indexes its entries with u16. The generated
         // module does not, so a larger grammar is packed from the automaton.

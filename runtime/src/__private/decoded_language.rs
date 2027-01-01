@@ -5,7 +5,7 @@
 //! cost far more than parsing a small file.
 
 use super::EngineDispatch;
-use crate::document::SharedLanguageMetadata;
+use crate::document::{EngineSymbols, LanguageMetadata, SharedLanguageMetadata};
 use crate::generated_identity::{NativeIdentityError, NativeLanguageIdentityV1};
 use crate::generated_schema::{GeneratedLanguageDescriptorV2, GeneratedSchemaError};
 use crate::pure_parser::TSLanguage;
@@ -25,6 +25,30 @@ pub(super) struct DecodedLanguage {
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
+    /// The symbols of `adze-engine`, if that runs this parser.
+    pub(super) engine: Option<EngineSymbols>,
+    #[cfg(feature = "glr")]
+    readings: Option<Readings>,
+}
+
+/// How the GLR driver finds the other readings of a text whose tree the engine
+/// made. Few programs ask, so the table is decoded then.
+#[cfg(feature = "glr")]
+struct Readings {
+    language: &'static TSLanguage,
+    identity: Option<NativeLanguageIdentityV1>,
+    /// Empty if the grammar has no conflict, so that no text has two readings.
+    search: OnceLock<Option<(EngineDispatch, ParseTable)>>,
+}
+
+fn decode(
+    language: &'static TSLanguage,
+    identity: Option<&NativeLanguageIdentityV1>,
+) -> ParseTable {
+    match identity {
+        Some(identity) => identity.decode_validated(language),
+        None => crate::decoder::decode_parse_table(language),
+    }
 }
 
 /// Identifies one language and the facts supplied with it. All of them are
@@ -50,8 +74,43 @@ static DECODED: OnceLock<RwLock<HashMap<Key, &'static Slot>>> = OnceLock::new();
 static VALID_DESCRIPTORS: OnceLock<RwLock<HashSet<usize>>> = OnceLock::new();
 
 impl DecodedLanguage {
+    fn for_start(
+        language: &'static TSLanguage,
+        identity: Option<&NativeLanguageIdentityV1>,
+    ) -> Self {
+        let table = match identity {
+            // No engine reads the states of this table, and they are nearly
+            // all of it.
+            Some(identity) if language.engine().is_some() => {
+                let stateless = TSLanguage {
+                    state_count: 0,
+                    large_state_count: 0,
+                    ..*language
+                };
+                identity.decode_validated(Box::leak(Box::new(stateless)))
+            }
+            _ => decode(language, identity),
+        };
+        let decoded = Self::new(language, table);
+        #[cfg(feature = "glr")]
+        let decoded = Self {
+            readings: decoded.readings.map(|readings| Readings {
+                identity: identity.copied(),
+                ..readings
+            }),
+            ..decoded
+        };
+        decoded
+    }
+
     fn new(language: &'static TSLanguage, mut table: ParseTable) -> Self {
         let dispatch = super::choose_engine(language, &table);
+        let engine = language.engine().map(|engine| {
+            let kinds = LanguageMetadata::node_kinds(&table.grammar, &table, |id| {
+                super::public_table_symbol_id(language, &table, id)
+            });
+            EngineSymbols::new(engine, &kinds, &table.field_names)
+        });
         let cells = (
             std::mem::take(&mut table.action_table),
             std::mem::take(&mut table.goto_table),
@@ -60,7 +119,10 @@ impl DecodedLanguage {
         #[cfg(not(feature = "glr"))]
         drop(cells);
         #[cfg(feature = "glr")]
-        let execution = if dispatch == EngineDispatch::DeterministicLr {
+        let execution = if matches!(
+            dispatch,
+            EngineDispatch::DeterministicLr | EngineDispatch::TreeEngine
+        ) {
             ParseTable::default()
         } else {
             let mut execution = table.clone();
@@ -77,7 +139,34 @@ impl DecodedLanguage {
             execution,
             dispatch,
             metadata: SharedLanguageMetadata::default(),
+            #[cfg(feature = "glr")]
+            readings: engine.is_some().then(|| Readings {
+                language,
+                identity: None,
+                search: OnceLock::new(),
+            }),
+            engine,
         }
+    }
+
+    /// The driver and table that find every reading of a text.
+    #[cfg(feature = "glr")]
+    pub(super) fn ambiguity_search(&self) -> Option<(EngineDispatch, &ParseTable)> {
+        let Some(readings) = &self.readings else {
+            return Some((self.dispatch, &self.execution));
+        };
+        let search = readings.search.get_or_init(|| {
+            let language = readings.language;
+            let table = decode(language, readings.identity.as_ref());
+            let dispatch = super::choose_table_engine(language, &table);
+            (dispatch != EngineDispatch::DeterministicLr).then(|| {
+                let table = crate::glr_streaming_runtime::prepare_dispatched_table(
+                    language, table, dispatch,
+                );
+                (dispatch, table)
+            })
+        });
+        search.as_ref().map(|(dispatch, table)| (*dispatch, table))
     }
 }
 
@@ -87,9 +176,7 @@ pub(super) fn for_language(language: &'static TSLanguage) -> &'static DecodedLan
         language: std::ptr::from_ref(language).addr(),
         identity: None,
     };
-    slot(key).get_or_init(|| {
-        DecodedLanguage::new(language, crate::decoder::decode_parse_table(language))
-    })
+    slot(key).get_or_init(|| DecodedLanguage::for_start(language, None))
 }
 
 /// The table for a language with a checked identity.
@@ -117,8 +204,7 @@ pub(super) fn for_identity(
         return Ok(decoded);
     }
     identity.validate_for(language)?;
-    Ok(slot(key)
-        .get_or_init(|| DecodedLanguage::new(language, identity.decode_validated(language))))
+    Ok(slot(key).get_or_init(|| DecodedLanguage::for_start(language, Some(identity))))
 }
 
 /// Validate a generated descriptor unless it was accepted before.

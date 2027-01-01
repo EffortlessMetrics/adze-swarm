@@ -27,6 +27,15 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- Parsers of imported grammars run on the new crate `adze-engine`, which takes
+  the same steps as Tree-sitter with the same tables. `parse()`,
+  `parse_document()` and `ts_compat` use it, with and without `glr`. A document
+  keeps the engine's tree and builds its tables of records only for callers that
+  ask for them. Text with mistakes gives Tree-sitter's tree with its `ERROR` and
+  `MISSING` nodes, so such trees and their diagnostics can differ from before.
+  `reparse` keeps what an edit leaves as it is, and says so in the metadata.
+  A grammar that `tree-sitter generate` refuses still builds, with a warning, and
+  runs on the previous engine (#876).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
   outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
   missing tokens (#875).

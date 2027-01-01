@@ -31,6 +31,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+use crate::document::engine_tree::EngineLink;
 use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
@@ -241,7 +242,24 @@ const COUNTED: u8 = 8;
 #[cfg(feature = "glr")]
 const FOLLOWED: u8 = 16;
 
+/// Bit of [`TSRule::_pad`] in a parser that `adze-engine` runs. The pointer
+/// behind the last name in `symbol_names` leads to an [`EngineLink`].
+const ENGINE: u8 = 32;
+
 impl TSLanguage {
+    /// The language for `adze-engine`, if that runs this parser.
+    pub(crate) fn engine(&self) -> Option<&'static EngineLink> {
+        if !self.is_imported() || !self.has_rule_bit(0, ENGINE) {
+            return None;
+        }
+        // SAFETY: the bit says that the generator put a pointer there, and that
+        // it leads to a constant.
+        unsafe {
+            let link = *self.symbol_names.add(self.symbol_count as usize);
+            Some(&*link.cast::<EngineLink>())
+        }
+    }
+
     /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
     /// and Tree-sitter choose differently, such a parser follows Tree-sitter.
     pub(crate) fn is_imported(&self) -> bool {
@@ -288,7 +306,6 @@ impl TSLanguage {
         self.has_rule_bit(0, FOLLOWED)
     }
 
-    #[cfg(feature = "glr")]
     fn has_rule_bit(&self, rule: usize, bit: u8) -> bool {
         // SAFETY: a generated language has `rule_count` rules.
         !self.rules.is_null()

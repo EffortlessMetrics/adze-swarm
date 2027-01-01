@@ -12,9 +12,12 @@ mod changed_ranges;
 mod field_projection;
 pub use field_projection::{FieldProjectionError, FieldProjectionView, ProjectedTarget};
 mod diagnostics;
+pub(crate) mod engine_tree;
 #[cfg(feature = "serialization")]
 mod json_projection;
+mod lazy;
 mod node_diagnostics;
+mod place;
 mod reparse;
 mod runtime_metadata;
 mod source_nodes;
@@ -29,11 +32,14 @@ mod visible_tree;
 
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics};
+pub(crate) use engine_tree::{EngineSymbols, EngineTree};
 #[cfg(feature = "serialization")]
 use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
+use lazy::{Diagnostics, Syntax};
 use node_diagnostics::NodeDiagnostics;
+pub(crate) use place::{EdgeRef, Ids, NodeRef, TreeView};
 pub(crate) use reparse::DocumentParser;
 pub use reparse::{ParseOptions, SourceEdit};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime, SharedLanguageMetadata};
@@ -122,14 +128,14 @@ pub(crate) enum StreamingRejection {
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
     source: String,
-    syntax: SyntaxTree,
+    syntax: Syntax,
     language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
     /// The tree without hidden rules, once the compatibility view asks for it.
     #[cfg(feature = "ts-compat")]
     shown: std::sync::OnceLock<Option<SyntaxTree>>,
-    diagnostics: Vec<ParseDiagnostic>,
-    node_diagnostics: NodeDiagnostics,
+    /// Those of an engine tree are made when somebody asks.
+    diagnostics: std::sync::OnceLock<Diagnostics>,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
@@ -207,25 +213,7 @@ impl AdzeDocument {
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
     ) -> Self {
-        let build = || {
-            LanguageMetadata::from_runtime_with_schema(
-                runtime.language_name,
-                runtime.grammar,
-                runtime.parse_table,
-                runtime.field_schema,
-                |id| {
-                    #[cfg(feature = "pure-rust")]
-                    if let Some(language) = runtime.pure_language {
-                        return crate::__private::public_table_symbol_id(
-                            language,
-                            runtime.parse_table,
-                            id,
-                        );
-                    }
-                    id
-                },
-            )
-        };
+        let build = || Self::language_metadata(&runtime);
         let language = match runtime.shared_metadata {
             Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
             None => Arc::new(build()),
@@ -264,17 +252,15 @@ impl AdzeDocument {
     ) -> Self {
         let mut diagnostics = diagnostics;
         attach_related_nodes(&syntax, &mut diagnostics);
-        let node_diagnostics = NodeDiagnostics::new(&diagnostics);
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
                 projection: field_projection::Projection::default(),
                 #[cfg(feature = "ts-compat")]
                 shown: std::sync::OnceLock::new(),
-                syntax,
+                syntax: syntax.into(),
                 language,
-                diagnostics,
-                node_diagnostics,
+                diagnostics: Diagnostics::from(diagnostics).into(),
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
@@ -289,6 +275,26 @@ impl AdzeDocument {
             document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
+    }
+
+    fn language_metadata(runtime: &DocumentRuntime<'_>) -> LanguageMetadata {
+        LanguageMetadata::from_runtime_with_schema(
+            runtime.language_name,
+            runtime.grammar,
+            runtime.parse_table,
+            runtime.field_schema,
+            |id| {
+                #[cfg(feature = "pure-rust")]
+                if let Some(language) = runtime.pure_language {
+                    return crate::__private::public_table_symbol_id(
+                        language,
+                        runtime.parse_table,
+                        id,
+                    );
+                }
+                id
+            },
+        )
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -347,7 +353,22 @@ impl AdzeDocument {
 
     /// Return structured diagnostics recorded for this parse.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
-        &self.snapshot.diagnostics
+        &self.all_diagnostics().list
+    }
+
+    fn all_diagnostics(&self) -> &Diagnostics {
+        self.snapshot.diagnostics.get_or_init(|| {
+            let list = match self.engine() {
+                Some(engine) if self.metadata.error_count > 0 => engine.diagnostics(self),
+                _ => Vec::new(),
+            };
+            list.into()
+        })
+    }
+
+    /// The tree of the engine, if that made this document.
+    fn engine(&self) -> Option<&EngineTree> {
+        self.snapshot.syntax.engine.as_ref()
     }
 
     /// Return the explicit outcome of the parse that produced this document.
@@ -359,6 +380,9 @@ impl AdzeDocument {
     pub fn outcome(&self) -> ParseOutcome {
         // The root's aggregate flag includes error and missing descendants,
         // even when the producer did not supply a diagnostic or error count.
+        if let Some(engine) = self.engine() {
+            return engine.outcome();
+        }
         if self.diagnostics().is_empty() && !self.tree().has_errors() {
             return ParseOutcome::Complete;
         }
@@ -413,12 +437,14 @@ impl AdzeDocument {
     /// first call builds it, and every handle of this document shares it.
     #[cfg(feature = "ts-compat")]
     pub(crate) fn shown_syntax(&self) -> &SyntaxTree {
-        let syntax = self.syntax();
         self.snapshot
             .shown
-            .get_or_init(|| syntax.without_hidden(self.language()))
+            .get_or_init(|| match self.engine() {
+                Some(engine) => Some(engine.flat(adze_engine::view::Shape::Visible)),
+                None => self.syntax().without_hidden(self.language()),
+            })
             .as_ref()
-            .unwrap_or(syntax)
+            .unwrap_or_else(|| self.syntax())
     }
 
     /// Return parse metadata recorded for this document.
@@ -582,10 +608,8 @@ impl AdzeDocument {
         &self,
         node_id: NodeId,
     ) -> impl Iterator<Item = &ParseDiagnostic> + '_ {
-        self.snapshot
-            .node_diagnostics
-            .indices(node_id)
-            .filter_map(|index| self.snapshot.diagnostics.get(index))
+        let all = self.all_diagnostics();
+        (all.by_node.indices(node_id)).filter_map(|index| all.list.get(index))
     }
 
     /// Extract a typed AST from this document's selected tree.
@@ -731,7 +755,7 @@ impl AdzeDocument {
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if let Some(kind) = self.snapshot.streaming_rejection
-            && let [diagnostic] = self.snapshot.diagnostics.as_slice()
+            && let [diagnostic] = self.diagnostics()
         {
             use crate::errors::{ParseError, ParseErrorReason};
             let reason = match kind {
@@ -756,10 +780,9 @@ impl AdzeDocument {
                 expected: diagnostic.expected.clone(),
             }]);
         }
-        if !self.snapshot.diagnostics.is_empty() {
+        if !self.diagnostics().is_empty() {
             return Err(self
-                .snapshot
-                .diagnostics
+                .diagnostics()
                 .iter()
                 .map(ParseDiagnostic::to_parse_error)
                 .collect());
@@ -1448,13 +1471,12 @@ impl LanguageMetadata {
         )
     }
 
-    fn from_runtime_with_schema(
-        language_name: &str,
+    /// The symbols of the tables in the order of their public numbers.
+    pub(crate) fn node_kinds(
         grammar: &Grammar,
         parse_table: &ParseTable,
-        schema: DocumentFieldSchema,
         public_id: impl Fn(SymbolId) -> SymbolId,
-    ) -> Self {
+    ) -> Vec<NodeKind> {
         let mut symbols = BTreeMap::new();
 
         for metadata in &parse_table.symbol_metadata {
@@ -1500,7 +1522,17 @@ impl LanguageMetadata {
                 is_extra: is_extra(symbol_id),
             });
         }
-        let symbols = symbols.into_values().collect();
+        symbols.into_values().collect()
+    }
+
+    fn from_runtime_with_schema(
+        language_name: &str,
+        grammar: &Grammar,
+        parse_table: &ParseTable,
+        schema: DocumentFieldSchema,
+        public_id: impl Fn(SymbolId) -> SymbolId,
+    ) -> Self {
+        let symbols = Self::node_kinds(grammar, parse_table, &public_id);
 
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their
@@ -2233,7 +2265,7 @@ impl<'doc> AdzeTree<'doc> {
 
     /// Return the root node id.
     pub fn root_id(&self) -> NodeId {
-        self.document.syntax().root_id()
+        self.document.view().id(self.document.view().root())
     }
 
     /// Return the number of indexed nodes in this tree.
@@ -2275,7 +2307,7 @@ impl<'doc> AdzeTree<'doc> {
             .node_record(node_id)
             .map(|_| AdzeNode {
                 document: self.document,
-                id: node_id,
+                place: NodeRef::Row(node_id),
             })
     }
 
@@ -2283,7 +2315,7 @@ impl<'doc> AdzeTree<'doc> {
     pub fn root(&self) -> AdzeNode<'doc> {
         AdzeNode {
             document: self.document,
-            id: self.root_id(),
+            place: self.document.view().root(),
         }
     }
 
@@ -2300,49 +2332,63 @@ impl<'doc> AdzeTree<'doc> {
 
 /// Borrowed generic CST node view.
 ///
-/// This is a cheap handle over flat [`SyntaxTree`] records: every accessor
-/// below resolves through the owning document's node and edge tables, never
-/// through recursive tree storage.
+/// This is a cheap handle on a place in the selected tree. In the document of
+/// an imported grammar, navigation reads the tree that the parser left. Only
+/// [`Self::node_id`], [`Self::record`] and what needs them build the flat
+/// [`SyntaxTree`] records. In other documents the records are always there.
 #[derive(Clone, Copy, Debug)]
 pub struct AdzeNode<'doc> {
     document: &'doc AdzeDocument,
-    id: NodeId,
+    place: NodeRef<'doc>,
 }
 
 impl<'doc> AdzeNode<'doc> {
+    fn view(&self) -> TreeView<'doc> {
+        self.document.view()
+    }
+
+    fn at(&self, place: NodeRef<'doc>) -> Self {
+        Self {
+            document: self.document,
+            place,
+        }
+    }
+
+    fn edge(&self, edge: EdgeRef<'doc>) -> AdzeEdge<'doc> {
+        AdzeEdge {
+            document: self.document,
+            edge,
+        }
+    }
+
+    fn ids(&self) -> Ids {
+        (self.view().ids(self.place)).unwrap_or_else(|| Ids::of(self.record()))
+    }
+
     /// Return this node's document-local id.
     pub fn node_id(&self) -> NodeId {
-        self.id
+        self.view().id(self.place)
     }
 
     /// Return this node's direct selected-tree record.
     pub fn record(&self) -> &'doc NodeRecord {
-        self.document
-            .syntax()
-            .node_record(self.id)
-            .expect("AdzeNode ids are created only from indexed document records")
+        recorded(self.document.syntax().node_record(self.node_id()))
     }
 
     /// Return this node's parent id, if it is not the root.
     pub fn parent_id(&self) -> Option<NodeId> {
-        self.document.syntax().parent_id(self.id)
+        let view = self.view();
+        view.parent(self.place).map(|parent| view.id(parent))
     }
 
     /// Return this node's parent, if it is not the root.
     pub fn parent(&self) -> Option<AdzeNode<'doc>> {
-        self.parent_id()
-            .and_then(|parent_id| self.document.tree().node(parent_id))
+        self.view().parent(self.place).map(|parent| self.at(parent))
     }
 
     /// Return the edge that connects this node to its parent.
     pub fn parent_edge(&self) -> Option<AdzeEdge<'doc>> {
-        self.document
-            .syntax()
-            .parent_edge_record(self.id)
-            .map(|record| AdzeEdge {
-                document: self.document,
-                record,
-            })
+        (self.view().parent_edge(self.place)).map(|edge| self.edge(edge))
     }
 
     /// Return metadata for this node's kind, when known.
@@ -2356,15 +2402,13 @@ impl<'doc> AdzeNode<'doc> {
     /// identity so compatibility projections can expose Tree-sitter-style
     /// aliases without losing the original grammar symbol.
     pub fn identity(&self) -> NodeIdentity<'doc> {
-        let record = self.record();
-        let grammar_kind = self.document.language().symbol(record.grammar_id());
+        let ids = self.ids();
+        let grammar_kind = self.document.language().symbol(ids.grammar);
         let grammar_name = grammar_kind.map(NodeKind::name);
         let grammar_is_named = grammar_kind.map(NodeKind::is_named).unwrap_or(false);
-        let alias_kind = record
-            .alias_symbol_id()
-            .and_then(|alias_symbol_id| self.document.language().symbol(alias_symbol_id));
+        let alias_kind = (ids.alias).and_then(|alias| self.document.language().symbol(alias));
         let visible_kind = alias_kind.or(grammar_kind);
-        let visible_id = record.visible_id();
+        let visible_id = ids.visible;
         let visible_name = visible_kind.map(NodeKind::name);
         // An alias names a node even under the name of a hidden rule.
         let visible_is_named = visible_kind
@@ -2373,10 +2417,10 @@ impl<'doc> AdzeNode<'doc> {
 
         NodeIdentity {
             visible_id,
-            grammar_id: record.grammar_id(),
+            grammar_id: ids.grammar,
             visible_name,
             grammar_name,
-            alias_symbol_id: record.alias_symbol_id(),
+            alias_symbol_id: ids.alias,
             visible_is_named,
             grammar_is_named,
         }
@@ -2384,7 +2428,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's display kind name, when known.
     pub fn kind_name(&self) -> Option<&'doc str> {
-        self.identity().visible_name()
+        self.view().kind(self.place).map(NodeKind::name)
     }
 
     /// Return this node's grammar symbol name, ignoring aliases.
@@ -2394,37 +2438,37 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's visible kind id.
     pub fn kind_id(&self) -> SymbolId {
-        self.record().visible_id()
+        self.ids().visible
     }
 
     /// Return this node's grammar symbol id, ignoring aliases.
     pub fn grammar_id(&self) -> SymbolId {
-        self.record().grammar_id()
+        self.ids().grammar
     }
 
     /// Return the node's grammar symbol id.
     pub fn symbol_id(&self) -> SymbolId {
-        self.record().grammar_id()
+        self.ids().grammar
     }
 
     /// Return the start byte for this node.
     pub fn start_byte(&self) -> usize {
-        self.record().byte_range().start
+        self.byte_range().start
     }
 
     /// Return the end byte for this node.
     pub fn end_byte(&self) -> usize {
-        self.record().byte_range().end
+        self.byte_range().end
     }
 
     /// Return the byte range for this node.
     pub fn byte_range(&self) -> Range<usize> {
-        self.record().byte_range()
+        self.view().byte_range(self.place)
     }
 
     /// Return this node's zero-based point range.
     pub fn point_range(&self) -> PointRange {
-        self.record().point_range()
+        self.view().point_range(self.place)
     }
 
     /// Return this node's source text if the byte range is valid UTF-8.
@@ -2439,20 +2483,19 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return the field name attached to this node's parent edge, if any.
     pub fn field_name(&self) -> Option<&'doc str> {
-        self.parent_edge().and_then(|edge| edge.field_name())
+        self.view().field(self.place).1
     }
 
     /// Return the public field id attached to this node's parent edge, if any.
     pub fn field_id(&self) -> Option<FieldId> {
-        self.parent_edge().and_then(|edge| edge.field_id())
+        self.view().field(self.place).0
     }
 
     /// Return the number of direct children.
     ///
-    /// This reads the node's contiguous flat edge range; it never touches
-    /// recursive tree storage.
+    /// This reads the node's own list of children and never the whole tree.
     pub fn child_count(&self) -> usize {
-        self.record().edge_range().len()
+        self.view().child_count(self.place)
     }
 
     /// Return a child by index.
@@ -2462,28 +2505,14 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return a child edge by index.
     ///
-    /// This reads the node's contiguous flat edge range; it never touches
-    /// recursive tree storage.
+    /// This reads the node's own list of children and never the whole tree.
     pub fn child_edge(&self, index: usize) -> Option<AdzeEdge<'doc>> {
-        let record = self.document.syntax().child_edge_record(self.id, index)?;
-        Some(AdzeEdge {
-            document: self.document,
-            record,
-        })
+        (self.view().edge(self.place, index)).map(|edge| self.edge(edge))
     }
 
     /// Return direct child edges in source order.
     pub fn child_edges(&self) -> impl Iterator<Item = AdzeEdge<'doc>> + '_ {
-        let range = self.record().edge_range().as_range();
-        range.filter_map(|edge_index| {
-            self.document
-                .syntax()
-                .edge_record(edge_index)
-                .map(|record| AdzeEdge {
-                    document: self.document,
-                    record,
-                })
-        })
+        self.view().edges(self.place).map(|edge| self.edge(edge))
     }
 
     /// Return the field name for a child edge by index.
@@ -2516,27 +2545,22 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's child index within its parent, if it is not the root.
     pub fn child_index(&self) -> Option<usize> {
-        self.document
-            .syntax()
-            .parent_edge_record(self.id)
-            .map(|record| record.child_index())
+        self.view().parent_edge(self.place).map(EdgeRef::index)
     }
 
     /// Return the next sibling in source order, if one exists.
     pub fn next_sibling(&self) -> Option<AdzeNode<'doc>> {
-        let sibling_id = self.document.syntax().next_sibling_id(self.id)?;
-        self.document.tree().node(sibling_id)
+        (self.view().next_sibling(self.place)).map(|sibling| self.at(sibling))
     }
 
     /// Return the previous sibling in source order, if one exists.
     pub fn prev_sibling(&self) -> Option<AdzeNode<'doc>> {
-        let sibling_id = self.document.syntax().prev_sibling_id(self.id)?;
-        self.document.tree().node(sibling_id)
+        (self.view().prev_sibling(self.place)).map(|sibling| self.at(sibling))
     }
 
     /// Return native structural flags for this node.
     pub fn flags(&self) -> NodeFlags {
-        self.record().flags()
+        self.view().flags(self.place)
     }
 
     /// Return whether this node is named according to language metadata.
@@ -2581,8 +2605,13 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return diagnostics directly related to this node.
     pub fn diagnostics(&self) -> impl Iterator<Item = &'doc ParseDiagnostic> + 'doc {
-        self.document.diagnostics_for_node(self.id)
+        self.document.diagnostics_for_node(self.node_id())
     }
+}
+
+/// The record of something that a handle points to.
+fn recorded<T>(record: Option<T>) -> T {
+    record.expect("handles point only to what their document has")
 }
 
 /// Borrowed parent-to-child CST edge view.
@@ -2593,47 +2622,50 @@ impl<'doc> AdzeNode<'doc> {
 #[derive(Clone, Copy, Debug)]
 pub struct AdzeEdge<'doc> {
     document: &'doc AdzeDocument,
-    record: &'doc EdgeRecord,
+    edge: EdgeRef<'doc>,
 }
 
 impl<'doc> AdzeEdge<'doc> {
     /// Return this edge's direct selected-tree record.
     pub fn record(&self) -> &'doc EdgeRecord {
-        self.record
+        let view = self.document.view();
+        match self.edge {
+            EdgeRef::Row(record) => record,
+            edge => recorded(view.table().parent_edge_record(view.id(edge.child()))),
+        }
     }
 
     /// Return the parent node id for this edge.
     pub fn parent_id(&self) -> NodeId {
-        self.record.parent_id()
+        self.document.view().id(self.edge.parent())
     }
 
     /// Return this edge's child index within its parent.
     pub fn child_index(&self) -> usize {
-        self.record.child_index()
+        self.edge.index()
     }
 
     /// Return the child node id for this edge.
     pub fn child_id(&self) -> NodeId {
-        self.record.child_id()
+        self.document.view().id(self.edge.child())
     }
 
     /// Return the child node for this edge.
     pub fn child(&self) -> Option<AdzeNode<'doc>> {
-        self.document.tree().node(self.record.child_id())
+        Some(AdzeNode {
+            document: self.document,
+            place: self.edge.child(),
+        })
     }
 
     /// Return the field name attached to this edge, if any.
     pub fn field_name(&self) -> Option<&'doc str> {
-        self.record.unresolved_field_name.as_deref().or_else(|| {
-            self.record
-                .field_id()
-                .and_then(|field_id| self.document.language().field_name_for_id(field_id.get()))
-        })
+        self.document.view().edge_field(self.edge).1
     }
 
     /// Return the public field id attached to this edge, if any.
     pub fn field_id(&self) -> Option<FieldId> {
-        self.record.field_id()
+        self.document.view().edge_field(self.edge).0
     }
 }
 

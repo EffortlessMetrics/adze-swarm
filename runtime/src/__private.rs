@@ -9,8 +9,16 @@ mod decoded_language;
 #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
 #[doc(hidden)]
 pub mod engine_observation;
+#[cfg(feature = "pure-rust")]
+pub use crate::document::engine_tree::EngineLink;
+/// The engine that parsers of imported grammars run on.
+#[cfg(feature = "pure-rust")]
+#[doc(hidden)]
+pub use adze_engine as engine;
 #[doc(hidden)]
 pub mod extraction;
+#[cfg(feature = "pure-rust")]
+mod tree_engine;
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
 use crate::document::IndexedSource;
@@ -58,6 +66,11 @@ pub enum EngineDispatch {
     /// (a generated lexer that is not streaming-routable). Callers must
     /// fail explicitly; no other engine may be substituted.
     UnsupportedConflictedTable,
+    /// A grammar imported from Tree-sitter for which the build also wrote
+    /// Tree-sitter's own tables: `adze-engine` owns semantics, and the tree is
+    /// Tree-sitter's, also for text with mistakes. Adze's tables of the same
+    /// grammar only serve `ambiguities()` and ambiguity limits.
+    TreeEngine,
 }
 
 /// Decide the engine for `language` from its decoded `parse_table`.
@@ -118,6 +131,18 @@ fn selected(dispatch: EngineDispatch) -> EngineDispatch {
 
 #[cfg(feature = "pure-rust")]
 fn choose_engine(
+    language: &'static crate::pure_parser::TSLanguage,
+    parse_table: &adze_glr_core::ParseTable,
+) -> EngineDispatch {
+    if language.engine().is_some() {
+        return EngineDispatch::TreeEngine;
+    }
+    choose_table_engine(language, parse_table)
+}
+
+/// The engine that reads Adze's own tables.
+#[cfg(feature = "pure-rust")]
+fn choose_table_engine(
     language: &'static crate::pure_parser::TSLanguage,
     parse_table: &adze_glr_core::ParseTable,
 ) -> EngineDispatch {
@@ -531,10 +556,11 @@ pub fn parse_with_identity<T: Extract<T>>(
 fn parse_with_decoded_table<T: Extract<T>>(
     input: &str,
     lang: &'static crate::pure_parser::TSLanguage,
-    decoded: &decoded_language::DecodedLanguage,
+    decoded: &'static decoded_language::DecodedLanguage,
     legacy_wrapper: bool,
 ) -> Result<T, Vec<crate::errors::ParseError>> {
     match selected(decoded.dispatch) {
+        EngineDispatch::TreeEngine => tree_engine::parse(input, lang, decoded),
         EngineDispatch::DeterministicLr => {
             parse_with_pure_parser::<T>(input, || lang, legacy_wrapper)
         }
@@ -814,6 +840,9 @@ fn parse_document_with_decoded_table(
     // execute the one decision made for this decoded table.
     let dispatch = selected(decoded.dispatch);
     let parse_table = &decoded.table;
+    if dispatch == EngineDispatch::TreeEngine {
+        return tree_engine::parse_document(input, lang, grammar_name, decoded, field_schema);
+    }
     #[cfg(not(feature = "glr"))]
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
         return Err(vec![crate::errors::ParseError {
@@ -963,7 +992,7 @@ fn parse_document_with_true_glr_runtime(
     let later = parsed.unsummarized.map(|selected| LaterAmbiguities {
         language,
         decoded,
-        selected,
+        selected: Some(selected),
     });
     let document = adze_document_from_streaming_parse_with_schema(
         input,
@@ -986,7 +1015,9 @@ fn parse_document_with_true_glr_runtime(
 pub(crate) struct LaterAmbiguities {
     language: &'static crate::pure_parser::TSLanguage,
     decoded: &'static decoded_language::DecodedLanguage,
-    selected: crate::glr_streaming_runtime::TreeMark,
+    /// The tree in the document. `None` if another engine made that, and the
+    /// GLR driver has to follow Tree-sitter's steps first.
+    selected: Option<crate::glr_streaming_runtime::TreeMark>,
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1001,17 +1032,26 @@ impl LaterAmbiguities {
     /// Parse `source` again with every reading. Text that has more of them than
     /// the driver can keep has no summary.
     pub(crate) fn find(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
+        use crate::glr_streaming_runtime::{Ambiguities, parse_dispatched_glr};
+        let Some((dispatch, execution)) = self.decoded.ambiguity_search() else {
+            return Vec::new();
+        };
+        let search = |ambiguities| {
+            parse_dispatched_glr(source, self.language, execution, dispatch, ambiguities)
+                .ok()
+                .filter(|parsed| parsed.repaired.is_empty())
+        };
         // A lower limit around this call is not for a parse that has ended.
-        let parsed = crate::ambiguity_budget::without_ambiguity_limit(|| {
-            crate::glr_streaming_runtime::parse_dispatched_glr(
-                source,
-                self.language,
-                &self.decoded.execution,
-                EngineDispatch::StreamingGlr,
-                crate::glr_streaming_runtime::Ambiguities::Around(self.selected),
-            )
+        let found = crate::ambiguity_budget::without_ambiguity_limit(|| {
+            if let Some(selected) = self.selected {
+                return search(Ambiguities::Around(selected));
+            }
+            let parsed = search(Ambiguities::Later)?;
+            match parsed.unsummarized {
+                Some(selected) => search(Ambiguities::Around(selected)),
+                None => Some(parsed),
+            }
         });
-        let found = parsed.ok().filter(|parsed| parsed.repaired.is_empty());
         found
             .and_then(|parsed| parsed.result.ambiguities)
             .into_iter()

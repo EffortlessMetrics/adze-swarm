@@ -21,6 +21,7 @@ pub mod alloc_c;
 pub mod arena;
 pub mod changed_ranges;
 pub mod cursor;
+pub mod generated;
 pub mod language;
 pub mod language_api;
 pub mod length;
@@ -31,6 +32,7 @@ pub mod sexp;
 pub mod subtree;
 pub mod tree;
 pub mod unicode;
+pub mod view;
 
 mod flat;
 mod lexer;
