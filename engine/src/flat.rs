@@ -1,0 +1,253 @@
+//! The parser while only one reading of the text is open, which is nearly
+//! always. The stack is an array then, and each action has one result.
+//!
+//! The steps are those of `parser.rs`. What is rare is left to it.
+
+use crate::abi::*;
+use crate::parser::{Pending, Stopped, TSParser};
+use crate::stack::{ERROR_STATE, Entry};
+use crate::subtree::{STATE_NONE, Subtree, flag};
+use crate::tables::Tables;
+
+/// The only thing to do for a lookahead.
+enum Action {
+    Shift {
+        state: TSStateId,
+        is_extra: bool,
+    },
+    Reduce {
+        action: ReduceAction,
+        is_fragile: bool,
+    },
+    /// Something else, or several things.
+    Other,
+}
+
+fn action_of(actions: &[TSParseAction]) -> Action {
+    let mut result = Action::Other;
+    for action in actions {
+        // SAFETY: the kind tells which part of the union is there.
+        let next = unsafe {
+            match action.kind {
+                ACTION_SHIFT if action.shift.repetition => continue,
+                ACTION_SHIFT => Action::Shift {
+                    state: action.shift.state,
+                    is_extra: action.shift.extra,
+                },
+                ACTION_REDUCE => Action::Reduce {
+                    action: action.reduce,
+                    is_fragile: actions.len() > 1,
+                },
+                _ => return Action::Other,
+            }
+        };
+        if !matches!(result, Action::Other) {
+            return Action::Other;
+        }
+        result = next;
+    }
+    result
+}
+
+impl TSParser {
+    /// Whether [`Self::run_flat`] can begin. There is only one version.
+    pub(crate) fn can_run_flat(&mut self) -> bool {
+        self.stack.is_single()
+            && self.finished_tree.is_null()
+            && self.reusable_node.tree().is_null()
+            && self.lexer.logger.log.is_none()
+            && self.stack.state(0) != ERROR_STATE
+            && {
+                // While the stack is flat, the number only grows.
+                self.stack.node_count_since_error(0);
+                self.stack.flatten(self.lexer.hold.get())
+            }
+    }
+
+    /// Parse as long as there is only one thing to do. Returns what is to do
+    /// next.
+    pub(crate) fn run_flat(&mut self, language: &Tables) -> Result<Pending, Stopped> {
+        let result = self.run_flat_loop(language);
+        self.stack.unflatten(self.lexer.hold.get());
+        result
+    }
+
+    fn run_flat_loop(&mut self, language: &Tables) -> Result<Pending, Stopped> {
+        loop {
+            let (position, mut state) = match self.stack.flat.last() {
+                Some(top) => (top.end, top.state),
+                None => unreachable!("the first entry stays"),
+            };
+            // The last token is only here again if it was empty.
+            let mut lookahead = Subtree::NULL;
+            let last_external_token = self.stack.last_external_token(0);
+            if !self.token_cache.token.is_null() {
+                let mut entry = crate::parser::NO_ENTRY;
+                let bytes = position.bytes;
+                lookahead =
+                    self.cached_token(language, state, bytes, last_external_token, &mut entry);
+            }
+            let did_lex = lookahead.is_null();
+            if did_lex {
+                lookahead = self.lex_at(language, 0, state, position);
+                if !lookahead.is_null() && !self.token_cache.token.is_null() {
+                    self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
+                }
+            }
+            let symbol = if lookahead.is_null() {
+                SYM_END
+            } else {
+                lookahead.symbol()
+            };
+            loop {
+                let entry = language.table_entry(state, symbol);
+                let next = action_of(entry.as_slice());
+                if matches!(next, Action::Other) {
+                    if did_lex && !lookahead.is_null() {
+                        self.set_cached_token(position.bytes, last_external_token, lookahead);
+                    }
+                    return Ok(Pending {
+                        lookahead,
+                        needs_lex: false,
+                        did_reuse: false,
+                        entry,
+                    });
+                }
+                if self.options.progress_callback.is_some()
+                    && let Err(stopped) = self.check_progress(Some(position.bytes), 1)
+                {
+                    // The next call goes on with this token.
+                    if did_lex && !lookahead.is_null() {
+                        self.set_cached_token(position.bytes, last_external_token, lookahead);
+                    }
+                    lookahead.release(self.lexer.hold.get());
+                    return Err(stopped);
+                }
+                match next {
+                    Action::Shift {
+                        state: next,
+                        is_extra,
+                    } => {
+                        if did_lex && lookahead.total_bytes() == 0 {
+                            self.set_cached_token(position.bytes, last_external_token, lookahead);
+                        }
+                        let state = if is_extra { state } else { next };
+                        self.shift_flat(state, lookahead, is_extra, position);
+                        break;
+                    }
+                    Action::Reduce { action, is_fragile } => {
+                        state = self.reduce_flat(language, action, is_fragile, lookahead.is_null());
+                        if lookahead.is_null() {
+                            break;
+                        }
+                    }
+                    Action::Other => break,
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn shift_flat(
+        &mut self,
+        state: TSStateId,
+        lookahead: Subtree,
+        is_extra: bool,
+        position: crate::length::Length,
+    ) {
+        let mut tree = lookahead;
+        if is_extra != tree.is_extra() {
+            let arena = self.lexer.hold.get();
+            // SAFETY: `make_mut` gives the only reference.
+            tree = unsafe { tree.make_mut(arena).with_flag(flag::EXTRA, is_extra) };
+        }
+        if tree.has_external_tokens() {
+            (self.stack).set_last_external_token(0, tree, self.lexer.hold.get());
+        }
+        self.stack.flat.push(Entry {
+            tree,
+            end: position.plus(tree.total_size()),
+            state,
+            is_extra,
+            is_pending: false,
+        });
+    }
+
+    #[inline]
+    fn reduce_flat(
+        &mut self,
+        language: &Tables,
+        action: ReduceAction,
+        is_fragile: bool,
+        end_of_non_terminal_extra: bool,
+    ) -> TSStateId {
+        let arena = self.lexer.hold.get();
+        let flat = &mut self.stack.flat;
+        let length = flat.len();
+        // Extras do not count as children, and those on top stay there.
+        let mut start = length;
+        let mut left = action.child_count;
+        while left > 0 {
+            start -= 1;
+            left -= u8::from(!flat[start].is_extra);
+        }
+        let mut end = length;
+        while end > start && flat[end - 1].is_extra {
+            end -= 1;
+        }
+        self.stack.lowest = self.stack.lowest.min(start);
+        let Entry {
+            state,
+            end: position,
+            ..
+        } = flat[start - 1];
+        let symbol = action.symbol;
+        let next_state = language.goto_state(state, symbol);
+        let tree = Subtree::new_node_on_stack(
+            arena,
+            symbol,
+            language.symbol_flags(symbol),
+            &flat[start..end],
+            position,
+            action.production_id,
+            language.lang(),
+        );
+        // SAFETY: the node is new, and the lock is held.
+        let header = unsafe { tree.header_mut() };
+        let is_extra = end_of_non_terminal_extra && next_state == state;
+        if is_extra {
+            header.flags |= flag::EXTRA;
+        }
+        header.parse_state = state;
+        if is_fragile {
+            header.flags |= flag::FRAGILE_LEFT | flag::FRAGILE_RIGHT;
+            header.parse_state = STATE_NONE;
+        }
+        if action.dynamic_precedence != 0 && header.child_count > 0 {
+            // SAFETY: a node with children has this part.
+            let parent = unsafe { &mut header.detail.parent };
+            parent.dynamic_precedence += i32::from(action.dynamic_precedence);
+        }
+        let parent = Entry {
+            tree,
+            end: if end > start {
+                flat[end - 1].end
+            } else {
+                position
+            },
+            state: next_state,
+            is_extra,
+            is_pending: false,
+        };
+        if end == length && end > start {
+            flat[start] = parent;
+            flat.truncate(start + 1);
+        } else {
+            flat.splice(start..end, [parent]);
+            for entry in &mut flat[start + 1..] {
+                entry.state = next_state;
+            }
+        }
+        next_state
+    }
+}

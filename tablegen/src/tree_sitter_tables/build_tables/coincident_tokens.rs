@@ -1,6 +1,4 @@
-use crate::tree_sitter_tables::{
-    grammars::LexicalGrammar, rules::Symbol, strpool::StrPool, tables::ParseTable,
-};
+use crate::tree_sitter_tables::{grammars::LexicalGrammar, rules::Symbol, tables::ParseTable};
 
 pub(crate) struct CoincidentTokenIndex {
     /// Flat bitset for fast [`contains()`](Self::contains) checks. Indexed as `a * n + b`
@@ -78,36 +76,5 @@ impl<'a> CoincidentTokenIndex {
     pub(crate) fn contains(&self, a: Symbol, b: Symbol) -> bool {
         let bit_index = a.index as usize * self.n + b.index as usize;
         self.contains_bits[bit_index / 64] & (1u64 << (bit_index % 64)) != 0
-    }
-}
-
-#[expect(dead_code, reason = "Debugging aid")]
-pub(crate) struct CoincidentTokenIndexDisplay<'a>(
-    CoincidentTokenIndex,
-    &'a LexicalGrammar,
-    StrPool,
-);
-
-impl std::fmt::Debug for CoincidentTokenIndexDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "CoincidentTokenIndex {{")?;
-        for i in 0..self.0.n {
-            let mut coincident = Vec::new();
-            for j in 0..self.0.n {
-                if self.0.contains(Symbol::terminal(i), Symbol::terminal(j)) {
-                    coincident.push(self.2.resolve(self.1.variables[j].name));
-                }
-            }
-            if !coincident.is_empty() {
-                writeln!(
-                    f,
-                    "  {}: {:?},",
-                    self.2.resolve(self.1.variables[i].name),
-                    coincident
-                )?;
-            }
-        }
-        write!(f, "}}")?;
-        Ok(())
     }
 }

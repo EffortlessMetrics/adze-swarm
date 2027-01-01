@@ -47,10 +47,11 @@ macro_rules! field {
 }
 
 macro_rules! at {
-    ($pointer:expr, $index:expr) => {
+    ($pointer:expr, $index:expr) => {{
+        let (pointer, index) = ($pointer, $index);
         // SAFETY: the table is valid and long enough, see `Lang`.
-        unsafe { $pointer.add($index).read() }
-    };
+        unsafe { pointer.add(index).read() }
+    }};
 }
 
 impl Lang {
@@ -163,6 +164,13 @@ impl Lang {
             data = data.wrapping_add(count);
         }
         0
+    }
+
+    /// The values for all symbols, if the language has them in one piece.
+    pub(crate) fn full_row(self, state: TSStateId) -> Option<*const u16> {
+        let start = usize::from(state) * self.symbol_count() as usize;
+        (u32::from(state) < self.large_state_count())
+            .then(|| field!(self.parse_table).wrapping_add(start))
     }
 
     fn small_row(self, index: u32) -> *const u16 {

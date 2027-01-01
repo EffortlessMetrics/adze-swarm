@@ -8,6 +8,7 @@ use crate::abi::*;
 use crate::arena::Arena;
 use crate::language::Lang;
 use crate::length::Length;
+use crate::stack::Entry;
 
 /// `TS_TREE_STATE_NONE`.
 pub const STATE_NONE: TSStateId = u16::MAX;
@@ -47,6 +48,9 @@ pub mod flag {
     pub const EXTERNAL_TOKENS: u16 = 1 << 10;
     /// The state of the external scanner is another one behind it.
     pub const SCANNER_STATE_CHANGE: u16 = 1 << 11;
+    /// This node, or one below it, is a repetition whose left side is deeper
+    /// than its right side by two or more.
+    pub const UNBALANCED: u16 = 1 << 12;
 }
 use flag::*;
 
@@ -419,8 +423,11 @@ impl Subtree {
             return None;
         }
         let header = self.header();
+        if header.child_count == 0 {
+            return None;
+        }
         // SAFETY: a node with children has this part.
-        (header.child_count > 0).then(|| unsafe { &header.detail.parent })
+        Some(unsafe { &header.detail.parent })
     }
 
     /// `ts_subtree_visible`.
@@ -612,9 +619,11 @@ impl Subtree {
             return None;
         }
         let header = self.header();
-        let from_scanner = header.child_count == 0 && header.flags & EXTERNAL_TOKENS != 0;
+        if header.child_count > 0 || header.flags & EXTERNAL_TOKENS == 0 {
+            return None;
+        }
         // SAFETY: a token of the external scanner has this part.
-        from_scanner.then(|| unsafe { &header.detail.scanner })
+        Some(unsafe { &header.detail.scanner })
     }
 
     /// `ts_subtree_external_scanner_state_eq`.
@@ -657,7 +666,7 @@ impl Subtree {
     #[inline]
     pub fn new_leaf(arena: &mut Arena, leaf: Leaf, metadata: TSSymbolMetadata) -> Self {
         let mut flags = leaf.flags;
-        flags |= VISIBLE * u16::from(metadata.visible) | NAMED * u16::from(metadata.named);
+        flags |= (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= EXTRA * u16::from(leaf.symbol == SYM_END);
         if leaf.symbol < 256
             && flags & (EXTERNAL_TOKENS | MISSING) == 0
@@ -684,6 +693,32 @@ impl Subtree {
                 | u64::from(leaf.padding.bytes) << 48
                 | u64::from(leaf.size.bytes) << 56,
         )
+    }
+
+    /// The word of an inline token with another lookahead, for
+    /// [`Self::from_template`]. None if the token is not inline.
+    pub(crate) fn template(self, lookahead_bytes: u32) -> Option<Self> {
+        (self.is_inline() && lookahead_bytes < 16)
+            .then(|| Self(self.0 & !(0xffff << 16 | 0xf << 44) | u64::from(lookahead_bytes) << 44))
+    }
+
+    /// This inline token, which begins at `start`, with a lookahead that goes
+    /// to `end` at least. None if it cannot be inline.
+    #[inline]
+    pub(crate) fn looking_ahead_to(self, end: u32, start: u32) -> Option<Self> {
+        let token_end = start.wrapping_add(self.total_size().bytes);
+        let lookahead = u64::from(end.saturating_sub(token_end));
+        let mine = self.0 >> 44 & 0xf;
+        if lookahead <= mine {
+            return Some(self);
+        }
+        (lookahead < 16).then(|| Self(self.0 ^ (mine ^ lookahead) << 44))
+    }
+
+    /// An inline token like another one.
+    #[inline]
+    pub(crate) fn from_template(template: Self, parse_state: TSStateId) -> Self {
+        Self(template.0 | u64::from(parse_state) << 16)
     }
 
     fn new_heap_leaf(arena: &mut Arena, flags: u16, leaf: &Leaf) -> Self {
@@ -745,7 +780,8 @@ impl Subtree {
         let header = (arena.alloc(HEADER_WORDS + children.len())).cast::<Header>();
         let metadata = language.metadata(symbol);
         let is_error = symbol == SYM_ERROR || symbol == SYM_ERROR_REPEAT;
-        let mut flags = VISIBLE * u16::from(metadata.visible) | NAMED * u16::from(metadata.named);
+        let mut flags =
+            (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= (FRAGILE_LEFT | FRAGILE_RIGHT) * u16::from(is_error);
         // SAFETY: the block has room for the header and the children, and
         // nobody else has it.
@@ -773,6 +809,125 @@ impl Subtree {
         }
     }
 
+    /// [`Self::new_node`] for children that lie on the flat stack, whose
+    /// positions tell most of what the header needs. `start` is the position
+    /// before the first child. `flags` are those of the symbol.
+    pub(crate) fn new_node_on_stack(
+        arena: &mut Arena,
+        symbol: TSSymbol,
+        flags: u16,
+        entries: &[Entry],
+        start: Length,
+        production_id: u16,
+        language: Lang,
+    ) -> Self {
+        let mut parent = Parent::default();
+        let mut flags = flags;
+        let aliases = language.alias_sequence(production_id);
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+            // An empty rule.
+            return Self::new_node(arena, symbol, &[], production_id, language);
+        };
+        let block = arena.alloc(HEADER_WORDS + entries.len());
+        let header = block.cast::<Header>();
+        let padding = first.tree.padding();
+        let content_start = start.plus(padding);
+        let mut error_cost = 0;
+        let mut lookahead_end = 0;
+        let mut structural_index = 0;
+        let mut row = content_start.extent.row;
+        for (index, entry) in entries.iter().enumerate() {
+            let child = entry.tree;
+            // SAFETY: the block has room for all children.
+            unsafe { block.add(HEADER_WORDS + index).write(child.0) };
+            let is_alias = !entry.is_extra && !aliases.is_null() && {
+                // SAFETY: a sequence has a place for each child that is no
+                // extra.
+                let alias = unsafe { aliases.add(structural_index).read() };
+                let is_alias = alias != 0 && child.symbol() != 0;
+                if is_alias {
+                    parent.visible_descendant_count += 1;
+                    parent.visible_child_count += 1;
+                    parent.named_child_count += u32::from(language.metadata(alias).named);
+                }
+                is_alias
+            };
+            structural_index += usize::from(!entry.is_extra);
+            let child_flags;
+            let lookahead_bytes;
+            if child.is_inline() {
+                child_flags = child.inline_flags();
+                lookahead_bytes = (child.0 >> 44) as u32 & 0xf;
+                let is_visible = child_flags & VISIBLE != 0 && !is_alias;
+                let is_named = is_visible && child_flags & NAMED != 0;
+                parent.visible_descendant_count += u32::from(is_visible);
+                parent.visible_child_count += u32::from(is_visible);
+                parent.named_child_count += u32::from(is_named);
+            } else {
+                let header = child.header();
+                child_flags = header.flags;
+                lookahead_bytes = header.lookahead_bytes;
+                error_cost |= header.error_cost;
+                let is_visible = child_flags & VISIBLE != 0 && !is_alias;
+                parent.visible_descendant_count += u32::from(is_visible);
+                parent.visible_child_count += u32::from(is_visible);
+                parent.named_child_count += u32::from(is_visible && child_flags & NAMED != 0);
+                if header.child_count > 0 {
+                    // SAFETY: a node with children has this part.
+                    let below = unsafe { &header.detail.parent };
+                    parent.visible_descendant_count += below.visible_descendant_count;
+                    parent.dynamic_precedence += below.dynamic_precedence;
+                    if !is_visible && !is_alias {
+                        parent.visible_child_count += below.visible_child_count;
+                        parent.named_child_count += below.named_child_count;
+                    }
+                }
+            }
+            // Here `row` is that of the end of the child before.
+            if child_flags & DEPENDS_ON_COLUMN != 0
+                && (index == 0 || row == content_start.extent.row)
+            {
+                flags |= DEPENDS_ON_COLUMN;
+            }
+            row = entry.end.extent.row;
+            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED);
+            error_cost |= u32::from(child_flags & MISSING);
+            lookahead_end = lookahead_end.max(entry.end.bytes.wrapping_add(lookahead_bytes));
+        }
+        flags |= first.tree.flags() & FRAGILE_LEFT | last.tree.flags() & FRAGILE_RIGHT;
+        parent.first_leaf_symbol = first.tree.leaf_symbol();
+        parent.first_leaf_state = first.tree.leaf_parse_state();
+        if entries.len() >= 2 && flags & (VISIBLE | NAMED) == 0 && first.tree.symbol() == symbol {
+            let depths = (first.tree.repeat_depth(), last.tree.repeat_depth());
+            parent.repeat_depth = depths.0.max(depths.1) + 1;
+            if depths.0 >= depths.1 + 2 {
+                flags |= UNBALANCED;
+            }
+        }
+        // SAFETY: the block has room for the header, and nobody else has it.
+        unsafe {
+            header.write(Header {
+                ref_count: 1,
+                child_count: entries.len() as u32,
+                padding,
+                size: last.end.minus(content_start),
+                lookahead_bytes: lookahead_end.wrapping_sub(last.end.bytes),
+                error_cost: 0,
+                symbol,
+                parse_state: 0,
+                flags,
+                production_id,
+                detail: Detail { parent },
+            });
+            let tree = Self::from_header(header);
+            if error_cost != 0 {
+                // Mistakes are rare. Count them in the ordinary way.
+                tree.summarize_children(language);
+            }
+            tree
+        }
+    }
+
     /// `ts_subtree_summarize_children`: set all that depends on the children.
     ///
     /// # Safety
@@ -783,8 +938,8 @@ impl Subtree {
         // from a child of its own child, so the children are other nodes.
         let (header, children) = unsafe { (self.header_mut(), self.children()) };
         let mut parent = Parent::default();
-        let mut flags =
-            header.flags & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE);
+        let mut flags = header.flags
+            & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE | UNBALANCED);
         let is_error = header.symbol == SYM_ERROR || header.symbol == SYM_ERROR_REPEAT;
         let aliases = language.alias_sequence(header.production_id);
         let (mut padding, mut size) = (Length::ZERO, Length::ZERO);
@@ -795,7 +950,7 @@ impl Subtree {
             if index == 0 || size.extent.row == 0 {
                 flags |= child_flags & DEPENDS_ON_COLUMN;
             }
-            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS);
+            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED);
             if index == 0 {
                 (padding, size) = (child.padding(), child.size());
             } else {
@@ -862,7 +1017,11 @@ impl Subtree {
                 && flags & (VISIBLE | NAMED) == 0
                 && first.symbol() == header.symbol
             {
-                parent.repeat_depth = first.repeat_depth().max(last.repeat_depth()) + 1;
+                let depths = (first.repeat_depth(), last.repeat_depth());
+                parent.repeat_depth = depths.0.max(depths.1) + 1;
+                if depths.0 >= depths.1 + 2 {
+                    flags |= UNBALANCED;
+                }
             }
         }
         header.padding = padding;
@@ -951,7 +1110,10 @@ impl Subtree {
         if !self.is_inline() && !self.is_null() {
             // SAFETY: the lock keeps others away from the count, and no one
             // borrows a header while its count changes.
-            unsafe { (*(self.0 as *mut Header)).ref_count += 1 };
+            unsafe {
+                debug_assert!((1..1 << 30).contains(&(*(self.0 as *mut Header)).ref_count));
+                (*(self.0 as *mut Header)).ref_count += 1;
+            }
         }
     }
 
@@ -965,6 +1127,7 @@ impl Subtree {
         // SAFETY: as in `retain`.
         let count = unsafe {
             let count = &raw mut (*(self.0 as *mut Header)).ref_count;
+            debug_assert!((1..1 << 30).contains(&*count));
             *count -= 1;
             *count
         };
@@ -1002,6 +1165,20 @@ impl Subtree {
             }
         }
         arena.pending = pending;
+    }
+
+    /// Free this node, but keep the references to its children.
+    ///
+    /// # Safety
+    ///
+    /// The node has children, the caller has the only reference, and the nodes
+    /// below have other references.
+    pub(crate) unsafe fn free_alone(self, arena: &mut Arena) {
+        if !self.is_inline() {
+            let words = HEADER_WORDS + self.child_count() as usize;
+            // SAFETY: see above. Every node was made with this size.
+            unsafe { arena.free(self.0 as *mut u64, words) };
+        }
     }
 
     /// `ts_subtree_make_mut`: takes over a reference, and returns the only one
