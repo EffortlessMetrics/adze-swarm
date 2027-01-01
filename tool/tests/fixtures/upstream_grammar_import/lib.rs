@@ -45,6 +45,11 @@ imported!(notes, "/grammar_notes/parser_notes.rs");
 imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
+imported!(blocks, "/grammar_blocks/parser_blocks.rs");
+imported!(
+    forked_blocks,
+    "/grammar_forked_blocks/parser_forked_blocks.rs"
+);
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(reserved, "/grammar_reserved/parser_reserved.rs");
 imported!(queried, "/grammar_queried/parser_queried.rs");
@@ -75,6 +80,8 @@ unsafe extern "C" {
     fn tree_sitter_strays() -> *const ();
     fn tree_sitter_calls() -> *const ();
     fn tree_sitter_bounds() -> *const ();
+    fn tree_sitter_blocks() -> *const ();
+    fn tree_sitter_forked_blocks() -> *const ();
     fn tree_sitter_breaks() -> *const ();
     fn tree_sitter_forked_breaks() -> *const ();
     fn tree_sitter_comments() -> *const ();
@@ -2138,4 +2145,78 @@ fn a_separator_of_letters_does_not_split_a_word() {
 #[test]
 fn go_source() {
     same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
+}
+
+/// The source text of every node of this kind without an error inside.
+fn intact<'a>(document: &AdzeDocument, source: &'a str, kind: &str) -> Vec<&'a str> {
+    let mut nodes = vec![document.tree().root()];
+    let mut found = Vec::new();
+    while let Some(node) = nodes.pop() {
+        nodes.extend(
+            (0..node.child_count())
+                .rev()
+                .filter_map(|at| node.child(at)),
+        );
+        if node.kind_name() == Some(kind) && !node.has_error() {
+            found.push(&source[node.byte_range()]);
+        }
+    }
+    found
+}
+
+/// The scanner goes on offering empty tokens once a guess has closed a bracket.
+/// That was an internal error without a tree.
+#[test]
+fn unfinished_blocks_keep_a_tree() {
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_blocks) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_blocks) };
+    let valid = "def f(a):\n  g(a)\n  def h():\n    k(a, b)\nm";
+    same!(blocks, plain, valid, "g(a,\nb)\n");
+    same!(forked_blocks, forked, valid, "g(a,\nb)\n", "g(!)\n");
+    for (source, kept) in [
+        ("a(b)\ndef f(a):\n  g(a", &["a(b)"][..]),
+        ("a(b)\ndef f(a):\n  g(", &["a(b)"]),
+        ("a(b)\ndef f(a):\n  h(c)\n  g(a,", &["a(b)", "h(c)"]),
+        ("a(b)\ndef f(a):\n", &["a(b)"]),
+        ("a(b)\ndef f(a", &["a(b)"]),
+    ] {
+        for document in [
+            blocks::parse_document(source).unwrap(),
+            forked_blocks::parse_document(source).unwrap(),
+        ] {
+            assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+            let [mistake] = document.diagnostics() else {
+                panic!("{source:?}: {:?}", document.diagnostics())
+            };
+            assert_eq!(mistake.end_byte, source.len(), "{source:?}");
+            assert_eq!(mistake.found.as_deref(), Some("end of input"), "{source:?}");
+            assert_eq!(intact(&document, source, "call"), kept, "{source:?}");
+        }
+    }
+}
+
+/// A line cannot end inside brackets. The missing bracket belongs in front of
+/// the line break, or the scanner never sees the end of that line.
+#[test]
+fn a_missing_bracket_is_one_mistake_where_lines_matter() {
+    let rest = "h(b, c)\n".repeat(12);
+    for (first, found) in [
+        ("g(a\n", "h"),
+        ("g(a, k(b)\n", "h"),
+        ("g(a,, b)\n", ","),
+        ("g(a))\n", ")"),
+    ] {
+        let source = format!("{first}{rest}");
+        for document in [
+            blocks::parse_document(&source).unwrap(),
+            forked_blocks::parse_document(&source).unwrap(),
+        ] {
+            let mistakes: Vec<_> = (document.diagnostics().iter())
+                .map(|mistake| &source[mistake.byte_span()])
+                .collect();
+            assert_eq!(mistakes, [found], "{source:?}");
+            let kept = intact(&document, &source, "line");
+            assert!(kept.len() >= 12, "{source:?}: {kept:?}");
+        }
+    }
 }

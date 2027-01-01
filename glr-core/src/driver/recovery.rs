@@ -50,6 +50,10 @@ const MAX_DISCARDED_ENTRIES: usize = 64;
 /// How far a guessed symbol is followed to see whether it takes the place of
 /// one that is really there, as in an unknown setting before a known one.
 const GUESS_TOKENS: usize = 8;
+/// How far a missing symbol must let the parser read to be preferred to leaving
+/// out the token, if leaving it out only leads to another mistake before that.
+/// Without its `)`, a call takes the whole next line as more arguments.
+const FAR_TOKENS: usize = 24;
 /// What guessing a missing symbol costs next to discarding one token, when
 /// the guess explains only part of what follows.
 const INSERTION_COST: usize = 2;
@@ -177,8 +181,8 @@ struct Advance {
 enum Repair {
     /// Leave out the token.
     Skip,
-    /// Something was left out before the token.
-    Insert(SymbolId),
+    /// Something was left out before the token, at this byte.
+    Insert(SymbolId, usize),
     /// The token stands where this symbol belongs.
     Replace(SymbolId),
     /// Several symbols were left out before the token or the end of the input.
@@ -434,12 +438,60 @@ where
         if !driver.declared_extra(symbol) && text.trim_ascii().contains(['\n', '\r']) {
             return true;
         }
-        let Ok(sample) = String::from_utf8(free_text_sample(text.as_bytes())) else {
+        // A token that also reads bare words takes what follows a stray `,`
+        // or `;` up to the end of the line, such as the text of a macro.
+        let samples = [free_text_sample(text.as_bytes()), FREE_WORDS.to_vec()];
+        samples.into_iter().any(|sample| {
+            String::from_utf8(sample).is_ok_and(|sample| self.reads_whole(symbol, &sample, mode))
+        })
+    }
+
+    fn reads_whole(&mut self, symbol: SymbolId, sample: &str, mode: LexMode) -> bool {
+        // A broken result here says nothing about the real input.
+        (self.lexer)(sample, 0, mode, false).is_ok_and(|read| {
+            read.kind == u32::from(symbol.0) && read.start == 0 && read.end as usize == sample.len()
+        })
+    }
+
+    /// Whether these stacks take the rest of the line at `at` as free text, as
+    /// after a guessed opening quote. Such a guess fits anything and swaps
+    /// what is quoted and what is not up to the end of the input.
+    fn opens_free_text(
+        &mut self,
+        driver: &Driver<'_>,
+        state: &GlrState,
+        at: usize,
+        steps: &mut usize,
+    ) -> bool {
+        let Ok(tops) = state.head_states() else {
             return false;
         };
-        // A broken result here says nothing about the real input.
-        (self.lexer)(&sample, 0, mode, false).is_ok_and(|read| {
-            read.kind == u32::from(symbol.0) && read.start == 0 && read.end as usize == sample.len()
+        tops.into_iter().any(|top| {
+            let mode = driver.tables.lex_mode(top);
+            let read = (self.lexer)(self.input, at, mode, false);
+            let read_to = match &read {
+                Ok(token) => token.end as usize,
+                Err(LexRefusal::NoToken { read_to, .. }) => *read_to,
+                Err(LexRefusal::Broken { .. }) => at,
+            };
+            *steps = steps.saturating_sub(read_to.saturating_sub(at) / BYTES_PER_STEP);
+            let Ok(token) = read else {
+                return false;
+            };
+            let (start, end) = (token.start as usize, token.end as usize);
+            let text = self.input.get(start..end).unwrap_or_default();
+            let rest = self.input.get(end..).unwrap_or_default();
+            (text.contains('\n')
+                || rest.trim_start_matches([' ', '\t']).is_empty()
+                || rest
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with(['\r', '\n']))
+                && std::str::from_utf8(FREE_WORDS).is_ok_and(|words| {
+                    u16::try_from(token.kind).is_ok_and(|kind| {
+                        let symbol = SymbolId(kind);
+                        !driver.declared_extra(symbol) && self.reads_whole(symbol, words, mode)
+                    })
+                })
         })
     }
 
@@ -634,7 +686,6 @@ impl Driver<'_> {
                 }
                 Step::Refused { found, start } => (found, start),
             };
-
             // Describe the mistake before any repair changes the stacks.
             let eof = self.tables.eof_symbol;
             // A scanner token without length covers no text of its own. The
@@ -668,7 +719,7 @@ impl Driver<'_> {
             let repair = if found_is_eof {
                 self.repair_end(&mut state, &mut search, &mut error)
             } else if end > start {
-                self.repair_token(&mut state, &mut search, &error)
+                self.repair_token(&mut state, &mut search, &error, pos)
             } else {
                 Ok(Repair::Stop)
             };
@@ -692,9 +743,9 @@ impl Driver<'_> {
                     state.skipped.push(chunk);
                     end
                 }
-                Repair::Insert(symbol) => {
-                    self.insert(&mut state, symbol, start)?;
-                    start
+                Repair::Insert(symbol, at) => {
+                    self.insert(&mut state, symbol, at)?;
+                    at
                 }
                 Repair::Replace(symbol) => {
                     let chunk = state.nodes.push_skipped((start, end));
@@ -1135,16 +1186,24 @@ impl Driver<'_> {
         state: &mut GlrState,
         search: &mut Search<'_, '_, L>,
         error: &GlrUnexpectedToken,
+        read_to: usize,
     ) -> Result<Repair, GlrError>
     where
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
         let (start, end) = (error.byte_start, error.byte_end);
+        // A line break can be a token for the scanner once a missing bracket
+        // is there. So a symbol may also belong before the white space.
+        let gap = search.input.get(read_to..start).unwrap_or_default();
+        let line_end =
+            (search.scanner.is_some() && gap.contains('\n') && gap.trim_ascii().is_empty())
+                .then_some(read_to);
         let allowance = STEPS_PER_ERROR.min(SEARCH_STEPS.saturating_sub(search.spent));
         search.begin_trials(state);
         let mut steps = allowance;
         let undo = Undo::new(state);
-        let repair = self.search_token(state, search, &error.expected, (start, end), &mut steps);
+        let span = (start, end);
+        let repair = self.search_token(state, search, &error.expected, span, line_end, &mut steps);
         undo.restore(state);
         search.spent += allowance - steps;
         search.end_trials();
@@ -1157,11 +1216,16 @@ impl Driver<'_> {
         search: &mut Search<'_, '_, L>,
         expected: &[SymbolId],
         (start, end): (usize, usize),
+        line_end: Option<usize>,
         steps: &mut usize,
     ) -> Result<Repair, GlrError>
     where
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
+        let far = self.far_repair(state, search, expected, (start, end), line_end, steps);
+        if let Some(repair) = far {
+            return Ok(repair);
+        }
         let skipped = self.progress(state, search, end, steps);
         if skipped == PROOF {
             return Ok(Repair::Skip);
@@ -1177,7 +1241,9 @@ impl Driver<'_> {
                 continue;
             }
             *steps -= 1;
-            if self.insert(state, symbol, start).unwrap_or(false) {
+            if self.insert(state, symbol, start).unwrap_or(false)
+                && !search.opens_free_text(self, state, start, steps)
+            {
                 search.keep_stacks(state);
                 guesses.push((state.heads.clone(), state.skipped.clone()));
                 let read = self.progress(state, search, start, steps);
@@ -1195,13 +1261,25 @@ impl Driver<'_> {
             if insert.0 == PROOF {
                 break;
             }
+            if let Some(at) = line_end
+                && self.insert(state, symbol, at).unwrap_or(false)
+            {
+                let fits = self.progress(state, search, at, steps) == PROOF;
+                before.reset(state);
+                if fits {
+                    self.stack_limit = None;
+                    return Ok(Repair::Insert(symbol, at));
+                }
+            }
         }
         self.stack_limit = None;
         let below = self.descent(state, MAX_DISCARDED_ENTRIES + 2)?;
         let started = below.len() > 1;
         if let (PROOF, Some(symbol)) = insert {
             let resume = self.without_guess(state, search, (symbol, start), (start, end), steps);
-            return Ok(resume.map_or(Repair::Insert(symbol), |at| discard_at(&below, 0, at)));
+            return Ok(resume.map_or(Repair::Insert(symbol, start), |at| {
+                discard_at(&below, 0, at)
+            }));
         }
         // A tree of guesses about one unusable token would say nothing about
         // the source.
@@ -1321,11 +1399,65 @@ impl Driver<'_> {
         if let Some(symbol) = insert.1
             && least.is_none_or(|(cost, ..)| cost >= INSERTION_COST)
         {
-            return Ok(Repair::Insert(symbol));
+            return Ok(Repair::Insert(symbol, start));
         }
         Ok(least.map_or(Repair::Skip, |(_, lost, resume)| {
             discard_at(&below, lost, resume)
         }))
+    }
+
+    /// The repair after which the parser reads [`FAR_TOKENS`] or finishes. It
+    /// leaves out the token, adds one symbol or leaves out the end of a
+    /// quotation without a start.
+    fn far_repair<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        expected: &[SymbolId],
+        (start, end): (usize, usize),
+        line_end: Option<usize>,
+        steps: &mut usize,
+    ) -> Option<Repair>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let far = |read: Advance| read.finished || read.tokens == FAR_TOKENS;
+        if far(self.read_ahead(state, search, end, FAR_TOKENS, steps)) {
+            return Some(Repair::Skip);
+        }
+        let before = Undo::new(state);
+        for at in line_end.into_iter().chain([start]) {
+            for &symbol in expected {
+                if *steps == 0 {
+                    return None;
+                }
+                *steps -= 1;
+                let explains = symbol != self.tables.eof_symbol
+                    && self.insert(state, symbol, at).unwrap_or(false)
+                    && !search.opens_free_text(self, state, at, steps)
+                    // Between the quotes, white space can still be skipped.
+                    && !(at < start && search.opens_free_text(self, state, start, steps))
+                    && {
+                        search.keep_stacks(state);
+                        far(self.read_ahead(state, search, at, FAR_TOKENS, steps))
+                    };
+                before.reset(state);
+                self.stack_limit = None;
+                if explains {
+                    return Some(Repair::Insert(symbol, at));
+                }
+            }
+        }
+        if *steps == 0 {
+            return None;
+        }
+        let resume = after_lone_quote(search.input.as_bytes(), start)?;
+        let explains = resume > end
+            && resume < search.input.len()
+            && far(self.read_ahead(state, search, resume, FAR_TOKENS, steps));
+        self.stack_limit = None;
+        let below = self.descent(state, 1).ok()?;
+        explains.then(|| discard_at(&below, 0, resume))
     }
 
     /// The shortest run of two to `longest` symbols after which the parser reads
@@ -1378,7 +1510,7 @@ impl Driver<'_> {
                     symbols.push(symbol);
                     search.keep_stacks(state);
                     // One missing symbol was already tried.
-                    if length > 1 {
+                    if length > 1 && !search.opens_free_text(self, state, position, steps) {
                         let read = self.read_ahead(state, search, position, GUESS_TOKENS, steps);
                         if read.finished || read.tokens == GUESS_TOKENS {
                             found = Some(symbols);
@@ -1881,6 +2013,41 @@ impl Driver<'_> {
         Ok(())
     }
 }
+
+/// Text after a mistake that [`after_lone_quote`] looks at.
+const LONGEST_LINE: usize = 1 << 10;
+
+/// The end of a quotation whose start is missing: the first quote after `start`
+/// if the rest of the line has an odd number of that kind.
+#[doc(hidden)]
+#[must_use]
+pub fn after_lone_quote(source: &[u8], start: usize) -> Option<usize> {
+    // Every mistake asks, so a file on one line must not be read each time.
+    let rest = source.get(start..)?.iter().take(LONGEST_LINE);
+    let line: Vec<u8> = rest.copied().take_while(|&byte| byte != b'\n').collect();
+    if line.len() == LONGEST_LINE {
+        return None;
+    }
+    // A quote behind a backslash ends nothing.
+    let mut escaped = false;
+    let quotes = line.iter().enumerate().filter(|&(_, &byte)| {
+        let plain = !escaped;
+        escaped = plain && byte == b'\\';
+        plain && matches!(byte, b'"' | b'\'' | b'`')
+    });
+    let quotes: Vec<_> = quotes.map(|(at, &byte)| (at, byte)).collect();
+    let lone = |quote: u8| {
+        let mut places = quotes.iter().filter(|&&(_, byte)| byte == quote);
+        let first = places.next().map(|&(at, _)| at);
+        first.filter(|_| places.count() % 2 == 0)
+    };
+    let first = [b'"', b'\'', b'`'].into_iter().filter_map(lone).min()?;
+    Some(start + first + 1)
+}
+
+/// Words that only a token for free text reads as one.
+#[doc(hidden)]
+pub const FREE_WORDS: &[u8] = b"x x";
 
 /// How many entries of the original stack lie below `head`. `depths` holds the
 /// answer for each vertex that is known. Another stack of the parse can share
