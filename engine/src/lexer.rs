@@ -13,6 +13,7 @@ use crate::unicode::{DECODE_ERROR, decode_utf8, decode_utf16};
 use std::ffi::c_void;
 use std::ptr::null;
 use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
 const BYTE_ORDER_MARK: i32 = 0xfeff;
 const NEWLINE: i32 = '\n' as i32;
@@ -34,8 +35,9 @@ pub(crate) struct ArenaHold {
 /// Two parsers in one arena take turns after so many steps, so that they spend
 /// little of their time on that.
 const STEPS_OF_A_TURN: u32 = 64;
-/// How often a parser lets other threads run before it takes the arena back.
-const MAX_YIELDS: u32 = 100;
+/// How long a parser lets other threads take the arena. One that sleeps needs a
+/// moment to wake up.
+const TURN: Duration = Duration::from_millis(2);
 
 impl ArenaHold {
     /// The arena, locked until the next call of `unlock`.
@@ -74,11 +76,8 @@ impl ArenaHold {
     #[cold]
     fn let_others_in(&mut self) {
         self.unlock();
-        // A thread that waits needs a moment to wake up.
-        for _ in 0..MAX_YIELDS {
-            if !self.arena.is_wanted() {
-                break;
-            }
+        let start = Instant::now();
+        while self.arena.is_wanted() && start.elapsed() < TURN {
             std::thread::yield_now();
         }
     }

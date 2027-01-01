@@ -80,6 +80,9 @@ There is no safe interface yet.
   `TSParser::set_exact_reuse`. It takes longer in long lists.
 - A tree shares its memory with the trees that come from it by edits. The memory
   is freed when the last of them is deleted.
+- Trees that share memory also share a lock. To copy, edit or delete one while
+  another thread parses after an edit of it takes up to a few milliseconds, as the
+  parser lets others in only now and then. Reading a tree never waits.
 - After an edit, the tree is the one that a parse of the new text from the start
   gives, in all properties. C can give another one. After
   `ts_parser_set_exact_reuse(parser, true)` it is the one of C.
