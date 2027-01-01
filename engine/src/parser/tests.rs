@@ -8,6 +8,7 @@ use super::{
 use crate::abi::*;
 use crate::cursor::*;
 use crate::generated::{GeneratedLanguage, LexState, LexStep, LexTable};
+use crate::language::Lang;
 use crate::node::*;
 use crate::tree::*;
 use std::cell::Cell;
@@ -359,8 +360,8 @@ fn the_table_of_a_lexer_gives_the_same_tokens() {
     let (expected, calls) = Parser::new().parse(None, text);
     assert!(calls > 0);
     let parser = Parser::new();
-    // SAFETY: the parser is valid, and nobody else has it.
-    assert!(unsafe { &mut *parser.0 }.set_generated_language(generated_language()));
+    // SAFETY: the parser is valid, nobody else has it, and the language is whole.
+    assert!(unsafe { (*parser.0).set_generated_language(generated_language()) });
     let (tree, calls) = parser.parse(None, text);
     assert_eq!(calls, 0);
     assert_eq!(nodes(&tree, true), nodes(&expected, true));
@@ -432,4 +433,44 @@ fn a_stop_while_it_balances_does_not_change_the_shape() {
         assert!(shape(&tree) == shape(&fresh), "{count} words");
     }
     assert!(stops > 100, "{stops}");
+}
+
+#[test]
+fn a_symbol_that_the_language_does_not_have_is_harmless() {
+    // SAFETY: the language is whole and lives forever.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    for symbol in [500, TSSymbol::MAX - 2] {
+        assert!(!language.metadata(symbol).visible);
+        assert_eq!(crate::view::name_of(language, symbol), "");
+    }
+    assert!(language.metadata(WORD).visible);
+}
+
+#[test]
+fn an_old_tree_of_another_text_does_no_harm() {
+    // SAFETY: as above.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    let texts = [
+        "ab cd ef gh\nij kl",
+        "",
+        "x",
+        "\u{e9}",
+        "zz yy xx ww vv uu tt",
+    ];
+    let edit = TSInputEdit {
+        start_byte: 7,
+        old_end_byte: 3,
+        new_end_byte: u32::MAX,
+        ..TSInputEdit::default()
+    };
+    for old in texts {
+        for text in texts {
+            let tree = crate::view::parse(language, old, None).expect("the version is known");
+            let edited = tree.edited(&[edit]);
+            for old in [&tree, &edited] {
+                let new = crate::view::parse(language, text, Some(old));
+                assert!(new.is_some_and(|new| new.root().end_byte() >= new.root().start_byte()));
+            }
+        }
+    }
 }

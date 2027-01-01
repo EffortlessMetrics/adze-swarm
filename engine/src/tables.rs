@@ -109,7 +109,7 @@ impl Tables {
         let symbol_count = language.symbol_count() as usize;
         let symbol_flags = (0..symbol_count)
             .map(|symbol| {
-                let metadata = language.metadata(symbol as TSSymbol);
+                let metadata = language.symbol_metadata(symbol as TSSymbol);
                 let visible = flag::VISIBLE * u16::from(metadata.visible);
                 (visible | (flag::NAMED * u16::from(metadata.named))) as u8
             })

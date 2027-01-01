@@ -87,7 +87,7 @@ pub(crate) fn subtree_string(
         if !child.is_extra() {
             let index = frame.structural_child_index;
             seen.alias = language.alias_at(frame.production_id, index);
-            seen.alias_is_named = seen.alias != 0 && language.metadata(seen.alias).named;
+            seen.alias_is_named = seen.alias != 0 && language.symbol_metadata(seen.alias).named;
             let own = (language.field_map(frame.production_id).iter())
                 .find(|entry| !entry.inherited && u32::from(entry.child_index) == index);
             seen.field = match own {

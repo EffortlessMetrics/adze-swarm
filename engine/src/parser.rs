@@ -275,6 +275,8 @@ fn hash_of(hash: u64, bytes: &[u8]) -> u64 {
 /// in how many after that.
 const MAX_CHECKS: u32 = 4096;
 const CHECK_ONE_IN: u32 = 64;
+/// Of the scans that read more bytes than this, it repeats one of each kind.
+const LONG_SCAN: u32 = 1024;
 /// Of those with a change that is new to it, it repeats one in so many.
 const CHECK_ONE_NEW_IN: u32 = 8;
 
@@ -487,7 +489,12 @@ impl TSParser {
     /// The same as [`ts_parser_set_language`] for a language that Adze
     /// generated. The parser then runs the lexer from its tables, which is
     /// faster than a call for each character.
-    pub fn set_generated_language(&mut self, language: &'static GeneratedLanguage) -> bool {
+    ///
+    /// # Safety
+    ///
+    /// Adze's generator made the language with all that it points to, and nobody
+    /// changed it. The tables of the lexers do the same as its functions.
+    pub unsafe fn set_generated_language(&mut self, language: &'static GeneratedLanguage) -> bool {
         // SAFETY: the parser is valid, and the language lives forever.
         let did_set = unsafe { ts_parser_set_language(self, &language.language) };
         if did_set {
@@ -840,19 +847,23 @@ impl TSParser {
     ) {
         self.scan_count = self.scan_count.wrapping_add(1);
         let is_early = self.is_after_edit || language.is_new_scanner(self.scan_count);
-        let mut must_check = self.scan_count.is_multiple_of(CHECK_ONE_IN)
-            || self.scan_count <= MAX_CHECKS && is_early;
+        // Some scans read up to the end of the text, and there can be many.
+        let is_long = self.lexer.position().bytes.wrapping_sub(place.0.bytes) > LONG_SCAN;
+        let mut must_check = !is_long
+            && (self.scan_count.is_multiple_of(CHECK_ONE_IN)
+                || self.scan_count <= MAX_CHECKS && is_early);
         // That of YAML saves the place in the text, so each of its changes is a
         // new one.
         let can_check = is_early || self.check_count <= self.scan_count / CHECK_ONE_NEW_IN;
-        if let Some(length) = length.filter(|_| can_check && !must_check) {
+        if can_check && !must_check && (is_long || length.is_some()) {
             let old = last.scanner_state().map(ScannerState::bytes);
-            let new = self.scanner_buffer.get(..length);
-            let first = u64::from(self.lexer.data.result_symbol) << 48
+            let new = length.and_then(|length| self.scanner_buffer.get(..length));
+            let symbol = length.map_or(TSSymbol::MAX, |_| self.lexer.data.result_symbol);
+            let first = u64::from(symbol) << 48
                 | u64::from(mode.external_lex_state) << 32
-                | length as u64;
+                | length.unwrap_or_default() as u64;
             let hash = hash_of(first, old.unwrap_or_default());
-            must_check |= self.is_new(hash_of(hash, new.unwrap_or_default()));
+            must_check = self.is_new(hash_of(hash, new.unwrap_or_default()));
         }
         self.has_new_change |= must_check;
         self.check_count += u32::from(must_check);
@@ -1289,7 +1300,7 @@ impl TSParser {
             flags,
         };
         let arena = self.lexer.hold.get();
-        let result = Subtree::new_leaf(arena, leaf, language.metadata(symbol));
+        let result = Subtree::new_leaf(arena, leaf, language.symbol_metadata(symbol));
         if let Some((length, changed)) = external {
             let bytes = self.scanner_buffer.get(..length);
             let scanner = ScannerState::new(arena, bytes.unwrap_or_default());
@@ -2532,7 +2543,7 @@ impl TSParser {
                 parse_state: state,
                 flags: flag::MISSING,
             };
-            let missing = Subtree::new_leaf(arena, leaf, language.metadata(symbol));
+            let missing = Subtree::new_leaf(arena, leaf, language.symbol_metadata(symbol));
             self.stack.push(new_version, missing, false, next_state);
             self.stack.mark_rival(new_version);
             if self.do_all_potential_reductions(language, new_version, lookahead.leaf_symbol()) {

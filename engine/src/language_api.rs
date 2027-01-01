@@ -334,7 +334,7 @@ pub unsafe extern "C" fn ts_language_subtypes(
     let lang = lang!(language);
     let is_supertype = has_supertypes(lang)
         && u32::from(supertype) < symbol_count(lang)
-        && lang.metadata(supertype).supertype;
+        && lang.symbol_metadata(supertype).supertype;
     let (symbols, count) = if is_supertype {
         let slices = field!(language, supertype_map_slices);
         // SAFETY: there is a slice for each supertype.
@@ -435,7 +435,7 @@ pub unsafe extern "C" fn ts_language_symbol_for_name(
         return SYM_ERROR;
     }
     for symbol in 0..symbol_count(lang) as TSSymbol {
-        let metadata = lang.metadata(symbol);
+        let metadata = lang.symbol_metadata(symbol);
         if metadata.named == is_named
             && (metadata.visible || metadata.supertype)
             && is_name(symbol_name(lang, symbol))
@@ -457,7 +457,7 @@ pub unsafe extern "C" fn ts_language_symbol_type(
     language: *const TSLanguage,
     symbol: TSSymbol,
 ) -> TSSymbolType {
-    let metadata = lang!(language).metadata(symbol);
+    let metadata = lang!(language).symbol_metadata(symbol);
     match (metadata.visible, metadata.named, metadata.supertype) {
         (true, true, _) => SYMBOL_TYPE_REGULAR,
         (true, false, _) => SYMBOL_TYPE_ANONYMOUS,

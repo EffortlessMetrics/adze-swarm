@@ -246,7 +246,7 @@ impl Graphs {
     /// all hidden ones begin, go on and end.
     fn new(language: Lang, mut symbols: Vec<TSSymbol>) -> Self {
         let hidden = language.token_count() as u16..language.symbol_count() as u16;
-        symbols.extend(hidden.filter(|symbol| !language.metadata(*symbol).visible));
+        symbols.extend(hidden.filter(|symbol| !language.symbol_metadata(*symbol).visible));
         symbols.sort_unstable();
         symbols.dedup();
         let count = tables::symbol_count(language) as usize;
@@ -624,7 +624,7 @@ impl TSQuery {
         let alias = language.alias_at(node.production, child_index.into());
         let visible_symbol = if alias != 0 {
             alias
-        } else if language.metadata(symbol).visible {
+        } else if language.symbol_metadata(symbol).visible {
             language.public_symbol(symbol)
         } else {
             0
@@ -643,7 +643,7 @@ impl TSQuery {
             does_match = true;
         } else if visible_symbol != 0 {
             let has_symbol = if step.symbol == WILDCARD {
-                !step.has(flag::NAMED) || language.metadata(visible_symbol).named
+                !step.has(flag::NAMED) || language.symbol_metadata(visible_symbol).named
             } else {
                 step.symbol == visible_symbol
             };
@@ -802,7 +802,7 @@ impl TSQuery {
             pool.clear(states);
             pool.clear(&mut analysis.deeper_states);
             for graph in &graphs.graphs {
-                let metadata = self.language.metadata(graph.symbol);
+                let metadata = self.language.symbol_metadata(graph.symbol);
                 if metadata.visible || metadata.named {
                     continue;
                 }

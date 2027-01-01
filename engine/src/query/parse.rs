@@ -632,7 +632,7 @@ impl Parser<'_> {
         };
 
         let mut step = Step::new(symbol, depth, is_immediate);
-        if language.metadata(symbol).supertype {
+        if language.symbol_metadata(symbol).supertype {
             (step.supertype, step.symbol) = (symbol, WILDCARD);
         }
         step.flags |= flag::MISSING * u16::from(is_missing);

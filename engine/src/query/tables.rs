@@ -97,7 +97,7 @@ pub(super) fn symbol_for_name(lang: Lang, name: &[u8], is_named: bool) -> TSSymb
     let names = field!(lang.symbol_names);
     (0..symbol_count(lang) as u16)
         .find(|symbol| {
-            let metadata = lang.metadata(*symbol);
+            let metadata = lang.symbol_metadata(*symbol);
             let symbol_name = at!(names, usize::from(*symbol));
             (metadata.visible || metadata.supertype)
                 && metadata.named == is_named
@@ -123,7 +123,7 @@ pub(super) fn field_for_name(lang: Lang, name: &[u8]) -> TSFieldId {
 pub(super) fn subtypes<'a>(lang: Lang, supertype: TSSymbol) -> &'a [TSSymbol] {
     if lang.abi_version() < LANGUAGE_VERSION_WITH_RESERVED_WORDS
         || u32::from(supertype) >= symbol_count(lang)
-        || !lang.metadata(supertype).supertype
+        || !lang.symbol_metadata(supertype).supertype
     {
         return &[];
     }
