@@ -644,9 +644,10 @@ impl<'a> Node<'a> {
     /// Get a number that no other node of this tree has.
     ///
     /// Clones of a tree share the numbers. So do the nodes that
-    /// [`AdzeDocument::reparse`] takes over from an older document, as in
-    /// Tree-sitter. All other nodes of documents that exist at the same time
-    /// have different numbers.
+    /// [`Parser::parse`] or [`AdzeDocument::reparse`] takes over from an older
+    /// tree, as in Tree-sitter. An [edit](Tree::edit) can give a new number to
+    /// the nodes that it changes. All other nodes of trees that exist at the same
+    /// time have different numbers.
     pub fn id(&self) -> usize {
         self.view().address(self.place)
     }
