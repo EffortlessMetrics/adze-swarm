@@ -238,6 +238,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_table_without_rows_has_no_actions() {
+        let table = ParseTable {
+            state_count: 2,
+            ..ParseTable::default()
+        };
+        assert!(table.actions(StateId(1), SymbolId(1)).is_empty());
+        assert_eq!(table.goto(StateId(1), SymbolId(1)), None);
+    }
+
+    #[test]
     fn equal_lists_and_rows_are_kept_once() {
         let shift = [Action::Shift(StateId(1))];
         let mut cells = PackedCells::new(2, 1, 2);

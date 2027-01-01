@@ -159,8 +159,13 @@ impl ParseTable {
     }
 
     /// Whether the cells of this table are kept in [`crate::tables`] instead.
+    /// A decoded table has rules, an incomplete one that answers "no action"
+    /// need not.
     fn has_lost_cells(&self) -> bool {
-        self.state_count > 1 && self.action_table.is_empty() && self.goto_table.is_empty()
+        self.state_count > 1
+            && !self.rules.is_empty()
+            && self.action_table.is_empty()
+            && self.goto_table.is_empty()
     }
 
     /// Builder method to auto-detect GOTO indexing
