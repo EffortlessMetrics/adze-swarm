@@ -6,10 +6,11 @@
 use super::field_projection::Projection;
 use super::lazy::Syntax;
 use super::place::Ids;
+use super::source_text::Source;
 use super::{
     AdzeDocument, DocumentPoint, DocumentRuntime, DocumentSnapshot, EdgeRange, EdgeRecord, FieldId,
-    NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, NodeRef, ParseDiagnostic, ParseMetadata,
-    ParseOutcome, PointRange, SyntaxTree,
+    LanguageMetadata, NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, NodeRef, ParseDiagnostic,
+    ParseMetadata, ParseOutcome, PointRange, SyntaxTree,
 };
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
@@ -52,6 +53,8 @@ pub(crate) struct EngineSymbols {
     fields: Vec<Option<FieldId>>,
     /// Kinds that Adze's own tables do not have, in the order of their numbers.
     pub(super) added: Vec<NodeKind>,
+    #[cfg(feature = "query")]
+    queries: crate::query::engine_search::Plans,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +64,8 @@ struct SymbolFacts {
     /// The name that callers see. It is another one if the grammar gives the
     /// symbol the same alias everywhere.
     shown: SymbolId,
+    /// Where the language has the kind of that name.
+    place: usize,
     /// Whether that name is an alias.
     aliased: bool,
     named: bool,
@@ -72,6 +77,7 @@ struct SymbolFacts {
 const ERROR_FACTS: SymbolFacts = SymbolFacts {
     id: ERROR_ID,
     shown: ERROR_ID,
+    place: usize::MAX,
     aliased: false,
     named: true,
     visible: true,
@@ -126,6 +132,10 @@ impl EngineSymbols {
         for kind in kinds {
             by_name.entry(kind.name()).or_default().push(kind);
         }
+        let places: HashMap<SymbolId, usize> = (kinds.iter().enumerate())
+            .map(|(index, kind)| (kind.symbol_id, index))
+            .collect();
+        let own_kinds = kinds.len();
         let mut kinds = Kinds {
             by_name,
             next: (kinds.last()).map_or(0, |kind| u32::from(kind.symbol_id.0) + 1),
@@ -161,9 +171,15 @@ impl EngineSymbols {
                     _ => kinds.find(shown, is_alias),
                 };
                 let rule = rule.unwrap_or_else(|| shown.clone());
+                let place = places.get(&shown.symbol_id).copied().or_else(|| {
+                    let added = kinds.added.iter();
+                    let index = { added }.position(|kind| kind.symbol_id == shown.symbol_id)?;
+                    Some(own_kinds + index)
+                });
                 SymbolFacts {
                     id: rule.symbol_id,
                     shown: shown.symbol_id,
+                    place: place.unwrap_or(usize::MAX),
                     aliased: is_alias,
                     named: metadata.visible && metadata.named,
                     visible: metadata.visible,
@@ -194,10 +210,13 @@ impl EngineSymbols {
             symbols,
             fields,
             added,
+            #[cfg(feature = "query")]
+            queries: Default::default(),
         }
     }
 
     /// What callers see of a node.
+    #[inline]
     fn shown(&self, node: Node<'_>) -> SymbolFacts {
         self.facts(match node.alias() {
             0 => node.symbol(),
@@ -205,12 +224,29 @@ impl EngineSymbols {
         })
     }
 
+    #[inline]
     fn facts(&self, symbol: TSSymbol) -> SymbolFacts {
         (self.symbols.get(usize::from(symbol)).copied()).unwrap_or(ERROR_FACTS)
     }
 }
 
 impl AdzeDocument {
+    /// The engine's tree and what the language remembers of queries.
+    #[cfg(feature = "query")]
+    pub(crate) fn engine_search(&self) -> Option<(&Tree, &crate::query::engine_search::Plans)> {
+        let engine = self.engine()?;
+        Some((&engine.tree, &engine.symbols.queries))
+    }
+
+    /// Whether queries pass over the nodes of each symbol of the engine.
+    #[cfg(feature = "query")]
+    pub(crate) fn engine_extras(&self) -> Vec<bool> {
+        let symbols = self.engine().map(|engine| engine.symbols.symbols.iter());
+        (symbols.into_iter().flatten())
+            .map(|facts| (self.language().symbol(facts.shown)).is_some_and(NodeKind::is_extra))
+            .collect()
+    }
+
     /// A document for a tree of `adze-engine`.
     pub(crate) fn from_engine(
         source: String,
@@ -229,7 +265,7 @@ impl AdzeDocument {
         let metadata = ParseMetadata::new(tree.mistake_count());
         Self {
             snapshot: Arc::new(DocumentSnapshot {
-                source,
+                source: source.into(),
                 projection: Projection::default(),
                 #[cfg(feature = "ts-compat")]
                 shown: OnceLock::new(),
@@ -240,6 +276,8 @@ impl AdzeDocument {
                 streaming_rejection: None,
                 ambiguities: Vec::new(),
                 #[cfg(feature = "glr")]
+                keeps_hidden: true,
+                #[cfg(feature = "glr")]
                 later_ambiguities: None,
             }),
             metadata,
@@ -249,18 +287,24 @@ impl AdzeDocument {
     }
 
     /// The document for the text after `edits`, if this one has an engine tree.
-    /// The edits come from the end of the text to its start.
-    pub(super) fn reparse_engine(&self, source: &str, edits: &[TSInputEdit]) -> Option<Self> {
+    /// The edits come from the end of the text to its start. `source` is the
+    /// same as `text`.
+    pub(super) fn reparse_engine(
+        &self,
+        text: &str,
+        source: Source,
+        edits: &[TSInputEdit],
+    ) -> Option<Self> {
         let old = self.engine()?;
         let edited = old.tree.edited(edits);
-        let tree = EngineTree::parse(source, old.symbols, Some(&edited))?;
+        let tree = EngineTree::parse(text, old.symbols, Some(&edited))?;
         let mut metadata = ParseMetadata::new(tree.mistake_count());
         metadata.incremental_requested = true;
         metadata.incremental_used = true;
         let snapshot = &self.snapshot;
         let document = Self {
             snapshot: Arc::new(DocumentSnapshot {
-                source: source.to_owned(),
+                source,
                 projection: Projection::default(),
                 #[cfg(feature = "ts-compat")]
                 shown: OnceLock::new(),
@@ -270,6 +314,8 @@ impl AdzeDocument {
                 #[cfg(feature = "glr")]
                 streaming_rejection: None,
                 ambiguities: Vec::new(),
+                #[cfg(feature = "glr")]
+                keeps_hidden: true,
                 #[cfg(feature = "glr")]
                 later_ambiguities: None,
             }),
@@ -361,6 +407,18 @@ impl EngineTree {
         }
     }
 
+    /// The kind that callers see, if it is where the symbol says.
+    #[inline]
+    pub(super) fn kind<'l>(
+        &self,
+        node: Node<'_>,
+        language: &'l LanguageMetadata,
+    ) -> Option<&'l NodeKind> {
+        let shown = self.symbols.shown(node);
+        (language.symbols.get(shown.place)).filter(|kind| kind.symbol_id == shown.shown)
+    }
+
+    #[inline]
     pub(super) fn ids(&self, node: Node<'_>) -> Ids {
         let own = self.symbols.facts(node.symbol());
         let shown = self.symbols.shown(node);
@@ -372,6 +430,7 @@ impl EngineTree {
         }
     }
 
+    #[inline]
     pub(super) fn flags(&self, node: Node<'_>) -> NodeFlags {
         let shown = self.symbols.shown(node);
         NodeFlags {

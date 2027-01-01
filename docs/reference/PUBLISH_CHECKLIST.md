@@ -7,6 +7,15 @@ receipt are tracked in
 [`adze-swarm#325`](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
 That issue is a tracker, not authorization by itself.
 
+## Versions in the guides
+
+The README, the crate page, the Rustdoc front page and the first tutorials name
+the released version in their `[dependencies]`. Change those lines in the commit
+that changes the package versions. The CLI test
+`first_pages_start_from_the_released_packages` fails until they match. crates.io
+shows the README that was packaged, so a mistake there stays until the next
+release.
+
 ## Publish Order
 
 Crates **must** be published in dependency order. The source of truth for

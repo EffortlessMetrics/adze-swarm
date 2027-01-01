@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.875.token-names.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "Expected-token names describe common quoted, numeric and identifier patterns in words, and a list with a colon is quoted. Tree kinds, parsing and recovery are unchanged."
+non_goals = ["No change to symbol names, parse tables, spans or support tiers."]
+return_conditions = ["Rerun the token name tests when expected-token names or their rendering change."]
+owned_seams = [
+    "runtime/src/diagnostic_format/token_name.rs",
+    "example/src/block_values.rs",
+    "runtime/tests/block_values.rs",
+]
+shared_seams = [
+    "runtime/src/diagnostic_format.rs",
+    "runtime/src/lib.rs",
+    "example/src/lib.rs",
+    "example/src/external_word_example.rs",
+    "runtime/tests/generated_parse_errors.rs",
+    "docs/how-to/handle-precedence.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/reference/parser-cookbook.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "glr-core/src",
+    "ir/src",
+    "tablegen/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

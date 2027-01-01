@@ -147,43 +147,21 @@ impl<'doc> TreeView<'doc> {
 
     /// The number of a node.
     pub(crate) fn id(self, place: NodeRef<'doc>) -> NodeId {
-        let node = match place {
-            NodeRef::Row(id) => return id,
-            NodeRef::Engine(node) => node,
-        };
-        if node == node.tree().root() {
-            return NodeId::new(0);
-        }
-        // On the way up, note where each node starts and how many siblings in
-        // front of it start there too. Then the tables lead down again.
-        let mut way = Vec::new();
-        let mut cursor = node.path(self.shape);
-        while !cursor.is_at_start() {
-            let start = cursor.node().start_byte();
-            let mut before = cursor.clone();
-            let mut equal = 0;
-            while before.goto_prev_sibling() && before.node().start_byte() == start {
-                equal += 1;
-            }
-            way.push((start, equal));
-            if !cursor.goto_parent() {
-                break;
+        match place {
+            NodeRef::Row(id) => id,
+            NodeRef::Engine(node) => {
+                let number = node.tree().number_of(self.shape, node);
+                NodeId::new(number.unwrap_or_default())
             }
         }
-        let table = self.table();
-        let mut id = table.root_id();
-        for (start, equal) in way.into_iter().rev() {
-            let edges = table.child_edges(id);
-            let first = edges.partition_point(|edge| {
-                (table.node_record(edge.child_id()))
-                    .is_some_and(|child| child.byte_range.start < start)
-            });
-            match edges.get(first + equal) {
-                Some(edge) => id = edge.child_id(),
-                None => break,
-            }
+    }
+
+    /// The node with this number.
+    pub(crate) fn node(self, id: NodeId) -> Option<NodeRef<'doc>> {
+        match self.document.engine() {
+            Some(engine) => (engine.tree.node_at(self.shape, id.as_usize())).map(NodeRef::Engine),
+            None => self.table().node_record(id).map(|_| NodeRef::Row(id)),
         }
-        id
     }
 
     pub(crate) fn ids(self, place: NodeRef<'doc>) -> Option<Ids> {
@@ -195,8 +173,14 @@ impl<'doc> TreeView<'doc> {
 
     /// The name and the facts that callers see.
     pub(crate) fn kind(self, place: NodeRef<'doc>) -> Option<&'doc NodeKind> {
+        let language = self.document.language();
+        if let (NodeRef::Engine(node), Some(engine)) = (place, self.document.engine())
+            && let Some(kind) = engine.kind(node, language)
+        {
+            return Some(kind);
+        }
         let ids = self.ids(place)?;
-        (self.document.language()).display_kind(ids.grammar, ids.alias)
+        language.display_kind(ids.grammar, ids.alias)
     }
 
     pub(crate) fn byte_range(self, place: NodeRef<'doc>) -> Range<usize> {
@@ -224,6 +208,13 @@ impl<'doc> TreeView<'doc> {
                 let record = self.table().node_record(self.id(place));
                 record.map_or_else(NodeFlags::default, NodeRecord::flags)
             }
+        }
+    }
+
+    pub(crate) fn is_extra(self, place: NodeRef<'doc>) -> bool {
+        match place {
+            NodeRef::Engine(node) => node.is_extra(),
+            NodeRef::Row(_) => self.flags(place).is_extra(),
         }
     }
 
@@ -333,6 +324,52 @@ impl<'doc> TreeView<'doc> {
             Ok(id) => self.table().prev_sibling_id(id).map(NodeRef::Row),
             Err(node) => node.prev_sibling(self.shape).map(NodeRef::Engine),
         }
+    }
+
+    /// A number that no other node of this tree has.
+    #[cfg(feature = "ts-compat")]
+    pub(crate) fn address(self, place: NodeRef<'doc>) -> usize {
+        match (place, self.document.engine()) {
+            (NodeRef::Engine(node), _) => node.id(),
+            (NodeRef::Row(id), Some(engine)) => {
+                (engine.tree.node_at(self.shape, id.as_usize())).map_or(0, Node::id)
+            }
+            (NodeRef::Row(id), None) => {
+                (self.table().node_record(id)).map_or(0, |record| std::ptr::from_ref(record).addr())
+            }
+        }
+    }
+
+    /// The child of `parent` that is or contains a node somewhere below it.
+    /// That node can come from the view of a clone of the document.
+    #[cfg(feature = "ts-compat")]
+    pub(crate) fn child_around(
+        self,
+        parent: NodeRef<'doc>,
+        view: TreeView<'doc>,
+        inner: NodeRef<'doc>,
+    ) -> Option<NodeRef<'doc>> {
+        if let (NodeRef::Engine(parent), NodeRef::Engine(inner)) = (parent, inner) {
+            let same_tree = std::ptr::eq(parent.tree(), inner.tree());
+            let way = same_tree.then(|| inner.path_in(self.shape, parent))?;
+            return way.first_shown().map(NodeRef::Engine);
+        }
+        let table = self.table();
+        if !std::ptr::eq(table, view.table()) {
+            return None;
+        }
+        let (parent, inner) = (self.id(parent), view.id(inner));
+        let inside = table.subtree_range(parent)?.contains(&inner.as_usize());
+        if parent == inner || !inside {
+            return None;
+        }
+        // Ids are in preorder, so the last child that does not start behind the
+        // node holds it.
+        let edges = table.child_edges(parent);
+        let behind = edges.partition_point(|edge| edge.child_id().as_usize() <= inner.as_usize());
+        edges
+            .get(behind.checked_sub(1)?)
+            .map(|edge| NodeRef::Row(edge.child_id()))
     }
 
     /// A cursor for an engine node.

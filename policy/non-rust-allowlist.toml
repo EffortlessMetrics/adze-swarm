@@ -377,6 +377,15 @@ reason = "Tree-sitter grammar corpora for parity validation."
 covered_by = ["cargo xtask test-corpus", "cargo test -p adze-golden-tests"]
 
 [[allow]]
+glob = "benchmarks/instructions/**"
+kind = "fixture_input"
+owner = "core/perf"
+surface = "fixtures"
+classification = "test"
+reason = "Five source files whose parse is counted in instructions, and the recorded counts."
+covered_by = ["python3 scripts/count-parse-instructions.py", "instruction-counts.yml"]
+
+[[allow]]
 glob = "benchmarks/fixtures/**"
 kind = "fixture_input"
 owner = "core/perf"

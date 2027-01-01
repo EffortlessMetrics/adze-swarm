@@ -1,8 +1,10 @@
 //! Parse the next version of a document after an edit.
 
+use super::source_text::{Same, Source};
 use super::{AdzeDocument, IncrementalFallbackReason};
 use crate::errors::{ParseError, ParseErrorReason};
 use adze_engine::abi::{TSInputEdit, TSPoint};
+use adze_engine::view::Tree;
 
 /// The generated `parse_document` that produced a document.
 pub(crate) type DocumentParser = fn(&str) -> Result<AdzeDocument, Vec<ParseError>>;
@@ -66,16 +68,28 @@ impl AdzeDocument {
                 expected: Vec::new(),
             }]);
         };
-        let kept = kept_pieces(self.source_bytes(), new_source.as_bytes(), edits);
+        let kept = kept_pieces(self.source().len(), new_source.len(), edits);
         if let Some(kept) = &kept
+            && let Some(engine) = self.engine()
             && !has_ambiguity_limit()
-            && let Some(document) = self.reparse_engine(
-                new_source,
-                &engine_edits(self.source_text(), new_source, kept),
-            )
         {
-            return Ok(document);
+            let same = whole_characters(self.source(), new_source, kept);
+            if let Some(source) = self.source().with_edits(new_source, &same) {
+                let edits = engine_edits(self.source(), &engine.tree, new_source, &same);
+                if let Some(document) = self.reparse_engine(new_source, source, &edits) {
+                    return Ok(document);
+                }
+            }
         }
+        let (old, new) = (self.source_bytes(), new_source.as_bytes());
+        let kept = kept.filter(|kept| {
+            kept.iter().all(|&Kept { now, before, size }| {
+                matches!(
+                    (new.get(now..now + size), old.get(before..before + size)),
+                    (Some(new), Some(old)) if new == old
+                )
+            })
+        });
         let reason = if kept.is_some() {
             IncrementalFallbackReason::FullReparseOnly
         } else {
@@ -109,14 +123,14 @@ struct Kept {
 }
 
 /// The parts that `edits` leave as they are, in the order of the text. `None`
-/// if the edits do not account for every byte that differs between the texts.
-fn kept_pieces(old: &[u8], new: &[u8], edits: &[SourceEdit]) -> Option<Vec<Kept>> {
+/// if the edits do not lead from the one size to the other.
+fn kept_pieces(old_len: usize, new_len: usize, edits: &[SourceEdit]) -> Option<Vec<Kept>> {
     let mut kept = vec![Kept {
         now: 0,
         before: 0,
-        size: old.len(),
+        size: old_len,
     }];
-    let mut len = old.len();
+    let mut len = old_len;
     for edit in edits {
         let (start, old_end, new_end) = (edit.start_byte, edit.old_end_byte, edit.new_end_byte);
         if start > old_end || start > new_end || old_end > len {
@@ -145,52 +159,56 @@ fn kept_pieces(old: &[u8], new: &[u8], edits: &[SourceEdit]) -> Option<Vec<Kept>
         kept = next;
         len = edited_len;
     }
-    let fits = len == new.len()
-        && kept.iter().all(|&Kept { now, before, size }| {
-            matches!(
-                (new.get(now..now + size), old.get(before..before + size)),
-                (Some(new), Some(old)) if new == old
-            )
-        });
-    fits.then_some(kept)
+    (len == new_len).then_some(kept)
+}
+
+/// The kept parts without characters that an edit cuts, since the engine notes
+/// only the first byte of a character that it looks at.
+fn whole_characters(old: &Source, new: &str, kept: &[Kept]) -> Vec<Same> {
+    let is_boundary = |kept: &Kept, at: usize| {
+        old.is_char_boundary(kept.before + at) && new.is_char_boundary(kept.now + at)
+    };
+    (kept.iter())
+        .filter_map(|kept| {
+            let start = (0..=kept.size).find(|at| is_boundary(kept, *at))?;
+            let end = (start..=kept.size)
+                .rev()
+                .find(|at| is_boundary(kept, *at))?;
+            Some(Same {
+                old: kept.before + start..kept.before + end,
+                new_start: kept.now + start,
+            })
+        })
+        .collect()
 }
 
 /// The edits between the kept parts, the last one first. Then an edit does not
-/// move those that follow it. Each covers whole characters, since the engine
-/// notes only the first byte of a character that it looks at.
-fn engine_edits(old: &str, new: &str, kept: &[Kept]) -> Vec<TSInputEdit> {
-    let whole = |kept: &Kept| {
-        let is_boundary = |at: usize| {
-            old.is_char_boundary(kept.before + at) && new.is_char_boundary(kept.now + at)
-        };
-        let start = (0..=kept.size).find(|at| is_boundary(*at))?;
-        let end = (start..=kept.size).rev().find(|at| is_boundary(*at))?;
-        Some((kept.before + start, kept.now + start, end - start))
-    };
+/// move those that follow it.
+fn engine_edits(old: &Source, tree: &Tree, new: &str, same: &[Same]) -> Vec<TSInputEdit> {
     let (mut edits, mut old_start, mut new_start) = (Vec::new(), 0, 0);
-    let mut start = TSPoint { row: 0, column: 0 };
-    let end = (old.len(), new.len(), 0);
-    for (old_end, new_end, size) in kept.iter().filter_map(whole).chain([end]) {
-        let old_point = advance(start, text(old, old_start, old_end));
-        if (old_start, new_start) != (old_end, new_end) {
+    let ends = same.iter().map(|same| (same.old.clone(), same.new_start));
+    for (kept, new_end) in ends.chain([(old.len()..old.len(), new.len())]) {
+        if (old_start, new_start) != (kept.start, new_end) {
+            let (known, mut start) = tree.point_before(old_start);
+            old.read(known..old_start, |text| start = advance(start, text));
+            let mut old_end = start;
+            old.read(old_start..kept.start, |text| {
+                old_end = advance(old_end, text);
+            });
+            let typed = new.get(new_start..new_end).unwrap_or_default();
             edits.push(TSInputEdit {
                 start_byte: old_start as u32,
-                old_end_byte: old_end as u32,
-                new_end_byte: (old_start + new_end - new_start) as u32,
+                old_end_byte: kept.start as u32,
+                new_end_byte: (old_start + typed.len()) as u32,
                 start_point: start,
-                old_end_point: old_point,
-                new_end_point: advance(start, text(new, new_start, new_end)),
+                old_end_point: old_end,
+                new_end_point: advance(start, typed),
             });
         }
-        start = advance(old_point, text(old, old_end, old_end + size));
-        (old_start, new_start) = (old_end + size, new_end + size);
+        (old_start, new_start) = (kept.end, new_end + kept.len());
     }
     edits.reverse();
     edits
-}
-
-fn text(source: &str, start: usize, end: usize) -> &str {
-    source.get(start..end).unwrap_or_default()
 }
 
 /// The point behind a text that starts at `point`.

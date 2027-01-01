@@ -28,10 +28,9 @@ fn bind_grammar(mut query: Query, grammar: &Grammar) -> Query {
 /// This is the node-types consumer for queries: field names must be
 /// granted to the owner, child/field target kinds must be admitted by the
 /// owner's `fields`/`children` (directly or through `subtypes`), and a
-/// `+`/`*`/`?` quantifier is accepted only where the corresponding field
-/// or child is a repeat/optional carrier (`multiple` / not `required`).
-/// Each node may have one capture and each child at most one quantifier.
-/// Quantifiers on the pattern root are unsupported.
+/// `+`/`*` quantifier is accepted only where the corresponding field or
+/// child can occur more than once (`multiple`). `?` is accepted everywhere,
+/// and each node has at most one quantifier.
 /// The permissive [`compile_query`] remains for legacy grammars whose
 /// patterns predate canonical child facts.
 pub fn compile_query_validated(
@@ -66,7 +65,6 @@ pub fn compile_query_validated(
             .map(|(field, facts)| Carrier {
                 field,
                 targets: leaf_ids(&facts.targets),
-                required: facts.required,
                 multiple: facts.multiple,
             })
     })?;
@@ -113,6 +111,7 @@ pub fn compile_query_for_document(
             .map(str::to_owned)
             .unwrap_or_else(|| format!("symbol_{}", id.0))
     });
+    let extra_rules = document.extra_rules();
     validate(
         &query,
         |id| language.is_alias_kind(id),
@@ -126,7 +125,7 @@ pub fn compile_query_for_document(
         },
         |owner, child| {
             let kind = |id| language.symbol(id);
-            kind(child).is_some_and(|kind| kind.is_extra())
+            (extra_rules.contains(&child) || kind(child).is_some_and(|kind| kind.is_extra()))
                 && kind(owner).is_some_and(|kind| !kind.is_terminal())
         },
         |owner| {
@@ -135,14 +134,14 @@ pub fn compile_query_for_document(
                 .map(|facts| (None, facts))
                 .into_iter()
                 .chain(
-                    language
-                        .query_owner_fields(owner)
+                    std::iter::once(owner)
+                        .chain(language.supertypes_with_fields_for(owner))
+                        .flat_map(|owner| language.query_owner_fields(owner))
                         .map(|(name, facts)| (Some(name), facts)),
                 )
                 .map(|(field, facts)| Carrier {
                     field,
                     targets: facts.target_kinds.iter().copied(),
-                    required: facts.required,
                     multiple: facts.multiple,
                 })
         },
@@ -155,7 +154,6 @@ pub fn compile_query_for_document(
 struct Carrier<'a, T> {
     field: Option<&'a str>,
     targets: T,
-    required: bool,
     multiple: bool,
 }
 
@@ -214,6 +212,20 @@ where
         // The facts belong to a kind, so a wildcard has none. A node that is
         // shown under an alias has the children of the rule behind it.
         let has_facts = matches!(node.test, NodeTest::Kind) && !is_alias(node.symbol);
+        if let Some(name) = node.absent_fields.iter().find(|name| !is_field(name)) {
+            return Err(QueryError::InvalidField(name.clone()));
+        }
+        if let Some(supertype) = node.supertype {
+            let kinds = query.subtype_targets.get(&supertype);
+            // The list has no names that only an alias gives.
+            if !is_alias(node.symbol) && !kinds.is_some_and(|kinds| kinds.contains(&node.symbol)) {
+                let name = |id| query.kind_names.get(&id).cloned().unwrap_or_default();
+                return Err(QueryError::InvalidChild {
+                    owner: name(supertype),
+                    child: name(node.symbol),
+                });
+            }
+        }
         for pattern in &node.children {
             let (field, place) = match pattern {
                 PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
@@ -305,7 +317,6 @@ where
     let mut granted = false;
     let mut found = false;
     let mut multiple = false;
-    let mut required = true;
     for facts in carriers {
         if place.field.is_some() && facts.field != place.field {
             continue;
@@ -314,7 +325,6 @@ where
         if listed.is_some_and(|child| admitted(child, facts.targets, query)) {
             found = true;
             multiple |= facts.multiple;
-            required &= facts.required;
         }
     }
     if let Some(name) = place.field
@@ -332,7 +342,6 @@ where
         });
     }
     let quantifier = match place.quantifier {
-        Quantifier::Optional if required => "?",
         Quantifier::Plus if !multiple => "+",
         Quantifier::Star if !multiple => "*",
         _ => return Ok(()),
@@ -656,14 +665,7 @@ mod tests {
     #[test]
     fn validated_syntax_rejects_unsupported_modifiers_without_changing_legacy_queries() {
         let grammar = consumer_grammar();
-        for (pattern, at) in [
-            ("(list)*", 6),
-            ("(item) (list)?", 13),
-            ("(list) @a @b", 10),
-            ("(list (item @a) @b)", 16),
-            ("(list (item)++)", 13),
-            ("(list (item+)*)", 13),
-        ] {
+        for (pattern, at) in [("(list (item)++)", 13), ("(list (item+)*)", 13)] {
             compile_query(pattern, &grammar).expect("legacy syntax stays permissive");
             let error = compile_query_validated(pattern, &grammar).unwrap_err();
             assert!(
@@ -671,6 +673,49 @@ mod tests {
                 "{pattern}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn validated_syntax_accepts_what_published_queries_use() {
+        let grammar = consumer_grammar();
+        for pattern in [
+            "(list)*",
+            "(item) (list)?",
+            "(list) @a @b",
+            "(list (item @a) @b)",
+            "((list) @a . (item))",
+            "((list)+ @a (#lua-match? @a \"x\") (#set! priority 105))",
+            "(list ((item) @a (#eq? @a word)))",
+            "(bag !items)",
+            "(expr/binary)",
+            "(ERROR (item))",
+        ] {
+            let query = compile_query_validated(pattern, &grammar);
+            assert!(query.is_ok(), "{pattern}: {query:?}");
+        }
+        for (pattern, at) in [
+            ("((list) (item))+", 15),
+            ("((list) .)", 0),
+            ("(list ((item) (item))*)", 21),
+            ("(bag items: ((item) (item)))", 12),
+            ("(bag items: (.))", 15),
+            ("(list (.))", 9),
+        ] {
+            let error = compile_query_validated(pattern, &grammar).unwrap_err();
+            assert!(
+                matches!(error, QueryError::SyntaxError { position, .. } if position == at),
+                "{pattern}: {error}"
+            );
+        }
+        for pattern in ["(bag !typo)", "((bag !typo) . (list))"] {
+            let error = compile_query_validated(pattern, &grammar).unwrap_err();
+            assert!(matches!(error, QueryError::InvalidField(field) if field == "typo"));
+        }
+        // An item is no expression.
+        assert!(matches!(
+            compile_query_validated("(expr/item)", &grammar),
+            Err(QueryError::InvalidChild { .. })
+        ));
     }
 
     #[test]

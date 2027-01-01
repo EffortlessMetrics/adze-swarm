@@ -9,6 +9,7 @@ use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod graph;
@@ -19,7 +20,7 @@ mod tests;
 use graph::{Arrival, Head, Mark, PathError, Reduced, StackGraph};
 use nodes::{NodeId, Nodes};
 #[doc(hidden)]
-pub use recovery::free_text_sample;
+pub use recovery::{FREE_WORDS, after_lone_quote, free_text_sample};
 pub use recovery::{LexRefusal, RecoveredParse, RecoveryFailure};
 
 #[cfg(feature = "perf_counters")]
@@ -154,6 +155,9 @@ pub trait BranchExternalScanner {
 enum Scan {
     /// Those that the parse table marks for the state.
     Valid,
+    /// Those with an action in the state, if the parse table marks fewer. The
+    /// others follow a token that can match nothing, which the lexer reads first.
+    Later,
     /// All of them. Tree-sitter asks like this once more when neither the
     /// scanner nor the lexer has found a token. Some scanners only then give
     /// one that the state has an action for. A token that the lexer reads in
@@ -245,6 +249,9 @@ struct Rereading {
     heads: Vec<Head>,
 }
 
+/// Which external tokens to ask the scanner for.
+type SharedMask = std::sync::Arc<[bool]>;
+
 /// GLR parser driver that executes the parsing algorithm
 pub struct Driver<'t> {
     /// LR tables used by the driver
@@ -266,6 +273,8 @@ pub struct Driver<'t> {
     shared_link_cap: usize,
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
+    /// The tokens of [`Scan::Later`] by state, as far as known.
+    later: std::sync::Mutex<HashMap<StateId, SharedMask>>,
     /// Set by [`Self::join_across`].
     joining_extras: Vec<SymbolId>,
     /// Stacks that read again after a reduction, while [`Self::reduce_heads`]
@@ -276,6 +285,29 @@ pub struct Driver<'t> {
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
+}
+
+/// Pieces of skipped input, in order. Error recovery copies the stacks at every
+/// step, and all of a long text can be pending, so copies share one list.
+#[derive(Clone, Default)]
+struct Skipped(Rc<Vec<NodeId>>);
+
+impl Skipped {
+    fn push(&mut self, node: NodeId) {
+        Rc::make_mut(&mut self.0).push(node);
+    }
+
+    fn into_nodes(self) -> Vec<NodeId> {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
+impl std::ops::Deref for Skipped {
+    type Target = [NodeId];
+
+    fn deref(&self) -> &[NodeId] {
+        &self.0
+    }
 }
 
 /// GLR parser state
@@ -297,7 +329,7 @@ struct GlrState {
     tried_insertions: bool,
     /// Skipped input after the last symbol of every stack. It is laid down
     /// with the next symbol, so what is complete before it reduces first.
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
     // One branch can reach EOF with an incomplete stack while its sibling
     // reduces the entire input. Keep the first rejection until all branches
     // at that lookahead have had a chance to supply a complete root.
@@ -322,7 +354,7 @@ impl GlrState {
             repeats: 0,
             shifted_tokens: 0,
             tried_insertions: false,
-            skipped: Vec::new(),
+            skipped: Skipped::default(),
             rejected_accept: None,
         }
     }
@@ -345,7 +377,7 @@ impl GlrState {
 
     /// Lay the pending skipped input over `heads`.
     fn lay_skipped(&mut self, heads: &mut [Head]) -> Result<(), GlrError> {
-        for node in std::mem::take(&mut self.skipped) {
+        for node in std::mem::take(&mut self.skipped).into_nodes() {
             for head in &mut *heads {
                 self.graph.skip(head, node)?;
             }
@@ -542,6 +574,7 @@ impl<'t> Driver<'t> {
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             shared_link_cap: usize::MAX,
             tokens_per_stack: false,
+            later: std::sync::Mutex::default(),
             joining_extras: Vec::new(),
             rereading: None,
             first_byte: 0,
@@ -905,6 +938,28 @@ impl<'t> Driver<'t> {
         mask
     }
 
+    /// The tokens of [`Scan::Later`]. None if the state marks all of them.
+    fn later_external_for_top(&self, top: StateId) -> SharedMask {
+        let externals = &self.tables.grammar.externals;
+        if !self.tokens_per_stack || externals.len() != self.tables.external_token_count {
+            return SharedMask::default();
+        }
+        let mut known = self
+            .later
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let find = || {
+            let used = |token: &adze_ir::ExternalToken| {
+                !self.tables.actions(top, token.symbol_id).is_empty()
+            };
+            let used: SharedMask = externals.iter().map(used).collect();
+            let first = self.valid_external_for_top(top);
+            let more = used.iter().zip(first).any(|(used, first)| *used && !first);
+            if more { used } else { SharedMask::default() }
+        };
+        SharedMask::clone(known.entry(top).or_insert_with(find))
+    }
+
     /// Scan for one stack, starting from its own scanner state. Returns the
     /// token and the state that a stack shifting it must keep.
     fn scan_branch(
@@ -920,6 +975,7 @@ impl<'t> Driver<'t> {
         let valid = match scan {
             Scan::Valid if mode.external_lex_state == 0 => return None,
             Scan::Valid => self.valid_external_for_top(top),
+            Scan::Later => self.later_external_for_top(top).to_vec(),
             Scan::Any => vec![true; self.tables.external_token_count],
         };
         if !valid.contains(&true) || !scanner.restore(head.snapshot.as_ref()?) {
@@ -965,6 +1021,8 @@ impl<'t> Driver<'t> {
         let mut zero_width_shifts = 0;
         let mut rereads = 0;
         let mut eof_expected = None;
+        // The first token that no stack could use. Repairs follow it.
+        let mut mistake: Option<GlrUnexpectedToken> = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
         // Stacks at other positions. An empty token after padding moves only
         // the stacks that take it. The stacks furthest behind always go next.
@@ -1056,7 +1114,7 @@ impl<'t> Driver<'t> {
                         let Some(ext) = external_scanner.as_deref_mut() else {
                             continue;
                         };
-                        let found = self.scan_branch(ext, head, top, input, pos, Scan::Valid);
+                        let mut found = self.scan_branch(ext, head, top, input, pos, Scan::Valid);
                         if found.is_none() && !internal.contains(&reader) {
                             internal.push(reader);
                             ext.before_internal_lexer(reader.1);
@@ -1074,6 +1132,17 @@ impl<'t> Driver<'t> {
                                 Some(_) => {}
                                 None => unread = true,
                             }
+                        }
+                        if found.is_none()
+                            && (by_mode.iter().find(|(known, _)| *known == reader)).is_some_and(
+                                |(_, own)| {
+                                    let behind = |start| start as usize > pos;
+                                    own.iter()
+                                        .all(|own| own.token == eof || behind(own.token.start))
+                                },
+                            )
+                        {
+                            found = self.scan_branch(ext, head, top, input, pos, Scan::Later);
                         }
                         if let Some((token, post)) = found {
                             branch_posts.insert(idx, (token, post));
@@ -1367,6 +1436,11 @@ impl<'t> Driver<'t> {
             if !again.is_empty() {
                 rereads += 1;
                 if rereads > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    // Inserted symbols can make a scanner offer empty tokens
+                    // forever. The input is at fault then, not the scanner.
+                    if let Some(mistake) = mistake {
+                        return Err(GlrError::UnexpectedToken(Box::new(mistake)));
+                    }
                     return Err(GlrError::Lex(format!(
                         "too many reductions without a token at byte {pos}"
                     )));
@@ -1421,6 +1495,17 @@ impl<'t> Driver<'t> {
                 let (token_start, token_end) = (failed.start as usize, failed.end as usize);
                 heads.extend(before);
                 state.heads = heads;
+
+                if mistake.is_none() {
+                    let expected = self.expected_terminals(&mut state, token_start)?;
+                    mistake = Some(GlrUnexpectedToken {
+                        byte_start: token_start,
+                        byte_end: token_end,
+                        found: Some(token_sym),
+                        found_is_eof: token_sym == self.tables.eof_symbol,
+                        expected,
+                    });
+                }
 
                 // Recovery can insert several terminals at EOF. Preserve the
                 // first failing frontier, before any speculative insertion,
@@ -1518,7 +1603,10 @@ impl<'t> Driver<'t> {
                     let _ = ext.restore(&s);
                 }
                 checkpoint = None;
-                inserts_at_pos = 0; // Reset counter on successful real token
+                // A scanner can answer each insertion with another empty token.
+                if token_end > pos {
+                    inserts_at_pos = 0;
+                }
             }
 
             // Check for EOF acceptance
@@ -1534,6 +1622,9 @@ impl<'t> Driver<'t> {
             } else {
                 zero_width_shifts += 1;
                 if zero_width_shifts > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    if let Some(mistake) = mistake {
+                        return Err(GlrError::UnexpectedToken(Box::new(mistake)));
+                    }
                     return Err(GlrError::Lex(format!(
                         "too many zero-width tokens at byte {pos}"
                     )));

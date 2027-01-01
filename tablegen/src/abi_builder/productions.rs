@@ -235,7 +235,10 @@ impl<'a> AbiLanguageBuilder<'a> {
                         valid && mode.external_lex_state != 0
                     }
                 });
-                if requires_lookahead != enabled || requires_lookahead != valid {
+                // The parser of an imported grammar asks for a token without a
+                // mark once its lexer has found nothing.
+                let later = imported && requires_lookahead && !valid;
+                if valid != enabled || requires_lookahead != valid && !later {
                     return Err(invalid(format!(
                         "state {state}: external '{}' in scanner slot {slot} has lookahead={requires_lookahead}, mask={valid}, lex mode={enabled}. Rebuild the scanner masks and lex modes",
                         token.name

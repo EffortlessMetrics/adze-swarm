@@ -350,6 +350,89 @@ fn compare_sum(input: &str, ambiguous: bool) {
     }
 }
 
+/// The same code for both bindings, in the forms that published programs use.
+macro_rules! program {
+    ($module:ident, $binding:path) => {
+        mod $module {
+            use std::collections::HashMap;
+            use $binding::{Node, Tree};
+
+            // The text outlives the node, and the nodes outlive the cursor.
+            fn kind<'tree>(node: Node<'tree>) -> &'tree str {
+                node.kind()
+            }
+
+            fn named<'tree>(tree: &'tree Tree) -> Vec<Node<'tree>> {
+                let mut cursor = tree.walk();
+                let children = tree.root_node().named_children(&mut cursor);
+                assert_eq!(children.len(), tree.root_node().named_child_count());
+                children.collect()
+            }
+
+            pub fn lines(tree: &Tree) -> Vec<String> {
+                let root = tree.root_node();
+                let mut lines = Vec::new();
+                let mut parents = HashMap::new();
+                let mut stack = named(tree);
+                while let Some(node) = stack.pop() {
+                    let mut cursor = node.walk();
+                    let fields = ["left", "right", "char_x", "value"].map(|name| {
+                        let by_name: Vec<_> =
+                            node.children_by_field_name(name, &mut cursor).collect();
+                        let id = tree.language().field_id_for_name(name).unwrap();
+                        let by_id: Vec<_> = node.children_by_field_id(id, &mut cursor).collect();
+                        assert_eq!(by_name, by_id);
+                        by_name.len()
+                    });
+                    for child in node.children(&mut node.walk()) {
+                        assert!(parents.insert(child.id(), node).is_none());
+                    }
+                    let children: Vec<_> = node
+                        .named_children(&mut cursor)
+                        .enumerate()
+                        .map(|(i, child)| (kind(child), node.field_name_for_named_child(i as u32)))
+                        .collect();
+                    let mut way = Vec::new();
+                    let mut at = root;
+                    while let Some(next) = at.child_with_descendant(node) {
+                        way.push(next.byte_range());
+                        at = next;
+                        if at == node {
+                            break;
+                        }
+                    }
+                    lines.push(format!("{node:?} {fields:?} {children:?} {way:?}"));
+                    stack.extend(node.named_children(&mut cursor));
+                }
+                lines
+            }
+        }
+    };
+}
+program!(through_adze, adze::ts_compat);
+program!(through_upstream, tree_sitter);
+
+#[test]
+fn one_program_reads_both_trees_alike() {
+    for source in ["x", "y", "x+y", "y+x"] {
+        let upstream = through_upstream::lines(&reference(source, Reference::Sum));
+        assert!(upstream.len() > source.len());
+        for (doc, language) in [
+            (
+                branch_xy::parse_document(source).unwrap(),
+                language!(branch_xy),
+            ),
+            (
+                branch_yx::parse_document(source).unwrap(),
+                language!(branch_yx),
+            ),
+        ] {
+            let tree = Tree::from_document(Arc::new(language), &doc);
+            assert_eq!(through_adze::lines(&tree), upstream, "{source}");
+        }
+    }
+}
+
 #[test]
 fn alias_and_field_identity() {
     for source in ["x", "y", "x+y", "y+x"] {

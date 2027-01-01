@@ -30,7 +30,7 @@ pub(super) fn read(path: &Path) -> Result<String> {
     String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8 text", path.display()))
 }
 
-/// Find the file that `require(specifier)` in the file `from` names.
+/// Find the file that `require(specifier)` or `import` in the file `from` names.
 ///
 /// Relative names may leave the package, as published dialects share a
 /// `../common` directory. An absolute path or a URL would tie the grammar to
@@ -75,9 +75,12 @@ pub(super) fn resolve(specifier: &str, from: &Path) -> Result<PathBuf> {
             }
             // A symbolic link counts as the file it leads to.
             let file = canonical(&candidate)?;
-            if file.extension() != Some(OsStr::new("js")) {
+            if !file
+                .extension()
+                .is_some_and(|name| name == "js" || name == "mjs")
+            {
                 bail!(
-                    "module `{specifier}` is {}, but only `.js` files are supported",
+                    "module `{specifier}` is {}, but only `.js` and `.mjs` files are supported",
                     file.display()
                 );
             }

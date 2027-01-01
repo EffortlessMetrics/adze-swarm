@@ -22,6 +22,9 @@ mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
+mod source_text;
+#[cfg(feature = "query")]
+mod supertypes;
 mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
@@ -106,6 +109,8 @@ impl ParseOutcome {
 /// `AdzeDocument` owns the source text and the parser's selected concrete
 /// syntax tree. Additional views should project from this document instead of
 /// reparsing or constructing a separate parse truth.
+///
+/// Threads can share a document or move it. A clone shares the content.
 #[derive(Clone, Debug)]
 pub struct AdzeDocument {
     snapshot: Arc<DocumentSnapshot>,
@@ -127,7 +132,7 @@ pub(crate) enum StreamingRejection {
 
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
-    source: String,
+    source: source_text::Source,
     syntax: Syntax,
     language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
@@ -139,6 +144,10 @@ struct DocumentSnapshot {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
+    /// Whether the tree has a node for each supertype. The LR parser leaves out
+    /// those with a single child.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    keeps_hidden: bool,
     /// Set if the parse did not look for ambiguities.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     later_ambiguities: Option<LaterAmbiguities>,
@@ -254,7 +263,7 @@ impl AdzeDocument {
         attach_related_nodes(&syntax, &mut diagnostics);
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
-                source: source.to_owned(),
+                source: source.to_owned().into(),
                 projection: field_projection::Projection::default(),
                 #[cfg(feature = "ts-compat")]
                 shown: std::sync::OnceLock::new(),
@@ -264,6 +273,8 @@ impl AdzeDocument {
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                keeps_hidden: false,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 later_ambiguities: None,
             }),
@@ -304,6 +315,12 @@ impl AdzeDocument {
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_hidden_rules(mut self) -> Self {
+        Arc::make_mut(&mut self.snapshot).keeps_hidden = true;
+        self
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
     pub(crate) fn with_later_ambiguities(
         mut self,
         search: crate::__private::LaterAmbiguities,
@@ -313,6 +330,26 @@ impl AdzeDocument {
             found: std::sync::OnceLock::new(),
         });
         self
+    }
+
+    /// Whether the parser was generated from a Tree-sitter grammar.
+    #[cfg(feature = "query")]
+    pub(crate) fn is_imported(&self) -> bool {
+        #[cfg(feature = "pure-rust")]
+        return (self.pure_language).is_some_and(|language| language.is_imported());
+        #[cfg(not(feature = "pure-rust"))]
+        false
+    }
+
+    /// The extras that are rules with parts, such as a comment with a marker.
+    /// Their kinds have no extra flag, because the rule can also stand elsewhere.
+    #[cfg(feature = "query")]
+    pub(crate) fn extra_rules(&self) -> Vec<SymbolId> {
+        #[cfg(feature = "pure-rust")]
+        if let Some(language) = self.pure_language {
+            return crate::pure_parser::extra::extra_rules(language);
+        }
+        Vec::new()
     }
 
     pub(crate) fn matches_native_language(
@@ -419,7 +456,7 @@ impl AdzeDocument {
         if let Some(later) = &self.snapshot.later_ambiguities {
             return later
                 .found
-                .get_or_init(|| later.search.find(&self.snapshot.source));
+                .get_or_init(|| later.search.find(self.source_text()));
         }
         &self.snapshot.ambiguities
     }
@@ -470,12 +507,16 @@ impl AdzeDocument {
 
     /// Return the original source text.
     pub fn source_text(&self) -> &str {
+        self.snapshot.source.as_str()
+    }
+
+    fn source(&self) -> &source_text::Source {
         &self.snapshot.source
     }
 
     /// Return the original source bytes.
     pub fn source_bytes(&self) -> &[u8] {
-        self.snapshot.source.as_bytes()
+        self.source_text().as_bytes()
     }
 
     /// Return a UTF-8 source slice for a byte range.
@@ -483,7 +524,7 @@ impl AdzeDocument {
     /// Returns `None` if the range is outside the document source or does not
     /// align to UTF-8 character boundaries.
     pub fn source_slice(&self, range: Range<usize>) -> Option<&str> {
-        self.snapshot.source.get(range)
+        self.source_text().get(range)
     }
 
     /// Return conservative changed byte ranges between this document and a
@@ -494,7 +535,7 @@ impl AdzeDocument {
     /// range that changed, but does not claim node reuse, stable cross-document
     /// node identity, or incremental performance.
     pub fn changed_ranges(&self, newer: &Self) -> impl Iterator<Item = Range<usize>> {
-        conservative_changed_ranges(&self.snapshot.source, &newer.snapshot.source).into_iter()
+        conservative_changed_ranges(self.source_text(), newer.source_text()).into_iter()
     }
 
     /// Return a schema-versioned JSON value for this native document.
@@ -1798,6 +1839,31 @@ impl LanguageMetadata {
             .map(|(name, facts)| (name.as_str(), facts))
     }
 
+    /// The supertypes whose fields a query finds on `owner`, because the tree
+    /// does not show a supertype. The facts of `owner` leave those fields out.
+    /// Unlike [`Self::supertypes_below`], this counts those that stand in a field.
+    #[cfg(feature = "query")]
+    pub(crate) fn supertypes_with_fields_for(&self, owner: SymbolId) -> BTreeSet<SymbolId> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![owner];
+        while let Some(kind) = pending.pop() {
+            let fields = self.field_semantics.get(&kind).into_iter().flatten();
+            let children = self.child_semantics.get(&kind);
+            let targets = (fields.map(|(_, facts)| facts).chain(children))
+                .flat_map(|facts| &facts.target_kinds)
+                .chain(self.subtypes.get(&kind).into_iter().flatten());
+            for &target in targets {
+                let supertype = self
+                    .symbol(target)
+                    .is_some_and(|kind| kind.is_supertype() && !kind.is_visible());
+                if supertype && found.insert(target) {
+                    pending.push(target);
+                }
+            }
+        }
+        found
+    }
+
     /// Return whether canonical facts are available and how they were obtained.
     pub fn field_schema_availability(&self) -> FieldSchemaAvailability {
         self.field_schema_availability
@@ -2188,9 +2254,9 @@ impl ParseDiagnostic {
     // once. Only an exact native rendering at this checkpoint qualifies.
     // Typed extraction uses the retained driver fact, never this test.
     fn display_error(&self) -> Option<crate::errors::ParseError> {
-        // LR stores the flattened token and list, without a location. Preserve
-        // that field and custom notes, but say what is wrong with the token
-        // when the stored text matches exactly.
+        // The message can be the flattened token and list, without a location.
+        // Preserve that field and custom notes, but render the sentence from
+        // the structured facts when the stored text matches exactly.
         if !self.expected.is_empty()
             && let Some(found) = &self.found
             && self.message
@@ -2299,16 +2365,14 @@ impl<'doc> AdzeTree<'doc> {
 
     /// Return a node by document-local id.
     ///
-    /// This resolves directly from flat [`SyntaxTree`] records; it never
-    /// replays a root-to-node child path.
+    /// This resolves directly from a list of all nodes; it never replays a
+    /// root-to-node child path.
     pub fn node(&self, node_id: NodeId) -> Option<AdzeNode<'doc>> {
-        self.document
-            .syntax()
-            .node_record(node_id)
-            .map(|_| AdzeNode {
-                document: self.document,
-                place: NodeRef::Row(node_id),
-            })
+        let place = self.document.view().node(node_id)?;
+        Some(AdzeNode {
+            document: self.document,
+            place,
+        })
     }
 
     /// Return the root node.
@@ -2575,7 +2639,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return whether the parser skipped this node, such as a comment.
     pub fn is_extra(&self) -> bool {
-        self.flags().is_extra()
+        self.view().is_extra(self.place)
     }
 
     /// Return whether this node is a terminal token according to metadata.

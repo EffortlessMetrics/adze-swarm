@@ -1,23 +1,97 @@
 # adze
 
-When syntax changes, keep the grammar beside the Rust types your application
+Write a grammar as Rust types, and get a parser that returns those types.
+
+When syntax changes, the grammar stays beside the Rust types your application
 reads. Adze generates a parser at build time from rules on those types.
 This crate runs the generated parser and extracts typed Rust values.
 
-Start with the default pure-Rust path. Call `grammar::parse(source)` for typed
-values, or `grammar::parse_document(source)` when your tool needs diagnostics
-and a selected syntax tree. The document API is Stabilizing. Check the support
-notes in your checkout before relying on optional runtime features or adapters.
+```rust
+#[adze::grammar("arithmetic")]
+pub mod grammar {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Expr {
+        Number(
+            #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
+            i32,
+        ),
 
-The runtime is part of [Adze](https://github.com/effortlessmetrics/adze).
-To try it from source, follow the getting-started guide in your checkout and
-use the runtime and build-time tool from the same revision.
+        #[adze::prec_left(1)]
+        Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
+
+        #[adze::prec_left(2)]
+        Mul(Box<Expr>, #[adze::leaf(text = "*")] (), Box<Expr>),
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _ws: (),
+    }
+}
+```
+
+`grammar::parse("1 + 2 * 3")` returns
+`Add(Number(1), (), Mul(Number(2), (), Number(3)))`. Errors carry a position and
+the tokens that were expected.
+
+## Start a project
+
+You need Rust 1.95.0 or newer and a linker.
+
+```bash
+cargo install adze-cli --locked
+adze init calc
+cd ./calc
+cargo test
+cargo run --example parse -- "1 + 2 * 3"
+```
+
+## Add Adze to your crate
+
+```toml
+[dependencies]
+adze = "0.10.0"
+
+[build-dependencies]
+adze-tool = "0.10.0"
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+```
+
+Put the grammar above in `src/lib.rs` and add this `build.rs`:
+
+```rust
+use std::path::PathBuf;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+    // src/lib.rs for library crates, src/main.rs for binary crates
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
+}
+```
+
+Call `grammar::parse(source)` for typed values, or
+`grammar::parse_document(source)` when your tool needs diagnostics and a selected
+syntax tree. The document API is Stabilizing. Check the
+[support tiers](https://github.com/EffortlessMetrics/adze/blob/main/docs/status/SUPPORT_TIERS.md)
+before relying on optional features or adapters.
+
+- [Getting started](https://github.com/EffortlessMetrics/adze/blob/main/docs/tutorials/getting-started.md)
+  and [grammar examples](https://github.com/EffortlessMetrics/adze/blob/main/docs/reference/grammar-examples.md)
+- [Import a Tree-sitter grammar](https://github.com/EffortlessMetrics/adze/blob/main/docs/how-to/import-a-tree-sitter-grammar.md)
+- [Known limitations](https://github.com/EffortlessMetrics/adze/blob/main/docs/reference/known-limitations.md)
+- [Changelog](https://github.com/EffortlessMetrics/adze/blob/main/CHANGELOG.md)
 
 ## Inspect a value and its source
 
-With the CLI built from the same checkout, run `adze init calc`. Save this
-program as `calc/examples/inspect.rs`. From `calc`, run
-`cargo run --example inspect`. It prints `Number(42)`.
+In the `calc` project from above, save this program as
+`examples/inspect.rs` and run `cargo run --example inspect`. It prints `Number(42)`.
 
 ```rust
 use calc::grammar;

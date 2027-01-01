@@ -1,15 +1,17 @@
 # Build your first parser
 
-Use the CLI from the [adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm)
-to generate an arithmetic parser. Run the commands from the checkout root, which
-pins Rust 1.95.0. Rust also needs a native linker, such as the one that comes
-with GCC, Xcode's command line tools or the Visual Studio C++ build tools. If
-`calc` already exists, choose an unused project name.
+Create a project with the `adze` command and run the arithmetic parser it
+generates. You need Rust 1.95.0 or newer and a native linker, such as the one
+that comes with GCC, Xcode's command line tools or the Visual Studio C++ build
+tools.
 
 ## Create the project
 
+If `calc` already exists, choose an unused project name.
+
 ```bash
-cargo run -p adze-cli -- init calc
+cargo install adze-cli --locked
+adze init calc
 cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
@@ -22,30 +24,9 @@ inside the addition because `*` has higher precedence.
 Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-The generated project depends on the local checkout. This walkthrough does not
-require a published CLI or published Adze crates.
-
-### Put the project outside the checkout
-
-To create `calc` next to the checkout, start at the checkout root and use
-this sequence instead. Make sure `../calc` is unused. The
-[`--output` option](../../cli/README.md#common-commands) names the parent,
-so passing `..` creates `../calc`.
-
-```sh
-cargo run --locked -p adze-cli -- init calc --output ..
-cd ../calc
-cargo +1.95.0 test
-cargo +1.95.0 run --quiet --example parse -- "1 + 2 * 3"
-```
-
-The sibling directory does not inherit the checkout's toolchain file.
-With rustup, use `cargo +1.95.0` there, including in the diagnostic example
-below. You can omit `+1.95.0` if Cargo already uses Rust 1.95.0 or newer.
-Keep the checkout in place. The new project still depends on its runtime
-and build tool. `--output` also accepts an absolute parent directory. The
-generated `Cargo.toml` then records absolute paths to the checkout, so
-regenerate or edit those two paths if you move the checkout.
+The installed command and the project use the Adze release on crates.io. The
+[crates.io install receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+covers Linux x86_64. Windows and macOS were not tested. If a step fails, run `adze doctor` in the project.
 
 ### Check the files
 
@@ -138,6 +119,54 @@ show `parse_document`. The document API is **Stabilizing**:
 let document = calc::grammar::parse_document("1 +").expect("document parses recoverably");
 assert!(document.tree().has_errors());
 assert!(!document.diagnostics().is_empty());
+```
+
+## Work from a checkout
+
+To use changes that are not released yet, run the CLI from the root of the
+[adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which
+pins Rust 1.95.0, in place of the installed command.
+
+```bash
+cargo run -p adze-cli -- init calc
+cd ./calc
+cargo test
+```
+
+This project depends on the runtime and build tool in the checkout, so keep the
+checkout in place.
+
+### Put the project outside the checkout
+
+To create `calc` next to the checkout, start at the checkout root and use
+this sequence instead. Make sure `../calc` is unused. The
+[`--output` option](../../cli/README.md#common-commands) names the parent,
+so passing `..` creates `../calc`.
+
+```sh
+cargo run --locked -p adze-cli -- init calc --output ..
+cd ../calc
+cargo +1.95.0 test
+cargo +1.95.0 run --quiet --example parse -- "1 + 2 * 3"
+```
+
+The sibling directory does not inherit the checkout's toolchain file.
+With rustup, use `cargo +1.95.0` there. You can omit `+1.95.0` if Cargo already
+uses Rust 1.95.0 or newer. `--output` also accepts an absolute parent directory.
+The generated `Cargo.toml` then records absolute paths to the checkout, so
+regenerate or edit those two paths if you move the checkout.
+
+### Use the checkout in your own crate
+
+Replace the two dependencies with paths to the runtime and the build tool, here
+for a crate next to a checkout named `adze-swarm`. Keep your `[features]` table.
+
+```toml
+[dependencies]
+adze = { path = "../adze-swarm/runtime", default-features = false }
+
+[build-dependencies]
+adze-tool = { path = "../adze-swarm/tool" }
 ```
 
 ## Next steps

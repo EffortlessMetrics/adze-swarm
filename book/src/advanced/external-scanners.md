@@ -45,6 +45,10 @@ The type needs `Default` and
   allowed, so a scanner can look ahead and then report an indent or an
   omitted semicolon without consuming anything.
 - `skip_bytes` moves the start of the token. `advance` does not.
+- `mark_end` has no effect here. `length` alone sets the end of the token.
+- `column` counts bytes from the start of the line. `get_column` in a
+  Tree-sitter C scanner counts characters, so a port of one gives other
+  columns after a character such as `é`.
 - Return `None` to let the lexer read the same position.
 - `serialize` must write everything the scanner remembers, in at most 1024
   bytes. The parser restores that state before each scan. An ambiguous parse

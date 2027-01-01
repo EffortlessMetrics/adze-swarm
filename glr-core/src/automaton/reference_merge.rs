@@ -5,14 +5,14 @@
 //! stacks only meet where Tree-sitter lets them if that order is the same.
 //! This follows `merge_compatible_states` of `minimize_parse_table`.
 
-use super::merge::{Facts, Joined, LexicalInterference, Merger, assign};
+use super::merge::{Facts, Joined, LexicalInterference, Member, Merger, RowColumns, assign};
 use super::rows::{Row, Step};
 use super::steps::StepPrecedences;
 use super::twins::ItemShapes;
 use adze_ir::{Grammar, SymbolId};
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 /// The keywords as Tree-sitter has them, each paired with the word. It leaves
 /// out one if some state offers it beside a rival, but not the word.
@@ -21,15 +21,34 @@ pub(super) fn keywords(steps: &StepPrecedences, merger: &Merger<'_>) -> LexicalI
     if steps.rivals.is_empty() {
         return keywords;
     }
+    let mut column_of: FxHashMap<SymbolId, usize> = FxHashMap::default();
+    for (column, symbol) in merger.symbols.iter().enumerate() {
+        column_of.insert(*symbol, column);
+    }
+    // By column of the keyword. Tokens without a column are never offered.
+    let mut rivals: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    for (keyword, rival) in &steps.rivals {
+        if let (Some(keyword), Some(rival)) = (column_of.get(keyword), column_of.get(rival)) {
+            rivals.entry(*keyword).or_default().push(*rival);
+        }
+    }
+    let mut offered = vec![false; merger.symbols.len()];
     for row in &merger.rows.rows {
-        let offered: BTreeSet<_> = row
-            .cells()
-            .filter_map(|(column, _)| merger.symbols.get(column).copied())
-            .collect();
+        offered.fill(false);
+        for (column, _) in &row.steps {
+            if let Some(offered) = offered.get_mut(*column) {
+                *offered = true;
+            }
+        }
+        let offers = |column: Option<&usize>| {
+            column.is_some_and(|column| offered.get(*column).copied().unwrap_or(false))
+        };
         keywords.retain(|(keyword, word)| {
-            !offered.contains(keyword)
-                || offered.contains(word)
-                || !(offered.iter()).any(|other| steps.rivals.contains(&(*keyword, *other)))
+            let keyword = column_of.get(keyword);
+            !offers(keyword)
+                || offers(column_of.get(word))
+                || !(keyword.and_then(|keyword| rivals.get(keyword)))
+                    .is_some_and(|rivals| rivals.iter().any(|rival| offers(Some(rival))))
         });
     }
     keywords
@@ -64,6 +83,7 @@ pub(super) fn reference_states(
     let shapes = ItemShapes::new(grammar, precedences);
     let facts = Facts::new(merger, interference);
     let rows = shared_rows(merger, &shapes);
+    let columns = RowColumns::of_all(&rows, &facts);
 
     // Start with a group for each set of dotted rules.
     let mut by_core: IndexMap<Vec<u32>, Vec<usize>, FxBuildHasher> = IndexMap::default();
@@ -82,7 +102,14 @@ pub(super) fn reference_states(
     let mut index = 0;
     while let Some(group) = groups.get_mut(index) {
         if group.len() > 1 {
-            let (kept, moved) = split(std::mem::take(group), &group_of, &rows, &facts, merger);
+            let (kept, moved) = split(
+                std::mem::take(group),
+                &group_of,
+                &rows,
+                &columns,
+                &facts,
+                merger,
+            );
             *group = kept;
             if !moved.is_empty() {
                 let next = groups.len();
@@ -179,6 +206,7 @@ fn split(
     group: Vec<usize>,
     group_of: &[usize],
     rows: &[Row],
+    columns: &[RowColumns],
     facts: &Facts,
     merger: &Merger<'_>,
 ) -> (Vec<usize>, Vec<usize>) {
@@ -202,7 +230,7 @@ fn split(
     if kinds.len() < 2 {
         return (group, Vec::new());
     }
-    let known: Vec<(Row, Vec<usize>)> = kinds
+    let known: Vec<(usize, Row, Vec<usize>)> = kinds
         .into_iter()
         .map(|((row, targets), places)| {
             let mut targets = targets.into_iter().map(|target| target as u32);
@@ -218,25 +246,28 @@ fn split(
                 (*column, step)
             });
             let steps = steps.collect();
-            (Row { steps }, places)
+            (row, Row { steps }, places)
         })
         .collect();
 
     let mut joined = Joined::new(facts);
-    let mut kept: Vec<(&Row, usize)> = Vec::new();
+    let mut kept: Vec<(Member<'_>, usize)> = Vec::new();
     let mut stays = Vec::new();
     let mut moves = Vec::new();
-    for (row, places) in &known {
-        if joined.admit(row, facts.keeps_out(row)) {
+    for (row, steps, places) in &known {
+        let Some(columns) = columns.get(*row) else {
+            continue;
+        };
+        let row = Member {
+            row: steps,
+            columns,
+        };
+        if joined.admit(&row) {
             kept.push((row, places.first().copied().unwrap_or_default()));
             stays.extend(places);
             continue;
         }
-        let first = kept.iter().find(|(known, _)| {
-            let mut pair = Joined::new(facts);
-            pair.admit(known, facts.keeps_out(known));
-            !pair.admit(row, facts.keeps_out(row))
-        });
+        let first = kept.iter().find(|(known, _)| !known.agrees(&row));
         let first = first.map_or(0, |(_, place)| *place);
         moves.extend(places.iter().map(|place| (first, *place)));
     }

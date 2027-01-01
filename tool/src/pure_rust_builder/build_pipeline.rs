@@ -323,8 +323,9 @@ impl BuildPipeline {
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
-        self.write_formatted_language_code(&mut source, &language_code)?;
         let mut parser_code = language_code.to_string();
+        // The tokens of a large grammar take much memory. Give them away.
+        self.write_formatted_language_code(&mut source, language_code)?;
         if let Some(engine) = &engine {
             source.extend_from_slice(engine.as_bytes());
             parser_code.push_str(engine);
@@ -452,6 +453,10 @@ impl BuildPipeline {
     /// Space in front of a token leads back to every token, the empty one too.
     /// So Tree-sitter does read a token that begins like space, such as a line
     /// break, instead of the empty one.
+    ///
+    /// It asks the scanner first, but only for tokens that fit in front of the
+    /// empty one. Those behind it lose their mark for the scanner here, and the
+    /// parser asks for them once the lexer has found no text.
     fn drop_unread_tokens(&self, table: &mut ParseTable, grammar: &Grammar) -> Result<()> {
         let level = |id: &SymbolId| {
             let priority = grammar.lexical_metadata_for(*id).lexical_priority;
@@ -495,6 +500,7 @@ impl BuildPipeline {
             }
             let mut unshifted = Vec::new();
             let mut unskipped = Vec::new();
+            let mut late = Vec::new();
             for (state, row) in table.action_table.iter().enumerate() {
                 for target in row.get(empty_column).into_iter().flat_map(shifts) {
                     let behind = table.action_table.get(usize::from(target.0));
@@ -515,14 +521,23 @@ impl BuildPipeline {
                             unskipped.push((state, column, kept));
                         }
                     }
-                    let skipped = scanned.iter().find(|column| {
+                    let is_late = |column: &usize| {
+                        let extra = (table.index_to_symbol.get(*column))
+                            .is_some_and(|symbol| grammar.extras.contains(symbol));
+                        // One that only fits here has no use behind the token.
                         let own = |cell: &ActionCell| {
                             !shifts(cell).is_empty()
-                                && behind(**column).is_none_or(|next| shifts(next).is_empty())
+                                && behind(*column).is_none_or(|next| shifts(next).is_empty())
                         };
-                        row.get(**column)
-                            .is_some_and(|cell| !cell.is_empty() && !own(cell))
-                    });
+                        !extra
+                            && (row.get(*column)).is_some_and(|cell| !cell.is_empty() && !own(cell))
+                    };
+                    let known = late.len();
+                    late.extend(
+                        (scanned.iter().copied())
+                            .filter(is_late)
+                            .map(|column| (state, column)),
+                    );
                     // Without the shift, the scanner could not return the token
                     // either, and Tree-sitter asks the scanner first.
                     let both = unshifted.iter().skip(first).find_map(|(_, column)| {
@@ -536,8 +551,8 @@ impl BuildPipeline {
                         both.map_or("", token_name)
                     );
                     ensure!(
-                        unshifted.len() == first || skipped.is_none(),
-                        "token {:?} can match nothing where the scanner can find a token behind it. Adze would ask the scanner too early",
+                        unshifted.len() == first || late.len() == known,
+                        "token {:?} can match nothing where the scanner and the lexer can both find a token behind it. Adze would read some of them too early",
                         grammar.tokens.get(empty).map_or("", token_name)
                     );
                 }
@@ -553,6 +568,9 @@ impl BuildPipeline {
                 if let Some(cell) = row.and_then(|row| row.get_mut(column)) {
                     *cell = kept;
                 }
+            }
+            for (state, column) in late {
+                ask_later(table, grammar, state, column);
             }
         }
         Ok(())
@@ -1071,9 +1089,9 @@ impl BuildPipeline {
     fn write_formatted_language_code(
         &self,
         parser_file: &mut impl Write,
-        language_code: &TokenStream,
+        language_code: TokenStream,
     ) -> Result<()> {
-        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name
@@ -1331,6 +1349,40 @@ fn ensure_symbols_fit_automaton(grammar: &Grammar) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Take the mark for the scanner from the token of `column` in `state`.
+fn ask_later(table: &mut ParseTable, grammar: &Grammar, state: usize, column: usize) {
+    let symbol = table.index_to_symbol.get(column).copied();
+    let Some(row) = table.external_scanner_states.get_mut(state) else {
+        return;
+    };
+    for (slot, external) in row.iter_mut().zip(&grammar.externals) {
+        *slot &= Some(external.symbol_id) != symbol;
+    }
+    let row = row.clone();
+    // Up to 16 slots a mode is a mask, and with more it is the number of a set.
+    let mode = if row.len() <= u16::BITS as usize {
+        let slots = row.iter().enumerate().filter(|(_, asked)| **asked);
+        slots.fold(0, |mask, (slot, _)| mask | (1u16 << slot))
+    } else if row.contains(&true) {
+        let modes = || table.lex_modes.iter().map(|mode| mode.external_lex_state);
+        let mut known = table
+            .external_scanner_states
+            .iter()
+            .zip(modes())
+            .enumerate();
+        let same = known.find(|(other, (set, _))| *other != state && **set == row);
+        same.map_or_else(
+            || modes().max().unwrap_or(0).saturating_add(1),
+            |(_, (_, mode))| mode,
+        )
+    } else {
+        0
+    };
+    if let Some(known) = table.lex_modes.get_mut(state) {
+        known.external_lex_state = mode;
+    }
 }
 
 /// The states that an action goes on to.

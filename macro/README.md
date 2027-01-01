@@ -1,6 +1,7 @@
 # adze-macro
 
-Procedural macros for defining tree-sitter grammars alongside Rust logic.
+Attribute macros that turn Rust types into an Adze grammar. Use them through the
+[`adze`](https://crates.io/crates/adze) crate, which re-exports them.
 
 Provides the `#[adze::grammar]`, `#[adze::language]`, and `#[adze::leaf]`
 attribute macros used to annotate Rust types as grammar definitions.

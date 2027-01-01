@@ -1,0 +1,51 @@
+schema_version = "2.0"
+id = "adze.slice.876.published-query-syntax.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Checked queries read the syntax that published query files use: sibling groups and quantifiers at the root, absent fields, several captures on a node, ERROR, a supertype with a subtype, bare words and unknown predicates that are kept for the caller. A supertype pattern selects the nodes that stand for it in their place. The generator lists a field program only if it agrees with the canonical facts, so a document of such a language is accepted."
+non_goals = ["No quantifier on a group of siblings, no MISSING pattern, no evaluation of editor predicates. compile_query and support tiers are unchanged."]
+return_conditions = ["Rerun the imported grammar comparison when hidden rules, supertypes or the query parser change."]
+owned_seams = [
+    "runtime/src/document/supertypes.rs",
+]
+shared_seams = [
+    "tablegen/src/field_projection.rs",
+    "docs/specs/ADZE-SPEC-0013-query-compatibility.md",
+    "docs/status/api-snapshot/release-index.json",
+    "tool/tests/fixtures/upstream_grammar_import/queried.js",
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/query/ast.rs",
+    "runtime/src/query/compiler.rs",
+    "runtime/src/query/parser.rs",
+    "runtime/src/query/schema_identity.rs",
+    "runtime/tests/query_document.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "docs/reference/query-compatibility.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
