@@ -34,7 +34,7 @@ pub(super) fn append_sentinel(source: &[u8]) -> Vec<u8> {
 
 /// Convert an internal [`Subtree`] to a public [`ParsedNode`].
 #[cfg(test)]
-pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLanguage>) -> ParsedNode {
+pub(super) fn leaf_to_node(subtree: Subtree, language: Option<*const TSLanguage>) -> ParsedNode {
     subtree_to_node_with(subtree, &mut Nodes::default(), language, &mut [])
 }
 
@@ -215,7 +215,7 @@ mod tests {
                 promoted_from: None,
                 reuse: None,
             };
-            let node = super::subtree_to_node(subtree, Some(&language));
+            let node = super::leaf_to_node(subtree, Some(&language));
             assert!(
                 node.is_named(),
                 "valid ABI symbol {symbol} retains named metadata"
@@ -258,7 +258,7 @@ mod tests {
                 promoted_from: None,
                 reuse: None,
             };
-            let parsed = super::subtree_to_node(subtree, Some(&language));
+            let parsed = super::leaf_to_node(subtree, Some(&language));
             assert_eq!(
                 parsed.is_named(),
                 expected_named,
