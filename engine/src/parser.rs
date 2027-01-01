@@ -294,6 +294,27 @@ fn new_error_node(
 }
 
 impl TSParser {
+    /// Choose how a parse after an edit uses the old tree. Set it before the
+    /// first parse, for it also decides what a token is said to depend on.
+    ///
+    /// By default the new tree is in all respects, parse states included, the
+    /// one that C gives for a parse of the new text from the start. So
+    /// `ts_tree_get_changed_ranges` gives the ranges that C finds between two
+    /// trees that were both parsed from the start. Long lists are taken over in
+    /// whole stretches, which makes it fast.
+    ///
+    /// With `true` the parser takes the same steps as C and gives the tree that
+    /// C gives after the edit. That takes longer the longer a list is. Some
+    /// nodes then have the parse state of another place, and rarely, for
+    /// instance after mistakes in the text, the nodes themselves are not those
+    /// of a parse from the start.
+    pub fn set_exact_reuse(&mut self, exact: bool) {
+        self.exact_reuse = exact;
+        self.lexer.has_whole_lookahead = !exact;
+        // Its tokens tell how far they looked ahead.
+        self.memo.clear();
+    }
+
     /// `ts_parser_new`.
     fn new() -> Self {
         Self {
@@ -2887,13 +2908,7 @@ pub unsafe extern "C" fn ts_parser_delete(self_: *mut TSParser) {
     }
 }
 
-/// Not in Tree-sitter: choose how a parse uses the old tree.
-///
-/// By default a parse after an edit keeps whole stretches of long lists, and
-/// gives each node the parse state that a parse from the start gives it. With
-/// `true` it takes the same steps as C. That takes longer the longer a list is,
-/// and some tokens get the parse state of another place, as in C. All else that
-/// a caller can see of the trees is the same.
+/// Not in Tree-sitter: see [`TSParser::set_exact_reuse`].
 ///
 /// # Safety
 ///
@@ -2901,7 +2916,7 @@ pub unsafe extern "C" fn ts_parser_delete(self_: *mut TSParser) {
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_exact_reuse(self_: *mut TSParser, exact: bool) {
     // SAFETY: see above.
-    unsafe { &mut *self_ }.exact_reuse = exact;
+    unsafe { &mut *self_ }.set_exact_reuse(exact);
 }
 
 /// `ts_parser_language`.
@@ -3173,3 +3188,6 @@ pub unsafe extern "C" fn ts_parser_parse_string_encoding(
     // SAFETY: see above. The payload lives until the end of the call.
     unsafe { ts_parser_parse(self_, old_tree, input) }
 }
+
+#[cfg(test)]
+mod tests;
