@@ -253,7 +253,7 @@ fn has_supertypes(language: Lang) -> bool {
 /// # Safety
 ///
 /// None: this does not look at the language.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_copy(language: *const TSLanguage) -> *const TSLanguage {
     language
 }
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn ts_language_copy(language: *const TSLanguage) -> *const
 /// # Safety
 ///
 /// None: this does not look at the language.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_delete(_language: *const TSLanguage) {}
 
 /// `ts_language_is_parseable`. Whether the language has a lexer. Not if it is
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn ts_language_delete(_language: *const TSLanguage) {}
 /// # Safety
 ///
 /// The language is null or valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_is_parseable(language: *const TSLanguage) -> bool {
     !language.is_null() && field!(language, lex_fn).is_some()
 }
@@ -282,7 +282,7 @@ pub unsafe extern "C" fn ts_language_is_parseable(language: *const TSLanguage) -
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_count(language: *const TSLanguage) -> u32 {
     symbol_count(lang!(language))
 }
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn ts_language_symbol_count(language: *const TSLanguage) -
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_state_count(language: *const TSLanguage) -> u32 {
     field!(language, state_count)
 }
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn ts_language_state_count(language: *const TSLanguage) ->
 /// # Safety
 ///
 /// The language is valid. The length can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_supertypes(
     language: *const TSLanguage,
     length: *mut u32,
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn ts_language_supertypes(
 /// # Safety
 ///
 /// The language is valid. The length can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_subtypes(
     language: *const TSLanguage,
     supertype: TSSymbol,
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn ts_language_subtypes(
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_abi_version(language: *const TSLanguage) -> u32 {
     field!(language, abi_version)
 }
@@ -364,7 +364,7 @@ pub unsafe extern "C" fn ts_language_abi_version(language: *const TSLanguage) ->
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_metadata(
     language: *const TSLanguage,
 ) -> *const TSLanguageMetadata {
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn ts_language_metadata(
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_name(language: *const TSLanguage) -> *const c_char {
     if has_supertypes(lang!(language)) {
         field!(language, name)
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn ts_language_name(language: *const TSLanguage) -> *const
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_count(language: *const TSLanguage) -> u32 {
     field!(language, field_count)
 }
@@ -405,7 +405,7 @@ pub unsafe extern "C" fn ts_language_field_count(language: *const TSLanguage) ->
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_name(
     language: *const TSLanguage,
     symbol: TSSymbol,
@@ -420,7 +420,7 @@ pub unsafe extern "C" fn ts_language_symbol_name(
 ///
 /// The language is valid. The name has at least this length, or ends with a
 /// zero.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_for_name(
     language: *const TSLanguage,
     name: *const c_char,
@@ -452,7 +452,7 @@ pub unsafe extern "C" fn ts_language_symbol_for_name(
 ///
 /// The language is valid. The symbol is one of the language, or the one for an
 /// error.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_type(
     language: *const TSLanguage,
     symbol: TSSymbol,
@@ -472,7 +472,7 @@ pub unsafe extern "C" fn ts_language_symbol_type(
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_name_for_id(
     language: *const TSLanguage,
     field: TSFieldId,
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn ts_language_field_name_for_id(
 ///
 /// The language is valid. The name has at least this length, or ends with a
 /// zero.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_id_for_name(
     language: *const TSLanguage,
     name: *const c_char,
@@ -524,7 +524,7 @@ pub unsafe extern "C" fn ts_language_field_id_for_name(
 /// # Safety
 ///
 /// The language is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_next_state(
     language: *const TSLanguage,
     state: TSStateId,
@@ -539,7 +539,7 @@ pub unsafe extern "C" fn ts_language_next_state(
 /// # Safety
 ///
 /// The language is valid. It stays so for as long as the iterator is in use.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_new(
     language: *const TSLanguage,
     state: TSStateId,
@@ -556,7 +556,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_new(
 /// # Safety
 ///
 /// The iterator is null, or from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_delete(iterator: *mut LookaheadIterator) {
     if !iterator.is_null() {
         // SAFETY: `ts_lookahead_iterator_new` made it.
@@ -570,7 +570,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_delete(iterator: *mut LookaheadIt
 /// # Safety
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_reset_state(
     iterator: *mut LookaheadIterator,
     state: TSStateId,
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_reset_state(
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted. The
 /// language is valid, and stays so for as long as the iterator is in use.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_reset(
     iterator: *mut LookaheadIterator,
     language: *const TSLanguage,
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_reset(
 /// # Safety
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_language(
     iterator: *const LookaheadIterator,
 ) -> *const TSLanguage {
@@ -619,7 +619,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_language(
 /// # Safety
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_next(iterator: *mut LookaheadIterator) -> bool {
     // SAFETY: see above.
     unsafe { &mut *iterator }.advance()
@@ -630,7 +630,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_next(iterator: *mut LookaheadIter
 /// # Safety
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol(
     iterator: *const LookaheadIterator,
 ) -> TSSymbol {
@@ -644,7 +644,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol(
 /// # Safety
 ///
 /// The iterator is from `ts_lookahead_iterator_new` and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol_name(
     iterator: *const LookaheadIterator,
 ) -> *const c_char {
@@ -665,7 +665,7 @@ pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol_name(
 /// # Safety
 ///
 /// None: this does not look at the language.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_is_wasm(_language: *const TSLanguage) -> bool {
     false
 }
@@ -675,5 +675,5 @@ pub unsafe extern "C" fn ts_language_is_wasm(_language: *const TSLanguage) -> bo
 /// # Safety
 ///
 /// None: this does not look at the store.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_wasm_store_delete(_store: *mut c_void) {}

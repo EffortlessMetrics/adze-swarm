@@ -10,7 +10,7 @@ Changes for the release after 0.10.0.
 
 - The new experimental crate `adze-engine` runs the parsers that Tree-sitter
   generates. It has the C functions of Tree-sitter 0.27.3 and can be linked in the
-  place of `libtree-sitter` with the feature `capi`. In this repository it is
+  place of `libtree-sitter` with `--cfg adze_engine_capi`. In this repository it is
   compared with the C library for JSON only. By default a tree after an edit is the
   one of a fresh parse; `ts_parser_set_exact_reuse` gives C's own. See its
   [README](./engine/README.md) (#876).

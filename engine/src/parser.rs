@@ -3884,7 +3884,7 @@ fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<(Subtree, b
 // caller does not use the parser from two threads at a time.
 
 /// `ts_parser_new`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub extern "C" fn ts_parser_new() -> *mut TSParser {
     Box::into_raw(Box::new(TSParser::new()))
 }
@@ -3894,7 +3894,7 @@ pub extern "C" fn ts_parser_new() -> *mut TSParser {
 /// # Safety
 ///
 /// The parser comes from [`ts_parser_new`] or is null. Nobody uses it again.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_delete(self_: *mut TSParser) {
     if !self_.is_null() {
         // SAFETY: see above.
@@ -3908,7 +3908,7 @@ pub unsafe extern "C" fn ts_parser_delete(self_: *mut TSParser) {
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_exact_reuse(self_: *mut TSParser, exact: bool) {
     // SAFETY: see above.
     unsafe { &mut *self_ }.set_exact_reuse(exact);
@@ -3919,7 +3919,7 @@ pub unsafe extern "C" fn ts_parser_set_exact_reuse(self_: *mut TSParser, exact: 
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_language(self_: *const TSParser) -> *const TSLanguage {
     // SAFETY: see above.
     (unsafe { &*self_ }.language.as_ref()).map_or(null(), |tables| tables.as_ptr())
@@ -3931,7 +3931,7 @@ pub unsafe extern "C" fn ts_parser_language(self_: *const TSParser) -> *const TS
 ///
 /// The parser is valid. The language is null or valid as long as the parser and
 /// its trees.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_language(
     self_: *mut TSParser,
     language: *const TSLanguage,
@@ -3966,7 +3966,7 @@ pub unsafe extern "C" fn ts_parser_set_language(
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_logger(self_: *const TSParser) -> TSLogger {
     // SAFETY: see above.
     unsafe { &*self_ }.lexer.logger
@@ -3977,7 +3977,7 @@ pub unsafe extern "C" fn ts_parser_logger(self_: *const TSParser) -> TSLogger {
 /// # Safety
 ///
 /// The parser is valid, and the logger stays valid until another one is set.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_logger(self_: *mut TSParser, logger: TSLogger) {
     // SAFETY: see above.
     unsafe { &mut *self_ }.lexer.set_logger(logger);
@@ -3990,7 +3990,7 @@ pub unsafe extern "C" fn ts_parser_set_logger(self_: *mut TSParser, logger: TSLo
 ///
 /// The parser is valid. The file is open and nobody else closes it, or the
 /// number is negative.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_print_dot_graphs(self_: *mut TSParser, fd: Fd) {
     let _ = self_;
     #[cfg(unix)]
@@ -4008,7 +4008,7 @@ pub unsafe extern "C" fn ts_parser_print_dot_graphs(self_: *mut TSParser, fd: Fd
 /// # Safety
 ///
 /// The parser is valid, and `ranges` leads to `count` ranges.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_included_ranges(
     self_: *mut TSParser,
     ranges: *const TSRange,
@@ -4029,7 +4029,7 @@ pub unsafe extern "C" fn ts_parser_set_included_ranges(
 /// # Safety
 ///
 /// The parser is valid, and `count` can be written to.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_included_ranges(
     self_: *const TSParser,
     count: *mut u32,
@@ -4047,7 +4047,7 @@ pub unsafe extern "C" fn ts_parser_included_ranges(
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_reset(self_: *mut TSParser) {
     // SAFETY: see above.
     unsafe { &mut *self_ }.reset();
@@ -4059,7 +4059,7 @@ pub unsafe extern "C" fn ts_parser_reset(self_: *mut TSParser) {
 ///
 /// The parser is valid, `old_tree` is null or valid, and the functions of the
 /// input give valid text.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_parse(
     self_: *mut TSParser,
     old_tree: *const TSTree,
@@ -4077,7 +4077,7 @@ pub unsafe extern "C" fn ts_parser_parse(
 /// # Safety
 ///
 /// As for [`ts_parser_parse`], and the callback can be called.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_parse_with_options(
     self_: *mut TSParser,
     old_tree: *const TSTree,
@@ -4100,7 +4100,7 @@ pub unsafe extern "C" fn ts_parser_parse_with_options(
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_set_wasm_store(self_: *mut TSParser, store: *mut c_void) {
     // SAFETY: see above.
     unsafe { &mut *self_ }.wasm_store = store;
@@ -4111,7 +4111,7 @@ pub unsafe extern "C" fn ts_parser_set_wasm_store(self_: *mut TSParser, store: *
 /// # Safety
 ///
 /// The parser is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_take_wasm_store(self_: *mut TSParser) -> *mut c_void {
     // SAFETY: see above.
     std::mem::replace(&mut unsafe { &mut *self_ }.wasm_store, null_mut())
@@ -4160,7 +4160,7 @@ unsafe extern "C" fn read_string(
 /// # Safety
 ///
 /// As for [`ts_parser_parse`], and `string` has `length` bytes.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_parse_string(
     self_: *mut TSParser,
     old_tree: *const TSTree,
@@ -4176,7 +4176,7 @@ pub unsafe extern "C" fn ts_parser_parse_string(
 /// # Safety
 ///
 /// As for [`ts_parser_parse_string`].
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_parser_parse_string_encoding(
     self_: *mut TSParser,
     old_tree: *const TSTree,

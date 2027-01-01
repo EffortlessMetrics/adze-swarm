@@ -581,7 +581,7 @@ macro_rules! with {
 /// # Safety
 ///
 /// None: every node will do.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_byte(node: TSNode) -> u32 {
     let [bytes, ..] = node.context;
     bytes
@@ -592,7 +592,7 @@ pub unsafe extern "C" fn ts_node_start_byte(node: TSNode) -> u32 {
 /// # Safety
 ///
 /// None: every node will do.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_point(node: TSNode) -> TSPoint {
     let [_, row, column, _] = node.context;
     TSPoint { row, column }
@@ -603,7 +603,7 @@ pub unsafe extern "C" fn ts_node_start_point(node: TSNode) -> TSPoint {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_end_byte(node: TSNode) -> u32 {
     with!(node, node.end_byte())
 }
@@ -613,7 +613,7 @@ pub unsafe extern "C" fn ts_node_end_byte(node: TSNode) -> u32 {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_end_point(node: TSNode) -> TSPoint {
     with!(node, node.end().extent)
 }
@@ -623,7 +623,7 @@ pub unsafe extern "C" fn ts_node_end_point(node: TSNode) -> TSPoint {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_symbol(node: TSNode) -> TSSymbol {
     with!(node, node.language().public_symbol(node.symbol()))
 }
@@ -633,7 +633,7 @@ pub unsafe extern "C" fn ts_node_symbol(node: TSNode) -> TSSymbol {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_type(node: TSNode) -> *const c_char {
     with!(node, symbol_name(node.language(), node.symbol()))
 }
@@ -643,7 +643,7 @@ pub unsafe extern "C" fn ts_node_type(node: TSNode) -> *const c_char {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_language(node: TSNode) -> *const TSLanguage {
     with!(node, node.tree.language)
 }
@@ -653,7 +653,7 @@ pub unsafe extern "C" fn ts_node_language(node: TSNode) -> *const TSLanguage {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_grammar_symbol(node: TSNode) -> TSSymbol {
     with!(node, node.subtree.symbol())
 }
@@ -664,7 +664,7 @@ pub unsafe extern "C" fn ts_node_grammar_symbol(node: TSNode) -> TSSymbol {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_grammar_type(node: TSNode) -> *const c_char {
     with!(node, symbol_name(node.language(), node.subtree.symbol()))
 }
@@ -675,7 +675,7 @@ pub unsafe extern "C" fn ts_node_grammar_type(node: TSNode) -> *const c_char {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_string(node: TSNode) -> *mut c_char {
     with!(node, {
         let language = node.language();
@@ -690,7 +690,7 @@ pub unsafe extern "C" fn ts_node_string(node: TSNode) -> *mut c_char {
 /// # Safety
 ///
 /// None: every node will do.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_eq(node: TSNode, other: TSNode) -> bool {
     node.tree == other.tree && node.id == other.id
 }
@@ -700,7 +700,7 @@ pub unsafe extern "C" fn ts_node_eq(node: TSNode, other: TSNode) -> bool {
 /// # Safety
 ///
 /// None: every node will do.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_null(node: TSNode) -> bool {
     node.id.is_null()
 }
@@ -710,7 +710,7 @@ pub unsafe extern "C" fn ts_node_is_null(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_extra(node: TSNode) -> bool {
     with!(node, node.subtree.is_extra())
 }
@@ -721,7 +721,7 @@ pub unsafe extern "C" fn ts_node_is_extra(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_named(node: TSNode) -> bool {
     with!(
         node,
@@ -738,7 +738,7 @@ pub unsafe extern "C" fn ts_node_is_named(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_missing(node: TSNode) -> bool {
     with!(node, node.subtree.is_missing())
 }
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn ts_node_is_missing(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_has_changes(node: TSNode) -> bool {
     with!(node, node.subtree.has_changes())
 }
@@ -758,7 +758,7 @@ pub unsafe extern "C" fn ts_node_has_changes(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_has_error(node: TSNode) -> bool {
     with!(node, node.is_error() || node.subtree.error_cost() > 0)
 }
@@ -768,7 +768,7 @@ pub unsafe extern "C" fn ts_node_has_error(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_is_error(node: TSNode) -> bool {
     with!(node, node.is_error())
 }
@@ -779,7 +779,7 @@ pub unsafe extern "C" fn ts_node_is_error(node: TSNode) -> bool {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_count(node: TSNode) -> u32 {
     with!(
         node,
@@ -792,7 +792,7 @@ pub unsafe extern "C" fn ts_node_descendant_count(node: TSNode) -> u32 {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_parse_state(node: TSNode) -> TSStateId {
     with!(node, node.subtree.parse_state())
 }
@@ -802,7 +802,7 @@ pub unsafe extern "C" fn ts_node_parse_state(node: TSNode) -> TSStateId {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_parse_state(node: TSNode) -> TSStateId {
     with!(
         node,
@@ -818,7 +818,7 @@ pub unsafe extern "C" fn ts_node_next_parse_state(node: TSNode) -> TSStateId {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_parent(node: TSNode) -> TSNode {
     with!(node, or_null(node.parent()))
 }
@@ -829,7 +829,7 @@ pub unsafe extern "C" fn ts_node_parent(node: TSNode) -> TSNode {
 /// # Safety
 ///
 /// Both nodes are not null and of the same tree, which is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_with_descendant(node: TSNode, descendant: TSNode) -> TSNode {
     with!(
         node,
@@ -842,7 +842,7 @@ pub unsafe extern "C" fn ts_node_child_with_descendant(node: TSNode, descendant:
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child(node: TSNode, child_index: u32) -> TSNode {
     with!(node, or_null(node.child(child_index, true)))
 }
@@ -852,7 +852,7 @@ pub unsafe extern "C" fn ts_node_child(node: TSNode, child_index: u32) -> TSNode
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_child(node: TSNode, child_index: u32) -> TSNode {
     with!(node, or_null(node.child(child_index, false)))
 }
@@ -863,7 +863,7 @@ pub unsafe extern "C" fn ts_node_named_child(node: TSNode, child_index: u32) -> 
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_by_field_id(node: TSNode, field_id: TSFieldId) -> TSNode {
     with!(node, or_null(node.child_by_field_id(field_id)))
 }
@@ -875,7 +875,7 @@ pub unsafe extern "C" fn ts_node_child_by_field_id(node: TSNode, field_id: TSFie
 ///
 /// The node is not null, and its tree is alive. The name has at least this
 /// length, or ends with a zero.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_by_field_name(
     node: TSNode,
     name: *const c_char,
@@ -894,7 +894,7 @@ pub unsafe extern "C" fn ts_node_child_by_field_name(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_field_name_for_child(
     node: TSNode,
     child_index: u32,
@@ -908,7 +908,7 @@ pub unsafe extern "C" fn ts_node_field_name_for_child(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_field_name_for_named_child(
     node: TSNode,
     named_child_index: u32,
@@ -921,7 +921,7 @@ pub unsafe extern "C" fn ts_node_field_name_for_named_child(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_child_count(node: TSNode) -> u32 {
     with!(node, node.subtree.visible_child_count())
 }
@@ -931,7 +931,7 @@ pub unsafe extern "C" fn ts_node_child_count(node: TSNode) -> u32 {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_child_count(node: TSNode) -> u32 {
     with!(node, node.subtree.named_child_count())
 }
@@ -941,7 +941,7 @@ pub unsafe extern "C" fn ts_node_named_child_count(node: TSNode) -> u32 {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.next_sibling(true)))
 }
@@ -951,7 +951,7 @@ pub unsafe extern "C" fn ts_node_next_sibling(node: TSNode) -> TSNode {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_next_named_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.next_sibling(false)))
 }
@@ -961,7 +961,7 @@ pub unsafe extern "C" fn ts_node_next_named_sibling(node: TSNode) -> TSNode {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_prev_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.prev_sibling(true)))
 }
@@ -972,7 +972,7 @@ pub unsafe extern "C" fn ts_node_prev_sibling(node: TSNode) -> TSNode {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_prev_named_sibling(node: TSNode) -> TSNode {
     with!(node, or_null(node.prev_sibling(false)))
 }
@@ -983,7 +983,7 @@ pub unsafe extern "C" fn ts_node_prev_named_sibling(node: TSNode) -> TSNode {
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_first_child_for_byte(node: TSNode, byte: u32) -> TSNode {
     with!(node, or_null(node.first_child_for_byte(byte, true)))
 }
@@ -994,7 +994,7 @@ pub unsafe extern "C" fn ts_node_first_child_for_byte(node: TSNode, byte: u32) -
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_first_named_child_for_byte(node: TSNode, byte: u32) -> TSNode {
     with!(node, or_null(node.first_child_for_byte(byte, false)))
 }
@@ -1005,7 +1005,7 @@ pub unsafe extern "C" fn ts_node_first_named_child_for_byte(node: TSNode, byte: 
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_for_byte_range(
     node: TSNode,
     start: u32,
@@ -1023,7 +1023,7 @@ pub unsafe extern "C" fn ts_node_descendant_for_byte_range(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_descendant_for_point_range(
     node: TSNode,
     start: TSPoint,
@@ -1041,7 +1041,7 @@ pub unsafe extern "C" fn ts_node_descendant_for_point_range(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_descendant_for_byte_range(
     node: TSNode,
     start: u32,
@@ -1059,7 +1059,7 @@ pub unsafe extern "C" fn ts_node_named_descendant_for_byte_range(
 /// # Safety
 ///
 /// The node is not null, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_named_descendant_for_point_range(
     node: TSNode,
     start: TSPoint,
@@ -1077,7 +1077,7 @@ pub unsafe extern "C" fn ts_node_named_descendant_for_point_range(
 /// # Safety
 ///
 /// Both pointers are valid, and nobody else uses the node.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_edit(node: *mut TSNode, edit: *const TSInputEdit) {
     // SAFETY: see above.
     let (context, edit) = unsafe { (&mut (*node).context, &*edit) };
@@ -1091,7 +1091,7 @@ pub unsafe extern "C" fn ts_node_edit(node: *mut TSNode, edit: *const TSInputEdi
 /// # Safety
 ///
 /// All pointers are valid, and nobody else uses the place.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_point_edit(
     point: *mut TSPoint,
     byte: *mut u32,

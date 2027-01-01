@@ -12,11 +12,11 @@ directly only if you can check the results for your grammar.
 
 ## Use it in place of the C library
 
-Build the shared and the static library with the feature `capi`, which exports
-the functions of `tree_sitter/api.h` under their C names:
+Build the shared and the static library with the switch `adze_engine_capi`, which
+exports the functions of `tree_sitter/api.h` under their C names:
 
 ```sh
-cargo build --release -p adze-engine --features capi
+cargo rustc --release -p adze-engine --lib -- --cfg adze_engine_capi
 ```
 
 This writes `libadze_engine.so` and `libadze_engine.a` to `target/release` (on
@@ -35,15 +35,16 @@ With the static library, name the file instead of `-ladze_engine`:
 cc app.c parser.c -I tree-sitter/include target/release/libadze_engine.a -o app
 ```
 
-Never link both libraries into one program with `capi`, because they have the
-same symbols. Nodes, trees, queries and cursors of one library have no meaning
+Never link a library with this switch and `libtree-sitter` into one program,
+because they have the same symbols. That is also why it is no Cargo feature:
+`--all-features` would export the names beside the `tree-sitter` crate. Nodes, trees, queries and cursors of one library have no meaning
 for the other.
 
 ## Use it from Rust
 
 The functions are also there as `unsafe` Rust functions, by module: `parser`,
 `tree`, `node`, `cursor`, `query` and `language_api`. The types are in `abi`.
-Leave `capi` off, and the crate can live next to the `tree-sitter` crate.
+Without `adze_engine_capi` the crate can live next to the `tree-sitter` crate.
 
 ```rust
 use adze_engine::{node::*, parser::*, tree::*};

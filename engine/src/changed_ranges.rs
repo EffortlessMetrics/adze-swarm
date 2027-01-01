@@ -125,7 +125,7 @@ pub(crate) fn edit_range(range: &mut TSRange, edit: &TSInputEdit) {
 /// # Safety
 ///
 /// Both pointers are valid, and nobody else uses the range.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_range_edit(range: *mut TSRange, edit: *const TSInputEdit) {
     // SAFETY: see above.
     unsafe { edit_range(&mut *range, &*edit) };

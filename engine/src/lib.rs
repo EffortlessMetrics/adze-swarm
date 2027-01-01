@@ -11,7 +11,7 @@
 //!   array. Linked stack nodes exist only where several readings are open.
 //! - The rows of the parse table are unpacked once, when a state is first used.
 //!
-//! With the feature `capi` the crate exports Tree-sitter's C functions, and the
+//! With `--cfg adze_engine_capi` the crate exports Tree-sitter's C functions, and the
 //! shared library can stand in for `libtree-sitter`.
 //!
 //! The algorithms follow Tree-sitter 0.27.3 by Max Brunsfeld and contributors,

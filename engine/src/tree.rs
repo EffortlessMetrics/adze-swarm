@@ -245,7 +245,7 @@ pub(crate) fn subtree_edit(root: &mut Subtree, edit: &TSInputEdit, arena: &mut A
 /// # Safety
 ///
 /// The tree is from this library and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_copy(tree: *const TSTree) -> *mut TSTree {
     // SAFETY: see above.
     unsafe { &*tree }.copy().into_raw()
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn ts_tree_copy(tree: *const TSTree) -> *mut TSTree {
 ///
 /// The tree is null, or from this library and not deleted. Nobody uses it, its
 /// nodes or its cursors afterwards.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_delete(tree: *mut TSTree) {
     if !tree.is_null() {
         // SAFETY: `TSTree::into_raw` made it.
@@ -270,7 +270,7 @@ pub unsafe extern "C" fn ts_tree_delete(tree: *mut TSTree) {
 /// # Safety
 ///
 /// The tree is from this library and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_root_node(tree: *const TSTree) -> TSNode {
     // SAFETY: see above.
     unsafe { ts_tree_root_node_with_offset(tree, 0, TSPoint::default()) }
@@ -281,7 +281,7 @@ pub unsafe extern "C" fn ts_tree_root_node(tree: *const TSTree) -> TSNode {
 /// # Safety
 ///
 /// The tree is from this library and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_root_node_with_offset(
     tree: *const TSTree,
     offset_bytes: u32,
@@ -301,7 +301,7 @@ pub unsafe extern "C" fn ts_tree_root_node_with_offset(
 /// # Safety
 ///
 /// The tree is from this library and not deleted.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_language(tree: *const TSTree) -> *const TSLanguage {
     // SAFETY: see above.
     unsafe { (*tree).language }
@@ -314,7 +314,7 @@ pub unsafe extern "C" fn ts_tree_language(tree: *const TSTree) -> *const TSLangu
 ///
 /// The tree is from this library and not deleted. Nobody else uses it or its
 /// nodes meanwhile. The edit is valid.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_edit(tree: *mut TSTree, edit: *const TSInputEdit) {
     // SAFETY: see above.
     unsafe { (*tree).edit(&*edit) };
@@ -326,7 +326,7 @@ pub unsafe extern "C" fn ts_tree_edit(tree: *mut TSTree, edit: *const TSInputEdi
 /// # Safety
 ///
 /// The tree is from this library and not deleted. The length can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_included_ranges(
     tree: *const TSTree,
     length: *mut u32,
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn ts_tree_included_ranges(
 ///
 /// The trees are from this library and not deleted. They have the same
 /// language. The length can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_get_changed_ranges(
     old_tree: *const TSTree,
     new_tree: *const TSTree,
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn ts_tree_get_changed_ranges(
 /// # Safety
 ///
 /// The tree is from this library and not deleted. The file is open for writing.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_print_dot_graph(tree: *const TSTree, file: Fd) {
     // SAFETY: see above.
     let tree = unsafe { &*tree };

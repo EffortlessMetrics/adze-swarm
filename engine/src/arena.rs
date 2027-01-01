@@ -360,7 +360,7 @@ pub fn free_spare_memory() {
 }
 
 /// Not in Tree-sitter: see [`free_spare_memory`].
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub extern "C" fn ts_free_spare_memory() {
     free_spare_memory();
 }

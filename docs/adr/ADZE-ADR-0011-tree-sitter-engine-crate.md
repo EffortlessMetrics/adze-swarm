@@ -12,7 +12,7 @@ Linked issues: #876
 `adze-engine` in `engine/` is a published crate of its own, with an
 experimental support tier. It runs the tables of Tree-sitter grammars, is meant
 to give the trees that Tree-sitter 0.27.3 gives, and can export Tree-sitter's C
-functions with the feature `capi`.
+functions with `--cfg adze_engine_capi`.
 
 It is a public crate in `policy/package-boundary.toml`. It is not one of the
 support crates of [ADZE-ADR-0005](ADZE-ADR-0005-durable-published-support-crates.md).

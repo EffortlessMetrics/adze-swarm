@@ -1599,7 +1599,7 @@ fn compare_nodes(left: &TSNode, right: &TSNode) -> std::cmp::Ordering {
 }
 
 /// `ts_query_cursor_new`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub extern "C" fn ts_query_cursor_new() -> *mut TSQueryCursor {
     Box::into_raw(Box::new(TSQueryCursor::new()))
 }
@@ -1610,7 +1610,7 @@ pub extern "C" fn ts_query_cursor_new() -> *mut TSQueryCursor {
 ///
 /// The pointer is null or comes from `ts_query_cursor_new`, and nobody uses the
 /// cursor any more.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_delete(self_: *mut TSQueryCursor) {
     if !self_.is_null() {
         // SAFETY: see above.
@@ -1624,7 +1624,7 @@ pub unsafe extern "C" fn ts_query_cursor_delete(self_: *mut TSQueryCursor) {
 ///
 /// The first pointer is null or leads to a cursor that nobody else uses. The
 /// query and the tree of the node stay valid while the cursor runs.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_exec(
     self_: *mut TSQueryCursor,
     query: *const TSQuery,
@@ -1644,7 +1644,7 @@ pub unsafe extern "C" fn ts_query_cursor_exec(
 ///
 /// As for [`ts_query_cursor_exec`]. The options are null or stay valid while
 /// the cursor runs.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_exec_with_options(
     self_: *mut TSQueryCursor,
     query: *const TSQuery,
@@ -1667,7 +1667,7 @@ pub unsafe extern "C" fn ts_query_cursor_exec_with_options(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_did_exceed_match_limit(
     self_: *const TSQueryCursor,
 ) -> bool {
@@ -1680,7 +1680,7 @@ pub unsafe extern "C" fn ts_query_cursor_did_exceed_match_limit(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_match_limit(self_: *const TSQueryCursor) -> u32 {
     // SAFETY: see above.
     unsafe { self_.as_ref() }.map_or(u32::MAX, |cursor| cursor.pool.limit)
@@ -1691,7 +1691,7 @@ pub unsafe extern "C" fn ts_query_cursor_match_limit(self_: *const TSQueryCursor
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_match_limit(self_: *mut TSQueryCursor, limit: u32) {
     // SAFETY: see above.
     if let Some(cursor) = unsafe { self_.as_mut() } {
@@ -1748,7 +1748,7 @@ unsafe fn set_point_range(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_byte_range(
     self_: *mut TSQueryCursor,
     start_byte: u32,
@@ -1763,7 +1763,7 @@ pub unsafe extern "C" fn ts_query_cursor_set_byte_range(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_point_range(
     self_: *mut TSQueryCursor,
     start_point: TSPoint,
@@ -1778,7 +1778,7 @@ pub unsafe extern "C" fn ts_query_cursor_set_point_range(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_containing_byte_range(
     self_: *mut TSQueryCursor,
     start_byte: u32,
@@ -1793,7 +1793,7 @@ pub unsafe extern "C" fn ts_query_cursor_set_containing_byte_range(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_containing_point_range(
     self_: *mut TSQueryCursor,
     start_point: TSPoint,
@@ -1809,7 +1809,7 @@ pub unsafe extern "C" fn ts_query_cursor_set_containing_point_range(
 ///
 /// The first pointer is null or leads to a cursor that nobody else uses.
 /// `match_` can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_next_match(
     self_: *mut TSQueryCursor,
     match_: *mut TSQueryMatch,
@@ -1829,7 +1829,7 @@ pub unsafe extern "C" fn ts_query_cursor_next_match(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_remove_match(self_: *mut TSQueryCursor, match_id: u32) {
     // SAFETY: see above.
     if let Some(cursor) = unsafe { self_.as_mut() } {
@@ -1842,7 +1842,7 @@ pub unsafe extern "C" fn ts_query_cursor_remove_match(self_: *mut TSQueryCursor,
 /// # Safety
 ///
 /// As for [`ts_query_cursor_next_match`]. `capture_index` can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_next_capture(
     self_: *mut TSQueryCursor,
     match_: *mut TSQueryMatch,
@@ -1864,7 +1864,7 @@ pub unsafe extern "C" fn ts_query_cursor_next_capture(
 /// # Safety
 ///
 /// The pointer is null or leads to a cursor that nobody else uses.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_cursor_set_max_start_depth(
     self_: *mut TSQueryCursor,
     max_start_depth: u32,

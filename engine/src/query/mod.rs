@@ -523,7 +523,7 @@ unsafe fn store<T>(target: *mut T, value: T) {
 ///
 /// `language` is null or valid for as long as the query is in use. `source`
 /// has `length` bytes. The other pointers can be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_new(
     language: *const TSLanguage,
     source: *const c_char,
@@ -567,7 +567,7 @@ pub unsafe extern "C" fn ts_query_new(
 ///
 /// The pointer is null or comes from `ts_query_new` or `ts_query_copy`, and
 /// nobody uses the query any more.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_delete(self_: *mut TSQuery) {
     if !self_.is_null() {
         // SAFETY: see above.
@@ -580,7 +580,7 @@ pub unsafe extern "C" fn ts_query_delete(self_: *mut TSQuery) {
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_copy(self_: *const TSQuery) -> *mut TSQuery {
     // SAFETY: see above.
     unsafe { query(self_) }.map_or(null_mut(), |query| Box::into_raw(Box::new(query.clone())))
@@ -591,7 +591,7 @@ pub unsafe extern "C" fn ts_query_copy(self_: *const TSQuery) -> *mut TSQuery {
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_pattern_count(self_: *const TSQuery) -> u32 {
     // SAFETY: see above.
     unsafe { query(self_) }.map_or(0, |query| query.patterns.len() as u32)
@@ -602,7 +602,7 @@ pub unsafe extern "C" fn ts_query_pattern_count(self_: *const TSQuery) -> u32 {
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_capture_count(self_: *const TSQuery) -> u32 {
     // SAFETY: see above.
     unsafe { query(self_) }.map_or(0, |query| query.captures.len())
@@ -613,7 +613,7 @@ pub unsafe extern "C" fn ts_query_capture_count(self_: *const TSQuery) -> u32 {
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_string_count(self_: *const TSQuery) -> u32 {
     // SAFETY: see above.
     unsafe { query(self_) }.map_or(0, |query| query.predicate_values.len())
@@ -635,7 +635,7 @@ unsafe fn name(table: Option<&SymbolTable>, index: u32, length: *mut u32) -> *co
 ///
 /// The first pointer is null or leads to a valid query, and `length` can be
 /// written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_capture_name_for_id(
     self_: *const TSQuery,
     index: u32,
@@ -650,7 +650,7 @@ pub unsafe extern "C" fn ts_query_capture_name_for_id(
 /// # Safety
 ///
 /// As for [`ts_query_capture_name_for_id`].
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_string_value_for_id(
     self_: *const TSQuery,
     index: u32,
@@ -668,7 +668,7 @@ pub unsafe extern "C" fn ts_query_string_value_for_id(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_capture_quantifier_for_id(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -689,7 +689,7 @@ pub unsafe extern "C" fn ts_query_capture_quantifier_for_id(
 ///
 /// The first pointer is null or leads to a valid query, and `step_count` can
 /// be written.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_predicates_for_pattern(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -726,7 +726,7 @@ unsafe fn pattern(self_: *const TSQuery, index: u32) -> Option<Pattern> {
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_start_byte_for_pattern(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -740,7 +740,7 @@ pub unsafe extern "C" fn ts_query_start_byte_for_pattern(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_end_byte_for_pattern(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -754,7 +754,7 @@ pub unsafe extern "C" fn ts_query_end_byte_for_pattern(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_is_pattern_rooted(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -771,7 +771,7 @@ pub unsafe extern "C" fn ts_query_is_pattern_rooted(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_is_pattern_non_local(
     self_: *const TSQuery,
     pattern_index: u32,
@@ -785,7 +785,7 @@ pub unsafe extern "C" fn ts_query_is_pattern_non_local(
 /// # Safety
 ///
 /// The pointer is null or leads to a valid query.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_is_pattern_guaranteed_at_step(
     self_: *const TSQuery,
     byte_offset: u32,
@@ -807,7 +807,7 @@ pub unsafe extern "C" fn ts_query_is_pattern_guaranteed_at_step(
 ///
 /// The first pointer is null or leads to a valid query that nobody else uses
 /// meanwhile. `name` has `length` bytes.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_disable_capture(
     self_: *mut TSQuery,
     name: *const c_char,
@@ -836,7 +836,7 @@ pub unsafe extern "C" fn ts_query_disable_capture(
 ///
 /// The pointer is null or leads to a valid query that nobody else uses
 /// meanwhile.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_query_disable_pattern(self_: *mut TSQuery, pattern_index: u32) {
     // SAFETY: see above.
     if let Some(query) = unsafe { self_.as_mut() } {

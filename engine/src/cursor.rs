@@ -786,7 +786,7 @@ macro_rules! cursor {
 /// # Safety
 ///
 /// The node is not null. Its tree lives as long as the cursor is in use.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_new(node: TSNode) -> TSTreeCursor {
     TreeCursor::new(node).into_c()
 }
@@ -797,7 +797,7 @@ pub unsafe extern "C" fn ts_tree_cursor_new(node: TSNode) -> TSTreeCursor {
 /// # Safety
 ///
 /// The cursor is valid or all zeros. Nobody else uses it.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_delete(cursor: *mut TSTreeCursor) {
     // C leaves a cursor behind that can be deleted or reset again.
     *cursor!(mut cursor) = TreeCursor::empty(null(), 0);
@@ -809,7 +809,7 @@ pub unsafe extern "C" fn ts_tree_cursor_delete(cursor: *mut TSTreeCursor) {
 ///
 /// The cursor is valid or all zeros, and nobody else uses it. The node is not
 /// null, and its tree lives as long as the cursor is in use.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_reset(cursor: *mut TSTreeCursor, node: TSNode) {
     cursor!(mut cursor).reset(node);
 }
@@ -820,7 +820,7 @@ pub unsafe extern "C" fn ts_tree_cursor_reset(cursor: *mut TSTreeCursor, node: T
 ///
 /// The cursor is valid or all zeros, and nobody else uses it. The source is
 /// valid, and its tree lives as long as the cursor is in use.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_reset_to(
     cursor: *mut TSTreeCursor,
     source: *const TSTreeCursor,
@@ -836,7 +836,7 @@ pub unsafe extern "C" fn ts_tree_cursor_reset_to(
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_copy(cursor: *const TSTreeCursor) -> TSTreeCursor {
     let mut copy = TreeCursor::empty(null(), 0);
     copy.reset_to(cursor!(cursor));
@@ -848,7 +848,7 @@ pub unsafe extern "C" fn ts_tree_cursor_copy(cursor: *const TSTreeCursor) -> TST
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_current_node(cursor: *const TSTreeCursor) -> TSNode {
     cursor!(cursor).current_node()
 }
@@ -859,7 +859,7 @@ pub unsafe extern "C" fn ts_tree_cursor_current_node(cursor: *const TSTreeCursor
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_current_field_id(cursor: *const TSTreeCursor) -> TSFieldId {
     cursor!(cursor).current_field_id()
 }
@@ -870,7 +870,7 @@ pub unsafe extern "C" fn ts_tree_cursor_current_field_id(cursor: *const TSTreeCu
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_current_field_name(
     cursor: *const TSTreeCursor,
 ) -> *const c_char {
@@ -887,7 +887,7 @@ pub unsafe extern "C" fn ts_tree_cursor_current_field_name(
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_current_depth(cursor: *const TSTreeCursor) -> u32 {
     cursor!(cursor).current_depth()
 }
@@ -898,7 +898,7 @@ pub unsafe extern "C" fn ts_tree_cursor_current_depth(cursor: *const TSTreeCurso
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_current_descendant_index(
     cursor: *const TSTreeCursor,
 ) -> u32 {
@@ -912,7 +912,7 @@ pub unsafe extern "C" fn ts_tree_cursor_current_descendant_index(
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_parent(cursor: *mut TSTreeCursor) -> bool {
     cursor!(mut cursor).goto_parent()
 }
@@ -923,7 +923,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_parent(cursor: *mut TSTreeCursor) -
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_first_child(cursor: *mut TSTreeCursor) -> bool {
     cursor!(mut cursor).goto_first_child()
 }
@@ -934,7 +934,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_first_child(cursor: *mut TSTreeCurs
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_last_child(cursor: *mut TSTreeCursor) -> bool {
     cursor!(mut cursor).goto_last_child()
 }
@@ -945,7 +945,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_last_child(cursor: *mut TSTreeCurso
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_next_sibling(cursor: *mut TSTreeCursor) -> bool {
     cursor!(mut cursor).goto_next_sibling()
 }
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_next_sibling(cursor: *mut TSTreeCur
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_previous_sibling(cursor: *mut TSTreeCursor) -> bool {
     cursor!(mut cursor).goto_previous_sibling()
 }
@@ -967,7 +967,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_previous_sibling(cursor: *mut TSTre
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_descendant(
     cursor: *mut TSTreeCursor,
     goal_descendant_index: u32,
@@ -981,7 +981,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_descendant(
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_first_child_for_byte(
     cursor: *mut TSTreeCursor,
     goal_byte: u32,
@@ -995,7 +995,7 @@ pub unsafe extern "C" fn ts_tree_cursor_goto_first_child_for_byte(
 /// # Safety
 ///
 /// The cursor is valid, and its tree is alive. Nobody else uses the cursor.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_tree_cursor_goto_first_child_for_point(
     cursor: *mut TSTreeCursor,
     goal_point: TSPoint,

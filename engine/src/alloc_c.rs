@@ -22,22 +22,22 @@ pub type FreeFn = unsafe extern "C" fn(*mut c_void);
 
 // Scanners that are linked with this library use these names, as with C.
 /// The function in use for `malloc`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
 pub(crate) static ts_current_malloc: AtomicPtr<c_void> =
     AtomicPtr::new(malloc as MallocFn as *mut c_void);
 /// The function in use for `calloc`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
 pub(crate) static ts_current_calloc: AtomicPtr<c_void> =
     AtomicPtr::new(calloc as CallocFn as *mut c_void);
 /// The function in use for `realloc`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
 pub(crate) static ts_current_realloc: AtomicPtr<c_void> =
     AtomicPtr::new(realloc as ReallocFn as *mut c_void);
 /// The function in use for `free`.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 #[allow(non_upper_case_globals, reason = "the C name")]
 pub(crate) static ts_current_free: AtomicPtr<c_void> =
     AtomicPtr::new(free as FreeFn as *mut c_void);
@@ -48,7 +48,7 @@ pub(crate) static ts_current_free: AtomicPtr<c_void> =
 ///
 /// The functions work together like those of the C library. Memory from the
 /// allocator before must not be given to the new one.
-#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+#[cfg_attr(adze_engine_capi, unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_set_allocator(
     new_malloc: Option<MallocFn>,
     new_calloc: Option<CallocFn>,
