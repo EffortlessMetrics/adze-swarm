@@ -5,6 +5,7 @@ use crate::arena::{Arena, SharedArena};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
+use crate::memo::{self, Found, Memo, Probe};
 use crate::reuse::{ReusableNode, range_differences, ranges_intersect};
 use crate::stack::{ERROR_STATE, Stack, Version};
 use crate::subtree::*;
@@ -79,6 +80,14 @@ pub(crate) struct Pending {
     pub(crate) entry: TableEntry,
 }
 
+/// The mode without the external scanner.
+fn lex_only(mode: TSLexerMode) -> TSLexerMode {
+    TSLexerMode {
+        external_lex_state: 0,
+        ..mode
+    }
+}
+
 /// A parse stopped before its end, because the caller wants that or because
 /// the external scanner failed.
 pub(crate) struct Stopped;
@@ -104,6 +113,9 @@ pub struct TSParser {
     trailing_extras: Vec<Subtree>,
     trailing_extras2: Vec<Subtree>,
     pub(crate) token_cache: TokenCache,
+    memo: Memo,
+    /// Whether `memo` can be used for this text.
+    can_remember: bool,
     pub(crate) reusable_node: ReusableNode,
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
@@ -240,6 +252,8 @@ impl TSParser {
             trailing_extras: Vec::new(),
             trailing_extras2: Vec::new(),
             token_cache: TokenCache::default(),
+            memo: Memo::new(),
+            can_remember: false,
             reusable_node: ReusableNode::default(),
             scanner: None,
             scanner_buffer: Box::new([0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]),
@@ -508,6 +522,16 @@ impl TSParser {
         let mut lookahead_end = 0;
         // Length of the state of the scanner, and whether it changed.
         let mut external: Option<(usize, bool)> = None;
+        let mut probe = None;
+        // The same as `lookahead_end`, without what a scanner with data read.
+        let mut own_end = 0;
+        let has_pure_scanner = self.scanner_payload().is_null();
+        if self.can_remember && !error_mode && (mode.external_lex_state == 0 || has_pure_scanner) {
+            match self.remembered(language, parse_state, mode, start_position.bytes) {
+                Ok(token) => return token,
+                Err(missing) => probe = missing,
+            }
+        }
         self.lexer.reset(start_position);
         loop {
             let position = self.lexer.position();
@@ -546,11 +570,25 @@ impl TSParser {
                                 symbol_name(language, symbol)
                             );
                             found = false;
+                            // Another parse state could take it.
+                            probe = None;
                         }
                     }
                     if found {
                         external = Some((length, changed));
                         break;
+                    }
+                }
+                if self.can_remember && !error_mode && !called_get_column && !has_pure_scanner {
+                    match self.remembered(language, parse_state, lex_only(mode), position.bytes) {
+                        Ok(token) => {
+                            if let Some(token) =
+                                token.looking_ahead_to(lookahead_end, position.bytes)
+                            {
+                                return token;
+                            }
+                        }
+                        Err(missing) => probe = missing,
                     }
                 }
                 self.lexer.reset(position);
@@ -565,7 +603,10 @@ impl TSParser {
             );
             self.lexer.start();
             let found = self.call_lexer(language.lex_fn(), mode.lex_state);
-            lookahead_end = self.lexer.finish(lookahead_end);
+            own_end = self
+                .lexer
+                .finish(if has_pure_scanner { lookahead_end } else { 0 });
+            lookahead_end = own_end.max(lookahead_end);
             if found {
                 break;
             }
@@ -603,14 +644,28 @@ impl TSParser {
                 parse_state,
             )
         } else {
-            self.new_token(
+            let token = self.new_token(
                 language,
                 parse_state,
                 start_position,
                 lookahead_end,
                 called_get_column,
                 external,
-            )
+            );
+            if let (Some(probe), false) = (probe, error_mode || called_get_column)
+                && external.is_none()
+            {
+                let reach = own_end.wrapping_sub(start_position.bytes);
+                self.remember(
+                    language,
+                    &probe,
+                    start_position.bytes,
+                    mode.lex_state,
+                    token,
+                    reach,
+                );
+            }
+            token
         };
         if self.lexer.logger.log.is_some() {
             let name = symbol_name(language, result.symbol());
@@ -632,6 +687,83 @@ impl TSParser {
     }
 
     /// The end of `ts_parser__lex`: make the token that the lexer found.
+    /// The token at a position, if a token with the same text was there before.
+    #[inline]
+    fn remembered(
+        &self,
+        language: &Tables,
+        parse_state: TSStateId,
+        mode: TSLexerMode,
+        position: u32,
+    ) -> Result<Subtree, Option<Probe>> {
+        // At the start of the text there can be a byte order mark.
+        let Some(text) = (self.lexer.text_at(position, memo::MARGIN)).filter(|_| position > 0)
+        else {
+            return Err(None);
+        };
+        // SAFETY: the text is long enough.
+        match unsafe { (self.memo).find(text, mode.lex_state, mode.external_lex_state) } {
+            Found::Token(entry) => {
+                let keyword = entry.keyword_symbol;
+                let word = if keyword != 0
+                    && (language.has_actions(parse_state, keyword)
+                        || language.is_reserved_word(parse_state, keyword))
+                {
+                    entry.keyword
+                } else {
+                    entry.token
+                };
+                Ok(Subtree::from_template(word, parse_state))
+            }
+            Found::Missing(probe) => Err(Some(probe)),
+            Found::Unknown => Err(None),
+        }
+    }
+
+    /// Remember the token that [`Self::new_token`] has just made.
+    fn remember(
+        &mut self,
+        language: &Tables,
+        probe: &Probe,
+        start: u32,
+        lex_state: u16,
+        token: Subtree,
+        reach: u32,
+    ) {
+        if probe.has_newline() && token.padding().bytes < probe.space {
+            self.memo.set_newline_tokens(lex_state);
+            return;
+        }
+        let end = token.total_size().bytes;
+        let Some(mut template) = token.template(reach.wrapping_sub(end)) else {
+            return;
+        };
+        let word = language.keyword_capture_token();
+        // The lexer for keywords may have read more.
+        let reach = reach.max(
+            self.lexer
+                .position()
+                .bytes
+                .wrapping_add(1)
+                .wrapping_sub(start),
+        );
+        let mut keyword = None;
+        if token.is_keyword() {
+            let symbol = self.lexer.data.result_symbol;
+            if word > 255 || symbol > 255 {
+                return;
+            }
+            // SAFETY: an inline token is a value.
+            unsafe {
+                template = template.with_symbol(word, language.lang());
+                if self.lexer.token_end().bytes == start.wrapping_add(end) && symbol != 0 {
+                    keyword = Some((template.with_symbol(symbol, language.lang()), symbol));
+                }
+            }
+        }
+        self.memo.insert(probe, reach, template, keyword);
+    }
+
     fn new_token(
         &mut self,
         language: &Tables,
@@ -1760,6 +1892,8 @@ impl TSParser {
 
     /// `ts_parser__balance_subtree`.
     fn balance(&mut self, language: &Tables) -> Result<(), Stopped> {
+        // The caller of the callback can count the steps, so go everywhere then.
+        let must_count = self.options.progress_callback.is_some();
         // After a stop, go on where it was.
         if !self.canceled_balancing {
             self.balance_stack.clear();
@@ -1781,7 +1915,9 @@ impl TSParser {
             }
             self.balance_stack.pop();
             for &child in tree.children() {
-                self.push_to_balance(child);
+                if must_count || child.flags() & flag::UNBALANCED != 0 {
+                    self.push_to_balance(child);
+                }
             }
         }
         Ok(())
@@ -1890,6 +2026,7 @@ impl TSParser {
 
     /// The main loop of `ts_parser_parse`.
     fn run(&mut self, language: &Tables) -> Result<(), Stopped> {
+        self.can_remember = self.lexer.is_plain();
         let mut position = 0;
         let mut last_position = 0;
         while !self.canceled_balancing {
@@ -2067,18 +2204,23 @@ pub unsafe extern "C" fn ts_parser_set_language(
     // SAFETY: see above.
     let parser = unsafe { &mut *self_ };
     parser.reset();
-    // Kept until the end, for the next language may be the same.
-    let _old_language = parser.language.take();
+    let old_language = parser.language.take();
     if language.is_null() {
+        parser.memo.clear();
         return true;
     }
     // SAFETY: see above.
     let language = unsafe { Lang::new(language) };
     let versions = TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION..=TREE_SITTER_LANGUAGE_VERSION;
     if !versions.contains(&language.abi_version()) || language.lex_fn().is_none() {
+        parser.memo.clear();
         return false;
     }
-    parser.language = Some(Tables::of(language));
+    let tables = Tables::of(language);
+    if old_language.is_none_or(|old| !Arc::ptr_eq(&old, &tables)) {
+        parser.memo.clear();
+    }
+    parser.language = Some(tables);
     true
 }
 

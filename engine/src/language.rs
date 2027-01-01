@@ -47,10 +47,11 @@ macro_rules! field {
 }
 
 macro_rules! at {
-    ($pointer:expr, $index:expr) => {
+    ($pointer:expr, $index:expr) => {{
+        let (pointer, index) = ($pointer, $index);
         // SAFETY: the table is valid and long enough, see `Lang`.
-        unsafe { $pointer.add($index).read() }
-    };
+        unsafe { pointer.add(index).read() }
+    }};
 }
 
 impl Lang {

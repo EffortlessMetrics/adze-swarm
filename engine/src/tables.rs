@@ -93,7 +93,7 @@ impl Tables {
             .map(|symbol| {
                 let metadata = language.metadata(symbol as TSSymbol);
                 let visible = flag::VISIBLE * u16::from(metadata.visible);
-                (visible | flag::NAMED * u16::from(metadata.named)) as u8
+                (visible | (flag::NAMED * u16::from(metadata.named))) as u8
             })
             .collect();
         Self {

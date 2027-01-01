@@ -48,6 +48,9 @@ pub mod flag {
     pub const EXTERNAL_TOKENS: u16 = 1 << 10;
     /// The state of the external scanner is another one behind it.
     pub const SCANNER_STATE_CHANGE: u16 = 1 << 11;
+    /// This node, or one below it, is a repetition whose left side is deeper
+    /// than its right side by two or more.
+    pub const UNBALANCED: u16 = 1 << 12;
 }
 use flag::*;
 
@@ -420,8 +423,11 @@ impl Subtree {
             return None;
         }
         let header = self.header();
+        if header.child_count == 0 {
+            return None;
+        }
         // SAFETY: a node with children has this part.
-        (header.child_count > 0).then(|| unsafe { &header.detail.parent })
+        Some(unsafe { &header.detail.parent })
     }
 
     /// `ts_subtree_visible`.
@@ -613,9 +619,11 @@ impl Subtree {
             return None;
         }
         let header = self.header();
-        let from_scanner = header.child_count == 0 && header.flags & EXTERNAL_TOKENS != 0;
+        if header.child_count > 0 || header.flags & EXTERNAL_TOKENS == 0 {
+            return None;
+        }
         // SAFETY: a token of the external scanner has this part.
-        from_scanner.then(|| unsafe { &header.detail.scanner })
+        Some(unsafe { &header.detail.scanner })
     }
 
     /// `ts_subtree_external_scanner_state_eq`.
@@ -658,7 +666,7 @@ impl Subtree {
     #[inline]
     pub fn new_leaf(arena: &mut Arena, leaf: Leaf, metadata: TSSymbolMetadata) -> Self {
         let mut flags = leaf.flags;
-        flags |= VISIBLE * u16::from(metadata.visible) | NAMED * u16::from(metadata.named);
+        flags |= (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= EXTRA * u16::from(leaf.symbol == SYM_END);
         if leaf.symbol < 256
             && flags & (EXTERNAL_TOKENS | MISSING) == 0
@@ -685,6 +693,32 @@ impl Subtree {
                 | u64::from(leaf.padding.bytes) << 48
                 | u64::from(leaf.size.bytes) << 56,
         )
+    }
+
+    /// The word of an inline token with another lookahead, for
+    /// [`Self::from_template`]. None if the token is not inline.
+    pub(crate) fn template(self, lookahead_bytes: u32) -> Option<Self> {
+        (self.is_inline() && lookahead_bytes < 16)
+            .then(|| Self(self.0 & !(0xffff << 16 | 0xf << 44) | u64::from(lookahead_bytes) << 44))
+    }
+
+    /// This inline token, which begins at `start`, with a lookahead that goes
+    /// to `end` at least. None if it cannot be inline.
+    #[inline]
+    pub(crate) fn looking_ahead_to(self, end: u32, start: u32) -> Option<Self> {
+        let token_end = start.wrapping_add(self.total_size().bytes);
+        let lookahead = u64::from(end.saturating_sub(token_end));
+        let mine = self.0 >> 44 & 0xf;
+        if lookahead <= mine {
+            return Some(self);
+        }
+        (lookahead < 16).then(|| Self(self.0 ^ (mine ^ lookahead) << 44))
+    }
+
+    /// An inline token like another one.
+    #[inline]
+    pub(crate) fn from_template(template: Self, parse_state: TSStateId) -> Self {
+        Self(template.0 | u64::from(parse_state) << 16)
     }
 
     fn new_heap_leaf(arena: &mut Arena, flags: u16, leaf: &Leaf) -> Self {
@@ -746,7 +780,8 @@ impl Subtree {
         let header = (arena.alloc(HEADER_WORDS + children.len())).cast::<Header>();
         let metadata = language.metadata(symbol);
         let is_error = symbol == SYM_ERROR || symbol == SYM_ERROR_REPEAT;
-        let mut flags = VISIBLE * u16::from(metadata.visible) | NAMED * u16::from(metadata.named);
+        let mut flags =
+            (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= (FRAGILE_LEFT | FRAGILE_RIGHT) * u16::from(is_error);
         // SAFETY: the block has room for the header and the children, and
         // nobody else has it.
@@ -855,7 +890,7 @@ impl Subtree {
                 flags |= DEPENDS_ON_COLUMN;
             }
             row = entry.end.extent.row;
-            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS);
+            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED);
             error_cost |= u32::from(child_flags & MISSING);
             lookahead_end = lookahead_end.max(entry.end.bytes.wrapping_add(lookahead_bytes));
         }
@@ -865,6 +900,9 @@ impl Subtree {
         if entries.len() >= 2 && flags & (VISIBLE | NAMED) == 0 && first.tree.symbol() == symbol {
             let depths = (first.tree.repeat_depth(), last.tree.repeat_depth());
             parent.repeat_depth = depths.0.max(depths.1) + 1;
+            if depths.0 >= depths.1 + 2 {
+                flags |= UNBALANCED;
+            }
         }
         // SAFETY: the block has room for the header, and nobody else has it.
         unsafe {
@@ -900,8 +938,8 @@ impl Subtree {
         // from a child of its own child, so the children are other nodes.
         let (header, children) = unsafe { (self.header_mut(), self.children()) };
         let mut parent = Parent::default();
-        let mut flags =
-            header.flags & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE);
+        let mut flags = header.flags
+            & !(EXTERNAL_TOKENS | DEPENDS_ON_COLUMN | SCANNER_STATE_CHANGE | UNBALANCED);
         let is_error = header.symbol == SYM_ERROR || header.symbol == SYM_ERROR_REPEAT;
         let aliases = language.alias_sequence(header.production_id);
         let (mut padding, mut size) = (Length::ZERO, Length::ZERO);
@@ -912,7 +950,7 @@ impl Subtree {
             if index == 0 || size.extent.row == 0 {
                 flags |= child_flags & DEPENDS_ON_COLUMN;
             }
-            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS);
+            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS | UNBALANCED);
             if index == 0 {
                 (padding, size) = (child.padding(), child.size());
             } else {
@@ -979,7 +1017,11 @@ impl Subtree {
                 && flags & (VISIBLE | NAMED) == 0
                 && first.symbol() == header.symbol
             {
-                parent.repeat_depth = first.repeat_depth().max(last.repeat_depth()) + 1;
+                let depths = (first.repeat_depth(), last.repeat_depth());
+                parent.repeat_depth = depths.0.max(depths.1) + 1;
+                if depths.0 >= depths.1 + 2 {
+                    flags |= UNBALANCED;
+                }
             }
         }
         header.padding = padding;

@@ -33,6 +33,7 @@ pub mod unicode;
 
 mod flat;
 mod lexer;
+mod memo;
 mod reuse;
 mod stack;
 mod tables;
