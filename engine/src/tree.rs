@@ -280,3 +280,6 @@ pub unsafe extern "C" fn ts_tree_print_dot_graph(tree: *const TSTree, file: Fd) 
     let tree = unsafe { &*tree };
     print_dot_graph(&tree.root, tree.lang(), file);
 }
+
+#[cfg(test)]
+mod tests;
