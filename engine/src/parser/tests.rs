@@ -12,6 +12,7 @@ use crate::language::Lang;
 use crate::node::*;
 use crate::tree::*;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
@@ -40,6 +41,33 @@ unsafe extern "C" fn lex(lexer: *mut TSLexer, _: TSStateId) -> bool {
         (*lexer).result_symbol = if is_word { WORD } else { 0 };
         ((*lexer).mark_end)(lexer);
         is_word || ((*lexer).eof)(lexer)
+    }
+}
+
+/// An external scanner that reads the words. They depend on their column then.
+fn external_scanner() -> ExternalScanner {
+    unsafe extern "C" fn scan(_: *mut c_void, lexer: *mut TSLexer, _: *const bool) -> bool {
+        // SAFETY: the parser gives a valid lexer.
+        unsafe {
+            ((*lexer).get_column)(lexer);
+            let is_word = lex(lexer, 0) && (*lexer).result_symbol == WORD;
+            // The first one of its tokens.
+            (*lexer).result_symbol = 0;
+            is_word
+        }
+    }
+    unsafe extern "C" fn serialize(_: *mut c_void, _: *mut c_char) -> u32 {
+        0
+    }
+    unsafe extern "C" fn deserialize(_: *mut c_void, _: *const c_char, _: u32) {}
+    ExternalScanner {
+        states: leak(vec![false, true]),
+        symbol_map: leak(vec![WORD]),
+        create: None,
+        destroy: None,
+        scan: Some(scan),
+        serialize: Some(serialize),
+        deserialize: Some(deserialize),
     }
 }
 
@@ -193,12 +221,16 @@ struct Parser(*mut TSParser);
 
 impl Parser {
     fn new() -> Self {
+        Self::with(language())
+    }
+
+    fn with(language: TSLanguage) -> Self {
         // SAFETY: the parser is new, and the language lives forever.
         unsafe {
             let parser = ts_parser_new();
             assert!(ts_parser_set_language(
                 parser,
-                Box::leak(Box::new(language()))
+                Box::leak(Box::new(language))
             ));
             Self(parser)
         }
@@ -385,6 +417,86 @@ fn shape(tree: &Tree) -> Vec<(TSSymbol, u32)> {
         pending.extend(node.children().iter().copied());
     }
     result
+}
+
+/// In a list whose elements depend on their column, the shape decides what a
+/// later edit marks.
+#[test]
+fn a_list_that_depends_on_columns_has_the_shape_of_a_fresh_one() {
+    fn all_nodes(tree: &Tree) -> HashSet<u64> {
+        // SAFETY: the tree is valid.
+        let mut pending = vec![unsafe { &*tree.0 }.root];
+        let mut nodes = HashSet::new();
+        while let Some(node) = pending.pop() {
+            nodes.insert(node.address());
+            pending.extend(node.children().iter().copied());
+        }
+        nodes
+    }
+    let mut language = language();
+    language.external_token_count = 1;
+    language.external_scanner = external_scanner();
+    let lex_mode = TSLexerMode {
+        lex_state: 0,
+        external_lex_state: 1,
+        reserved_word_set_id: 0,
+    };
+    language.lex_modes = leak(vec![lex_mode; 6]).cast();
+    let parser = Parser::with(language);
+    for count in [2, 3, 7, 100, 1001, 1024] {
+        let unit = "ab\ncde\nf\n";
+        let (mut text, size) = (unit.repeat(count), unit.len());
+        let (mut tree, _) = parser.parse(None, &text);
+        let facts = nodes(&tree, true);
+        assert!(facts.len() == 3 * count + 1 && !facts.iter().any(|facts| facts.5));
+        let places = [
+            0,
+            3,
+            size * (count / 2),
+            size * (count - 1),
+            size * count - 2,
+        ];
+        let edits = places.map(|place| [(place, 0, "x"), (place, 1, "")]);
+        let others = [(0, 1, "x y"), (size * (count / 2), 0, "ab\n"), (0, 6, "")];
+        for (start, old_length, new) in edits.into_iter().flatten().chain(others) {
+            let point = |byte: usize| {
+                let text = text.get(..byte).unwrap_or_default();
+                TSPoint {
+                    row: text.matches('\n').count() as u32,
+                    column: (byte - text.rfind('\n').map_or(0, |at| at + 1)) as u32,
+                }
+            };
+            let (start_point, old_end_point) = (point(start), point(start + old_length));
+            text.replace_range(start..start + old_length, new);
+            let edit = TSInputEdit {
+                start_byte: start as u32,
+                old_end_byte: (start + old_length) as u32,
+                new_end_byte: (start + new.len()) as u32,
+                start_point,
+                old_end_point,
+                new_end_point: TSPoint {
+                    row: start_point.row + new.matches('\n').count() as u32,
+                    column: match new.rfind('\n') {
+                        Some(at) => (new.len() - at - 1) as u32,
+                        None => start_point.column + new.len() as u32,
+                    },
+                },
+            };
+            // SAFETY: both are valid.
+            unsafe { ts_tree_edit(tree.0, &edit) };
+            let (new_tree, _) = parser.parse(Some(&tree), &text);
+            let (fresh, _) = parser.parse(None, &text);
+            assert!(nodes(&new_tree, true) == nodes(&fresh, true), "{start}");
+            assert!(shape(&new_tree) == shape(&fresh), "{count} at {start}");
+            if new.len() + old_length == 1 {
+                let old = all_nodes(&tree);
+                let is_new = |node: &&u64| !old.contains(*node);
+                let made = all_nodes(&new_tree).iter().filter(is_new).count();
+                assert!(made < 50, "{made} new nodes, {count} at {start}");
+            }
+            tree = new_tree;
+        }
+    }
 }
 
 #[test]
