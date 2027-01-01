@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.shared-typed-lookup.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Typed field accessors call one lookup that is shared by target type, so a large generated module compiles in less time and memory. Signatures and results are unchanged. Token automata checks visit runs of equal bytes and the state merge compares prepared rows; the generated tables, lexers and metadata are the same text."
+non_goals = ["No change to parse tables, lexer selection, typed accessor signatures, public API, runtime or support tier."]
+return_conditions = ["Compare the generated modules of large published grammars and their accessor results on real files when the accessor lookup, the automata walks or the row comparison change."]
+owned_seams = ["tablegen/src/lexer_gen/dfa.rs"]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/how-to/import-a-tree-sitter-grammar.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "glr-core/src/automaton",
+    "glr-core/src/canonical.rs",
+    "tablegen/src/lexer_gen",
+    "tablegen/src/typed_cst.rs",
+    "tablegen/tests/snapshots",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
