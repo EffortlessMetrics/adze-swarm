@@ -10,6 +10,9 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
+/// Said about source that declares no grammar in a form that this reader knows.
+pub(super) const NO_GRAMMAR: &str = "Could not find module.exports = grammar(...) pattern";
+
 mod preamble;
 use preamble::Position;
 
@@ -223,7 +226,7 @@ fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_
             constants: vec![],
         });
     }
-    let start = start.context("Could not find module.exports = grammar(...) pattern")?;
+    let start = start.context(NO_GRAMMAR)?;
     let preamble = blank_comments(
         content
             .get(..declaration_at)

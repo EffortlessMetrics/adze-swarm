@@ -139,7 +139,8 @@ pub(super) fn run_pure_rust_builder(root_file: &Path, scanner: ScannerBuild) -> 
     Ok(())
 }
 
-fn uses_glr() -> bool {
+/// Whether the crate being built asks for the GLR engine itself.
+pub(crate) fn uses_glr() -> bool {
     let Some(directory) = std::env::var_os("CARGO_MANIFEST_DIR") else {
         return false;
     };

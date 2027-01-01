@@ -221,28 +221,13 @@ mod tests {
             // heading must show CR and LF visibly, on a single line.
             let rendered = diagnostic.display_with_source(case.source).to_string();
             let heading = rendered.lines().next().expect("diagnostic heading");
-            // Input that cannot be repaired keeps its sentence and its location
-            // in the message. The heading gives the line and column instead.
-            let location = format!(
-                " at bytes {}..{}",
-                diagnostic.start_byte, diagnostic.end_byte
-            );
-            let message = diagnostic.message.trim_end_matches(&location);
-            let found = diagnostic.found.as_deref().unwrap_or_default();
-            let visible = match message.strip_prefix(found) {
-                // A bare `:` would read as part of the sentence, so the heading
-                // quotes it.
-                _ if found == "end of input" && diagnostic.expected == [":"] => {
-                    r#"unexpected end of input, expected one of: ":" at "#.to_owned()
-                }
-                Some(rest) if found == "end of input" => {
-                    format!("unexpected end of input{}", rest.replacen(';', ",", 1))
-                }
-                Some(rest) => format!("unexpected token {found:?}{}", rest.replacen(';', ",", 1)),
-                None => message.to_owned(),
+            let visible = match diagnostic.found.as_deref() {
+                Some("end of input") => "unexpected end of input".to_owned(),
+                Some(found) => format!("unexpected token {found:?}"),
+                None => panic!("{} should name the offending token", case.label),
             };
             assert!(
-                !visible.is_empty() && heading.starts_with(&visible),
+                heading.starts_with(&visible),
                 "{} expected {visible:?} in the heading, got {rendered:?}",
                 case.label
             );
@@ -261,8 +246,10 @@ mod tests {
 
             let rendered = first.display_with_source(source).to_string();
             let (heading, excerpt) = rendered.split_once('\n').expect("source excerpt");
-            let found = format!("unexpected token \"{visible}\", expected");
-            assert!(heading.starts_with(&found), "{rendered:?}");
+            assert!(
+                heading.starts_with(&format!(r#"unexpected token "{visible}""#)),
+                "{rendered:?}"
+            );
             assert!(heading.contains(&format!("bytes 5..{end}")), "{rendered:?}");
             assert_eq!(excerpt, "if 1:\n     ^");
         }

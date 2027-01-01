@@ -217,6 +217,9 @@ impl<'a> TypedCstGenerator<'a> {
         });
 
         quote! {
+            // Two underscores can meet in an accessor name, as after the field
+            // `continue_`.
+            #[allow(non_snake_case)]
             pub mod syntax {
                 use ::adze::document::{AdzeDocument, NodeId, SyntaxNode, FieldProjectionError};
 
