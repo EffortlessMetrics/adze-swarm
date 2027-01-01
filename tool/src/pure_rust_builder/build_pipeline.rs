@@ -223,24 +223,34 @@ impl BuildPipeline {
     /// Without a scanner the generated parser never finds these tokens, so it
     /// reports errors in valid text and the build gives no hint why.
     fn missing_scanner_warning(&self) -> Option<String> {
-        if self.grammar.externals.is_empty() || self.c_scanner.is_some() {
+        if self.c_scanner.is_some() {
             return None;
         }
-        let names: Vec<_> = self
-            .grammar
+        // The lexer reads a token that the grammar also defines, and a token
+        // that no rule asks for only tells the scanner something.
+        let grammar = &self.grammar;
+        let asked = |id| {
+            let mut parts = grammar.all_rules().flat_map(|rule| &rule.rhs);
+            grammar.extras.contains(&id) || parts.any(|part| *part == Symbol::External(id))
+        };
+        let missing: Vec<_> = grammar
             .externals
             .iter()
-            .take(3)
+            .filter(|token| !grammar.tokens.contains_key(&token.symbol_id))
+            .filter(|token| asked(token.symbol_id))
             .map(|token| format!("`{}`", token.name.escape_debug()))
             .collect();
-        let more = match self.grammar.externals.len() - names.len() {
-            0 => "",
-            _ => " and others",
+        let (names, more) = match missing.as_slice() {
+            [] => return None,
+            [first, second, third, _, ..] => (
+                &[first, second, third].map(String::as_str).join(", "),
+                " and others",
+            ),
+            all => (&all.join(", "), ""),
         };
         Some(format!(
             "grammar '{0}' reads {1}{more} with an external scanner, but no scanner for '{0}' was found in the grammar's directory or its `src`. The parser will reject text that needs these tokens. Copy `src/scanner.c` from the grammar's repository to `src/scanner.c` beside the grammar file. Ignore this if the program registers a Rust scanner.",
-            self.grammar_name,
-            names.join(", "),
+            self.grammar_name, names,
         ))
     }
 
@@ -1460,6 +1470,35 @@ mod tests {
             .with_c_scanner(&directories, ScannerBuild::Scanner)
             .unwrap();
         assert_eq!(pipeline.missing_scanner_warning(), None);
+    }
+
+    #[test]
+    fn a_missing_scanner_matters_only_for_tokens_that_need_it() {
+        let symbol = |name| serde_json::json!({ "type": "SYMBOL", "name": name });
+        let brace = serde_json::json!({ "type": "STRING", "value": "}" });
+        let sentinel = symbol("error_sentinel");
+        let externals = serde_json::json!([brace, sentinel, symbol("text")]);
+        let warning = |parts: serde_json::Value| {
+            let rules = serde_json::json!({ "document": { "type": "SEQ", "members": parts } });
+            imported(externals.clone(), rules).missing_scanner_warning()
+        };
+        assert_eq!(warning(serde_json::json!([brace])), None);
+        let needed = warning(serde_json::json!([symbol("text"), brace])).unwrap();
+        assert!(needed.contains("reads `text` with"), "{needed}");
+    }
+
+    #[test]
+    fn a_scanner_token_between_other_tokens_needs_the_scanner() {
+        let document = serde_json::json!({
+            "name": "demo",
+            "rules": { "document": { "type": "STRING", "value": "x" } },
+            "extras": [{ "type": "SYMBOL", "name": "comment" }],
+            "externals": [{ "type": "SYMBOL", "name": "comment" }],
+        });
+        let flat = crate::grammar_js::import_grammar_json(document).unwrap();
+        let pipeline = BuildPipeline::from_flat(flat, BuildOptions::default()).unwrap();
+        let warning = pipeline.missing_scanner_warning().unwrap();
+        assert!(warning.contains("reads `comment` with"), "{warning}");
     }
 
     #[test]

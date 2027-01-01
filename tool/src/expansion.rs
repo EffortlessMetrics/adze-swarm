@@ -1723,29 +1723,99 @@ pub(crate) fn external_location(
     grammar: &str,
     name: &str,
 ) -> Option<ToolError> {
+    marked_location(
+        module,
+        root,
+        grammar,
+        name,
+        &syn::parse_quote!(adze::external),
+        "a token of the external scanner cannot have a rule of the same name",
+    )
+}
+
+/// The declaration of the skipped type `name`.
+pub(crate) fn extra_location(
+    module: &ItemMod,
+    root: Option<&std::path::Path>,
+    grammar: &str,
+    name: &str,
+) -> Option<ToolError> {
+    marked_location(
+        module,
+        root,
+        grammar,
+        name,
+        &syn::parse_quote!(adze::extra),
+        "a type marked `#[adze::extra]` must read exactly one token",
+    )
+}
+
+/// The struct or enum `name` that has the attribute `mark`.
+fn marked_location(
+    module: &ItemMod,
+    root: Option<&std::path::Path>,
+    grammar: &str,
+    name: &str,
+    mark: &syn::Path,
+    message: &str,
+) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
-    let item = items.iter().find_map(|item| match item {
-        Item::Struct(item)
-            if item.ident == name
-                && item
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(adze::external)) =>
-        {
-            Some(item)
-        }
-        _ => None,
+    let (ident, declaration) = items.iter().find_map(|item| {
+        let (ident, attrs) = match item {
+            Item::Struct(item) => (&item.ident, &item.attrs),
+            Item::Enum(item) => (&item.ident, &item.attrs),
+            _ => return None,
+        };
+        (ident == name && attrs.iter().any(|attr| attr.path() == mark))
+            .then(|| (ident, item.span()))
     })?;
     Some(declaration_error(
+        syn::Error::new(ident.span(), message).into(),
+        root,
+        declaration,
+        &Fields::Unit,
+        format_args!("grammar `{grammar}`, `{name}`"),
+    ))
+}
+
+/// The only `#[adze::word]` of the module. With several of them, some have no
+/// effect, and the error does not say which one does.
+pub(crate) fn word_location(
+    module: &ItemMod,
+    root: Option<&std::path::Path>,
+    grammar: &str,
+) -> Option<ToolError> {
+    let mut found = Vec::new();
+    let mut visit = |declaration, attrs: &[Attribute], fields: &Fields, owner: String| {
+        let nested = fields.iter().flat_map(|field| &field.attrs);
+        for attr in attrs.iter().chain(nested).filter(|attr| is_word_attr(attr)) {
+            found.push((attr.span(), declaration, fields.clone(), owner.clone()));
+        }
+    };
+    let (_, items) = module.content.as_ref()?;
+    for item in items {
+        match item {
+            Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format!("`{}`", s.ident)),
+            Item::Enum(e) => {
+                for v in &e.variants {
+                    let owner = format!("`{}::{}`", e.ident, v.ident);
+                    visit(v.span(), &v.attrs, &v.fields, owner);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (span, declaration, fields, owner) = found.pop().filter(|_| found.is_empty())?;
+    Some(declaration_error(
         syn::Error::new(
-            item.ident.span(),
-            "a token of the external scanner cannot have a rule of the same name",
+            span,
+            "`#[adze::word]` must be on a type or field with one `text` or `pattern`",
         )
         .into(),
         root,
-        item.span(),
-        &Fields::Unit,
-        format_args!("grammar `{grammar}`, `{name}`"),
+        declaration,
+        &fields,
+        format_args!("grammar `{grammar}`, {owner}"),
     ))
 }
 

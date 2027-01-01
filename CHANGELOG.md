@@ -59,6 +59,10 @@ Changes for the release after 0.10.0.
   of the crate `tree-sitter-perl` remains refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
+- The parser of an imported grammar no longer mixes up a named token of the
+  external scanner with a keyword or literal of the same text. In the maintained
+  Perl grammar (crate `ts-parser-perl`), the token `prototype` has the name of a Perl
+  function, so the parser refused every expression in parentheses (#876).
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
@@ -140,6 +144,14 @@ Changes for the release after 0.10.0.
   declarations that need one rule name, and an external token with a rule of
   the same name. A build script that generates the C parser shows the source
   line too (#1130).
+- A `#[adze::word]` or `#[adze::extra]` that does not stand for one token has a
+  position and a source line too. A very long source line is shown in part
+  instead of not at all (#1130).
+- A build script reports the end of an unfinished grammar file at its last text
+  instead of at `1:1`, and names an unmatched bracket or quote, as `adze check`
+  does. A build script that generates the C parser shows the source line for a
+  file that is not valid Rust, and in the warning about a failed optional Rust
+  parser (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).
@@ -151,6 +163,17 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- A query pattern with a field finds its nodes in imported grammars where
+  several forms of a rule fit the same children, or where a field holds a
+  supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
+  `(invocation_expression function: (identifier) @f)` for C# matched nothing and
+  gave no error. The same patterns also work in text with a syntax error, and a
+  quoted token such as `"$"` is found under the name that an alias gives it
+  everywhere (#876).
+- With `glr`, `validate_fields` and `validate_children` accept a valid document
+  whose tree keeps the helper node of an optional part. They reported
+  `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
+  are unchanged (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides

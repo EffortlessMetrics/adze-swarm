@@ -159,7 +159,8 @@ outside the 0.10 core contract ([#931](https://github.com/EffortlessMetrics/adze
 You can also [import a `grammar.js` file](tree-sitter-compatibility.md#importing-grammarjs).
 Of 102 published grammars, 101 import. The parsers gave the same trees as
 Tree-sitter on nearly all files compared, for more than 30 languages. Most need
-the `glr` feature, and many need their C scanner. Perl does not work yet.
+the `glr` feature, and many need their C scanner. For Perl, use the maintained
+grammar (crate `ts-parser-perl`). The older one is refused.
 
 The [`ts-bridge` utility](language-support.md#importing-tree-sitter-grammars)
 extracts tables from compiled grammars for inspection. Its **Advisory**

@@ -94,9 +94,13 @@ fn prepare_c(root_file: &Path) -> Result<CBuild> {
     // `include!(.../parser_<grammar>.rs)` path. Generating the Rust parser here
     // avoids that mismatch and keeps C codegen behavior unchanged.
     // Cargo directives occupy one line even for multiline source errors.
+    let mut excerpt = None;
     let rust_failure = run_pure_rust_builder(root_file, ScannerBuild::LogOnly)
         .err()
-        .map(|error| format!("{error:#}").replace(['\r', '\n'], " "));
+        .map(|error| {
+            excerpt = crate::source_excerpt::build_error_excerpt(&error, root_file);
+            format!("{error:#}").replace(['\r', '\n'], " ")
+        });
     if let Some(error) = &rust_failure {
         println!("cargo:warning=Failed to build optional pure-Rust parser modules: {error}");
     }
@@ -109,6 +113,11 @@ fn prepare_c(root_file: &Path) -> Result<CBuild> {
             root_file.display()
         )
     })?;
+    // Expansion failures already printed their line. This one only reached the
+    // warning above, so Cargo shows its line there too.
+    for line in excerpt.iter().flat_map(|excerpt| excerpt.lines()) {
+        println!("cargo:warning={line}");
+    }
     Ok(CBuild {
         grammars,
         rust_failure,

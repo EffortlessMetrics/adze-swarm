@@ -287,7 +287,7 @@ impl GrammarJs {
         if let Some(word) = &self.word
             && !self.rules.contains_key(word)
         {
-            bail!("Word token '{}' not found in rules", word);
+            return Err(converter::WordError::Missing(word.clone()).into());
         }
 
         // Check inline rules exist
@@ -476,6 +476,8 @@ pub(crate) struct NamedPrecedences {
     names: IndexSet<String>,
     lists: Vec<Vec<NamedEntry>>,
     reserved: IndexMap<String, Vec<Rule>>,
+    /// Whether each external token is listed by its text or pattern.
+    unnamed_externals: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -519,12 +521,20 @@ impl NamedPrecedences {
             let words = words.with_context(|| format!("in the `reserved` set '{name}'"))?;
             result.reserved.insert(name.clone(), words);
         }
+        let externals = document.get("externals").and_then(Value::as_array);
+        let externals = externals.into_iter().flatten();
+        result.unnamed_externals = externals.map(|row| row.get("value").is_some()).collect();
         Ok(result)
     }
 
     /// The words of each `reserved` set.
     pub(crate) fn reserved(&self) -> impl Iterator<Item = &[Rule]> {
         self.reserved.values().map(Vec::as_slice)
+    }
+
+    /// Whether the external token at `index` is listed by its text or pattern.
+    pub(crate) fn is_unnamed_external(&self, index: usize) -> bool {
+        self.unnamed_externals.get(index) == Some(&true)
     }
 
     pub(crate) fn lists(&self) -> &[Vec<NamedEntry>] {
