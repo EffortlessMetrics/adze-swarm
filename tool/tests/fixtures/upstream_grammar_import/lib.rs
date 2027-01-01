@@ -2632,20 +2632,20 @@ fn bytes_that_are_not_utf8_give_the_tree_of_tree_sitter() {
 #[test]
 fn an_injection_has_the_text_between_the_children() {
     use adze::query::{HighlightEvent, HighlightLanguage};
-    let inside = "((string_content) @injection.content (#set! injection.self))";
+    let inside = "((note) @injection.content (#set! injection.self))";
     let language =
-        HighlightLanguage::new("json", json::parse_document, "(number) @n", inside, "").unwrap();
-    let source = r#"[3, "1\n2\t", "4"]"#;
-    let document = json::parse_document(source).unwrap();
+        HighlightLanguage::new("calls", calls::parse_document, "(name) @n", inside, "").unwrap();
+    let source = "def a: b <<def f: g(#{c});>>; x";
+    let document = calls::parse_document(source).unwrap();
     let mut is_open = false;
-    let mut numbers = Vec::new();
-    for event in language.highlight(&document, |_| None).unwrap() {
+    let mut names = Vec::new();
+    for event in language.highlight(&document, |_| Some(&language)).unwrap() {
         match event {
             HighlightEvent::Start(_) => is_open = true,
             HighlightEvent::End => is_open = false,
-            HighlightEvent::Source(range) if is_open => numbers.push(&source[range]),
+            HighlightEvent::Source(range) if is_open => names.push(&source[range]),
             HighlightEvent::Source(_) => {}
         }
     }
-    assert_eq!(numbers, ["3", "1", "2", "4"]);
+    assert_eq!(names, ["a", "b", "f", "g", "c", "x"]);
 }
