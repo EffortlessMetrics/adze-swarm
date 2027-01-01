@@ -80,13 +80,15 @@ its own place in the document.
 A pattern or token function written inside a larger rule has no name, and
 Tree-sitter leaves its text out of the tree. The document keeps such a token,
 but a query does not see it. `_` and quoted text don't match it, and it doesn't
-come between two siblings. A token that has a field is still seen.
+come between two siblings. In a grammar written in Rust, such a token is still
+seen if it has a field. In an imported grammar it is not, as in Tree-sitter.
 
 ### Supertypes
 
 A name can be an expression in one place and a type in another. As in
 Tree-sitter, `(expression) @e` and `(expression/identifier) @e` select it only
-where the grammar reads it as an expression. In a grammar without conflicts the
+where the grammar reads it as an expression. The fields inside a supertype belong
+to the node around it, so `(chunk local_declaration: (_) @d)` works for Lua. In a grammar without conflicts the
 document does not keep the supertype, and Adze reads it from the rules of the
 parent. Where those rules don't decide, every node of a kind that the supertype
 lists matches.
@@ -118,7 +120,8 @@ every child, and `(list ("," (_) @x)*)` is rejected.
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
 white space. As a child pattern, neither matches a comment or another extra, so
 `(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Name the
-comment to select it, as in `(comment) @c` or `(array (comment) @c)`. Beside a
+comment to select it, as in `(comment) @c` or `(array (comment) @c)`. This also
+holds for a comment that is a rule with parts, such as those of Rust. Beside a
 pattern that names it, a comment counts like any other child, also for
 wildcards, anchors and runs. Neither matches an error node. Without source text and metadata,
 `query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
@@ -147,6 +150,7 @@ A few rare patterns give other matches than Tree-sitter 0.25:
 | `[(p) @x (q)]` where both occur | only the match with a capture | also an empty match |
 | `[[(p) (q)] "a"] @x`, a list in a list | captures every branch | captures only some branches |
 | `[(p) @x (p) @y]+`, two branches for one node in a repetition | takes the first branch | lists every combination |
+| `(p f: (_) @x)` where a repeated supertype holds the field, as `(chunk local_declaration: (_) @x)` for Lua | every node with the field | only the first one |
 | `[(p) (q)] (p)+ @x`, a repetition after a list without captures | the first run after the first node that fits the list | also the first run after each other branch |
 | `(target name: (_) @n)` where `target` is an alias for a hidden rule | captures the field | can refuse the query as impossible |
 | `(assignment left: (target) @t)` where the field holds a hidden list | every target | only the first |

@@ -323,6 +323,26 @@ impl AdzeDocument {
         self
     }
 
+    /// Whether the parser was generated from a Tree-sitter grammar.
+    #[cfg(feature = "query")]
+    pub(crate) fn is_imported(&self) -> bool {
+        #[cfg(feature = "pure-rust")]
+        return (self.pure_language).is_some_and(|language| language.is_imported());
+        #[cfg(not(feature = "pure-rust"))]
+        false
+    }
+
+    /// The extras that are rules with parts, such as a comment with a marker.
+    /// Their kinds have no extra flag, because the rule can also stand elsewhere.
+    #[cfg(feature = "query")]
+    pub(crate) fn extra_rules(&self) -> Vec<SymbolId> {
+        #[cfg(feature = "pure-rust")]
+        if let Some(language) = self.pure_language {
+            return crate::pure_parser::extra::extra_rules(language);
+        }
+        Vec::new()
+    }
+
     pub(crate) fn matches_native_language(
         &self,
         language: &'static crate::pure_parser::TSLanguage,
@@ -1748,6 +1768,30 @@ impl LanguageMetadata {
             .into_iter()
             .flatten()
             .map(|(name, facts)| (name.as_str(), facts))
+    }
+
+    /// The supertypes whose fields a query finds on `owner`, because the tree
+    /// does not show a supertype. The facts of `owner` leave those fields out.
+    #[cfg(feature = "query")]
+    pub(crate) fn supertypes_below(&self, owner: SymbolId) -> BTreeSet<SymbolId> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![owner];
+        while let Some(kind) = pending.pop() {
+            let fields = self.field_semantics.get(&kind).into_iter().flatten();
+            let children = self.child_semantics.get(&kind);
+            let targets = (fields.map(|(_, facts)| facts).chain(children))
+                .flat_map(|facts| &facts.target_kinds)
+                .chain(self.subtypes.get(&kind).into_iter().flatten());
+            for &target in targets {
+                let supertype = self
+                    .symbol(target)
+                    .is_some_and(|kind| kind.is_supertype() && !kind.is_visible());
+                if supertype && found.insert(target) {
+                    pending.push(target);
+                }
+            }
+        }
+        found
     }
 
     /// Return whether canonical facts are available and how they were obtained.

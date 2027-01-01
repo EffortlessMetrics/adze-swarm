@@ -26,7 +26,8 @@ Changes for the release after 0.10.0.
   `!field`, several captures on a node, `(ERROR)`, `(supertype/kind)`, `?` on a
   required child, `#not-any-of?` and literals without quotes. Other predicates
   that end in `?` or `!`, such as `#lua-match?`, are kept with the pattern for the
-  caller to apply (#876).
+  caller to apply. `#any-eq?`, `#any-not-eq?`, `#any-match?` and
+  `#any-not-match?` are still refused (#876).
 
 ### Changed
 
@@ -154,6 +155,11 @@ Changes for the release after 0.10.0.
 - `parse_document` works for an imported Swift grammar. It refused every text with
   `invalid generated field projection`, as for any grammar with a field that holds
   a hidden rule whose parts include another hidden rule with several forms (#876).
+- In queries for imported grammars, a pattern can name a comment that has parts
+  inside any node, as in `(block (line_comment) @c)` for Rust, and a field that
+  lies inside a supertype, as in `(chunk local_declaration: (_) @d)` for Lua.
+  Both were refused. `_` no longer selects a token that has a field but no node
+  in Tree-sitter (#876).
 - A supertype in a query, such as `(expression) @e` or
   `(type/identifier) @t`, selects a node only where the grammar reads it as that
   supertype. It selected every node of the kinds that the supertype lists (#876).

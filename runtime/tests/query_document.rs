@@ -511,7 +511,12 @@ fn a_list_field_never_selects_the_list_node() {
     ] {
         let document = grammar::parse_document(source).unwrap();
         assert_eq!(document.outcome(), outcome);
-        for pattern in ["(Lists names: (_) @n)", "(Lists names: (Name) @n)"] {
+        for pattern in [
+            "(Lists names: (_) @n)",
+            "(Lists names: (Name) @n)",
+            "names: (_) @n",
+            "names: (Name) @n",
+        ] {
             let query = compile_query_for_document(pattern, &document).unwrap();
             let matches = query.matches_document(&document).unwrap();
             let found: Vec<_> = (matches.iter())
@@ -520,6 +525,22 @@ fn a_list_field_never_selects_the_list_node() {
             assert_eq!(found, expected, "{pattern} on {source}");
         }
     }
+}
+
+#[test]
+fn a_query_keeps_the_predicates_that_it_does_not_evaluate() {
+    use adze::query::ast::Predicate;
+    let source = "((Expr) @a (#lua-match? @a \"^1\") (#strip! @a \"x\") (#set! p q))";
+    let (document, _) = document_and_expr_query("1");
+    let query = compile_query_for_document(source, &document).unwrap();
+    let custom: Vec<_> = (query.patterns[0].predicates.iter())
+        .filter_map(|predicate| match predicate {
+            Predicate::Custom { name, args } => Some((name.as_str(), args.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom, [("lua-match?", 2), ("strip!", 2)]);
+    assert!(compile_query_for_document("((Expr) @a (#any-eq? @a \"1\"))", &document).is_err());
 }
 
 #[test]
@@ -544,6 +565,7 @@ fn a_group_holds_one_pattern_and_its_predicates() {
         ("[(Expr) . (Expr_Add)]", 8),
         ("(Expr_Add [(Expr)]++)", 19),
         ("Expr @a", 0),
+        ("(Expr_Add (.))", 13),
     ] {
         match compile_query_for_document(pattern, &document) {
             Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {

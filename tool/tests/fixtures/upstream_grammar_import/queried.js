@@ -6,9 +6,9 @@ module.exports = grammar({
   name: 'queried',
   extras: $ => [/\s/, $.comment],
   word: $ => $.name,
-  supertypes: $ => [$.value, $.target],
+  supertypes: $ => [$.value, $.target, $.part],
   rules: {
-    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step)),
+    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step, $.unit)),
     define: $ => seq('def', field('name', $.name), optional(field('kind', $.name)), ';'),
     entry: $ => choice(
       seq('[', field('name', $.value), ']', '=', field('value', $.value), ';'),
@@ -18,7 +18,11 @@ module.exports = grammar({
     call: $ => seq(alias($._dollars, '$'), field('function', $.target), $.list, ';'),
     loop: $ => seq('for', field('name', $.target), 'in', field('range', $.value), ';'),
     // A rule with one form. An alias shows the hidden rule in the field.
-    step: $ => seq('>', field('from', alias($._pair, $.pair)), field('to', $.name), ';'),
+    step: $ => seq('>', field('from', alias($._pair, $.pair)), field('to', $.name), field('end', $._stop)),
+    _stop: _ => /;/,
+    // The fields stand inside a supertype.
+    unit: $ => seq('unit', $.part, ';'),
+    part: $ => choice(field('size', $.number), field('label', $.name)),
     _pair: $ => seq($._sign, $.list),
     _sign: _ => choice('<', '>'),
     list: $ => seq('(', optional(seq($.value, repeat(seq(',', $.value)))), ')'),

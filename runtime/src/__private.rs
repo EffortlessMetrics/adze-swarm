@@ -2796,7 +2796,7 @@ fn synthetic_document_root_for_errors(
 }
 
 #[cfg(feature = "pure-rust")]
-fn public_symbol_id_for_index(
+pub(crate) fn public_symbol_id_for_index(
     lang: &crate::pure_parser::TSLanguage,
     symbol: crate::pure_parser::TSSymbol,
 ) -> adze_ir::SymbolId {

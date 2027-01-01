@@ -98,6 +98,14 @@ trait ViewNode<'s>: Clone + Copy {
     fn field_sequence(self, _pattern: &PatternNode) -> Result<Option<Vec<Self>>, ()> {
         Ok(None)
     }
+    /// The [`Self::field_sequence`] for a pattern that may have no field. `None`
+    /// means that the pattern can't match here.
+    fn fields_for(self, pattern: &PatternNode) -> Option<Option<Vec<Self>>> {
+        if requested_fields(pattern).is_empty() {
+            return Some(None);
+        }
+        self.field_sequence(pattern).ok()
+    }
     /// Whether the children of this node stand in its place among its siblings.
     fn is_hidden(self) -> bool;
     /// The same node under another field name.
@@ -439,7 +447,8 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_hidden_token(self) -> bool {
-        self.field.is_none()
+        // Tree-sitter shows no such token, whatever its field is.
+        (self.field.is_none() || self.document.is_imported())
             && self
                 .record()
                 .is_some_and(|record| !record.flags().is_error() && !record.flags().is_missing())
@@ -1596,7 +1605,7 @@ impl<'a> QueryMatcher<'a> {
     {
         let mut first = true;
         let found = if matches!(pattern.root.test, NodeTest::Siblings) {
-            self.siblings_matches(&pattern.root.children, node, limit)
+            self.siblings_matches(&pattern.root, node, limit)
         } else {
             self.node_matches(&pattern.root, pattern.root.quantifier, node, limit, false)
         };
@@ -1813,13 +1822,8 @@ impl<'a> QueryMatcher<'a> {
         {
             return vec![MatchState::empty()];
         }
-        let fields = if !requested_fields(pattern).is_empty() {
-            let Ok(fields) = node.field_sequence(pattern) else {
-                return Vec::new();
-            };
-            fields
-        } else {
-            None
+        let Some(fields) = node.fields_for(pattern) else {
+            return Vec::new();
         };
         let node = Siblings {
             owner: node,
@@ -1917,20 +1921,24 @@ impl<'a> QueryMatcher<'a> {
     /// whose captures all appear in another one is left out.
     fn siblings_matches<'s, V>(
         &self,
-        patterns: &[PatternChild],
+        group: &PatternNode,
         owner: V,
         limit: &MatchLimit,
     ) -> Vec<MatchState<V>>
     where
         V: ViewNode<'s>,
     {
+        let patterns = &group.children;
+        let Some(fields) = owner.fields_for(group) else {
+            return Vec::new();
+        };
         let parent = Siblings {
             owner,
-            sequence: None,
+            sequence: fields.as_deref(),
         };
         let shown = without_hidden(parent);
         let parent = Siblings {
-            sequence: shown.as_deref(),
+            sequence: shown.as_deref().or(parent.sequence),
             ..parent
         };
         let named = named_kinds(patterns);

@@ -111,6 +111,7 @@ pub fn compile_query_for_document(
             .map(str::to_owned)
             .unwrap_or_else(|| format!("symbol_{}", id.0))
     });
+    let extra_rules = document.extra_rules();
     validate(
         &query,
         |id| language.is_alias_kind(id),
@@ -124,7 +125,7 @@ pub fn compile_query_for_document(
         },
         |owner, child| {
             let kind = |id| language.symbol(id);
-            kind(child).is_some_and(|kind| kind.is_extra())
+            (extra_rules.contains(&child) || kind(child).is_some_and(|kind| kind.is_extra()))
                 && kind(owner).is_some_and(|kind| !kind.is_terminal())
         },
         |owner| {
@@ -133,8 +134,9 @@ pub fn compile_query_for_document(
                 .map(|facts| (None, facts))
                 .into_iter()
                 .chain(
-                    language
-                        .query_owner_fields(owner)
+                    std::iter::once(owner)
+                        .chain(language.supertypes_below(owner))
+                        .flat_map(|owner| language.query_owner_fields(owner))
                         .map(|(name, facts)| (Some(name), facts)),
                 )
                 .map(|(field, facts)| Carrier {
@@ -696,7 +698,8 @@ mod tests {
             ("((list) .)", 0),
             ("(list ((item) (item))*)", 21),
             ("(bag items: ((item) (item)))", 12),
-            ("(bag items: (.))", 12),
+            ("(bag items: (.))", 15),
+            ("(list (.))", 9),
         ] {
             let error = compile_query_validated(pattern, &grammar).unwrap_err();
             assert!(

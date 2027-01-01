@@ -200,6 +200,9 @@ impl<'a> QueryParser<'a> {
         while matches!(parts.last(), Some(PatternChild::Anchor)) {
             parts.pop();
         }
+        if parts.is_empty() {
+            return Err(self.syntax_error("A group needs a pattern"));
+        }
         Ok(parts)
     }
 

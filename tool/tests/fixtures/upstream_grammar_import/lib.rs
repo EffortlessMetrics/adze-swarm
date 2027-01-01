@@ -563,6 +563,32 @@ fn a_field_can_hold_a_hidden_rule_under_an_alias() {
     same_captures(&document, QUERIED, source, &patterns);
 }
 
+/// A supertype is not shown, so its fields are those of the node around it.
+#[test]
+fn a_query_finds_the_fields_inside_a_supertype() {
+    let source = "unit 1; unit a;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = [
+        "(unit size: (number) @s)",
+        "(unit label: (_) @l)",
+        "(unit !size) @u",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+    assert!(compile_query_for_document("(unit from: (_) @f)", &document).is_err());
+}
+
+/// Tree-sitter shows no node for a hidden token, so its field selects nothing.
+#[test]
+fn a_field_on_a_hidden_token_selects_nothing() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    for pattern in ["(step end: _ @e)", "(step end: (_) @e)"] {
+        assert!(reference_captures(QUERIED, source, pattern).is_empty());
+        assert!(captures(&document, pattern).is_empty(), "{pattern}");
+    }
+    same_captures(&document, QUERIED, source, &["(step _ @n)"]);
+}
+
 /// An error elsewhere does not take the fields away.
 #[test]
 fn fields_are_found_beside_an_error() {
@@ -681,6 +707,21 @@ fn a_query_can_name_a_comment_inside_a_node() {
     for pattern in ["(pair value: (comment) @c)", "(comment (comment) @c)"] {
         let refused = compile_query_for_document(pattern, &document);
         assert!(refused.is_err(), "{pattern}");
+    }
+}
+
+/// A comment that is a rule with parts stands anywhere too, for both engines.
+#[test]
+fn a_query_can_name_a_comment_with_parts() {
+    let source = "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i";
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+    for (document, language) in [
+        (comments::parse_document(source).unwrap(), plain),
+        (forked_comments::parse_document(source).unwrap(), forked),
+    ] {
+        let patterns = ["(source (line) @c)", "(source [(line) (block) (long)] @c)"];
+        same_captures(&document, language, source, &patterns);
     }
 }
 

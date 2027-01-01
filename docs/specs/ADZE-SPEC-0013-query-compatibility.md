@@ -125,6 +125,12 @@ The supported predicate family is:
 | `#match?` | regex match anywhere in the captured source text |
 | `#not-match?` | regex matches in no captured text; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
+| `#not-any-of?` | captured source text equals none of the listed literals; missing captures fail closed |
+
+Checked compilation keeps any other predicate whose name ends in `?` or `!` with
+its pattern and does not evaluate it. The caller reads and applies it. It rejects
+`#any-eq?`, `#any-not-eq?`, `#any-match?` and `#any-not-match?`, because ignoring
+them would give wrong matches without notice.
 
 When source text is unavailable, text predicates must fail closed. They must not
 return matches on node kind alone. Missing captures, invalid regexes, and node
@@ -150,7 +156,7 @@ captures overlap the configured range.
 ### B12. Errors are explicit
 
 Query compilation should reject unsupported syntax, unknown node kinds, unknown
-fields, invalid captures, invalid predicates, and invalid regexes with structured
+fields, invalid captures, predicates that B9 does not admit, and invalid regexes with structured
 errors where available.
 
 ## Normative Requirements
