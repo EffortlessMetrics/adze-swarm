@@ -45,6 +45,7 @@ adze json_projection_scaling all-features
 adze legacy_table_start all-features
 adze native_failure_facts_1030 all-features
 adze nested_generics all-features
+adze parallel_parsing all-features
 adze parse_tree_snapshots all-features
 adze pr58_validation_test all-features
 adze projection_equivalence all-features
@@ -54,6 +55,7 @@ adze proptest_sexpr_v2 all-features
 adze query_cursor_captures all-features
 adze query_document all-features
 adze query_hidden_rules all-features
+adze query_highlights all-features
 adze query_schema_binding all-features
 adze query_validated_refusal all-features
 adze recovery_matrix all-features

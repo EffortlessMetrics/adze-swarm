@@ -48,6 +48,20 @@ called, including `leave_node` for the nodes already entered. Visitors that
 relied on the old behavior should return `VisitorAction::SkipChildren`, which
 does call `leave_node` for the skipped node.
 
+## Change after 0.10.0 for query patterns
+
+The experimental types in `adze::query::ast` gain public fields (#876):
+
+- `PatternNode`: `absent_fields`, `supertype` and `more_captures`.
+- `PropertySetting` and `PropertyPredicate`: `pattern_index`.
+
+Code that builds a `PatternNode` with a struct literal should call
+`PatternNode::new` and then set the fields that it needs, so that later fields
+don't break it. A literal of the other two types needs `pattern_index`, the
+number of the pattern from 0. `NodeTest` gains `Error` and `Siblings`; it was
+already `#[non_exhaustive]`. Code that only compiles queries and runs them
+needs no changes.
+
 ## Stability Levels
 
 | Level | Meaning |

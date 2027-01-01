@@ -1,0 +1,39 @@
+{
+  "warehouse": "North \"Quay\"",
+  "opened": 1998,
+  "location": {"latitude": 53.5511, "longitude": -9.9937, "height": 1.2e1},
+  "active": true,
+  "manager": null,
+  "tags": ["cold", "bulk", "caf\u00e9", "24\/7", ""],
+  "shelves": [
+    {
+      "id": "A-01",
+      "capacity": 1200,
+      "items": [
+        {"sku": "BX-1001", "name": "Cardboard box, small", "count": 340, "price": 0.45, "fragile": false},
+        {"sku": "BX-1002", "name": "Cardboard box, large", "count": 125, "price": 1.1, "fragile": false},
+        {"sku": "GL-2001", "name": "Glass jar \\ lid", "count": 64, "price": 2.75, "fragile": true}
+      ]
+    },
+    {
+      "id": "A-02",
+      "capacity": 800,
+      "items": [
+        {"sku": "TP-3001", "name": "Packing tape\t50 m", "count": 512, "price": 3.2, "fragile": false},
+        {"sku": "LB-3002", "name": "Étiquettes", "count": 9000, "price": 1e-2, "fragile": false}
+      ]
+    },
+    {"id": "A-03", "capacity": 0, "items": []}
+  ],
+  "orders": [
+    {"number": 70001, "lines": [["BX-1001", 20], ["TP-3001", 2]], "paid": true, "note": null},
+    {"number": 70002, "lines": [["GL-2001", 6]], "paid": false, "note": "Call first\nthen deliver"},
+    {"number": 70003, "lines": [], "paid": false, "note": "cancelled", "refund": {"amount": -12.5, "currency": "EUR"}}
+  ],
+  "matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+  "settings": {
+    "reorder": {"below": 50, "lead_days": 14, "suppliers": {"first": "Hansen & Co", "second": "Baltic Paper"}},
+    "alerts": [{"kind": "mail", "to": "stock@example.com"}, {"kind": "screen", "to": "dock 4"}],
+    "limits": {}
+  }
+}

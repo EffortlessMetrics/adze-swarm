@@ -33,6 +33,7 @@ See `adze-rollout-status.md` for status of each item.
 | `microcrate-ci.yml` | Risk-pack-routed crate groups plus path-routed receipt jobs | Dispatch only (#1027); no PR trigger |
 | `coverage.yml` | Path/label-routed coverage-lite/full; LCOV artifacts are proof and Codecov upload is non-blocking | Dispatch only (#1027); no PR trigger |
 | `criterion-smoke.yml` | Scheduled/manual benchmark compile smoke | Active advisory |
+| `instruction-counts.yml` | Instructions of five parses against recorded counts, after parser changes reach `main` | Active advisory |
 | `product-proof.yml` | Required `Product Proof Result` aggregate gate plus selected Stable canaries and broad advisory product proof lanes | Active required aggregate; broad lane advisory |
 | `core-tests.yml` | Scheduled/manual core all-features canary | Active scheduled/manual |
 | `windows.yml` | Scheduled/manual full workspace tests, installed-package checks and new user commands on Windows | Active scheduled/manual |

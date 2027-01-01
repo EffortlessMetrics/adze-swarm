@@ -1036,6 +1036,7 @@ fn parse_document_as_tree_sitter(
         },
         Vec::new(),
     );
+    let document = document.with_hidden_rules();
     Some(document.with_later_ambiguities(LaterAmbiguities { language, decoded }))
 }
 
@@ -1342,6 +1343,7 @@ fn adze_document_from_streaming_parse_with_schema(
         diagnostics,
         ambiguities,
     )
+    .with_hidden_rules()
 }
 
 /// Keep one failure fact per frontier (#1030/#875).
@@ -2932,9 +2934,8 @@ fn diagnostic_end_for_byte(source: &[u8], start: usize) -> usize {
     })
 }
 
-/// How diagnostics name the place after the last byte.
 #[cfg(feature = "pure-rust")]
-pub(crate) const END_OF_INPUT: &str = "end of input";
+pub(crate) use crate::diagnostic_format::END_OF_INPUT;
 
 #[cfg(feature = "pure-rust")]
 fn symbol_name_for_diagnostic(
@@ -3024,6 +3025,8 @@ fn expected_symbol_names_for_diagnostic(
         .copied()
         .filter(|symbol| !is_extra_symbol_for_diagnostic(lang, *symbol))
         .map(|symbol| symbol_name_for_diagnostic(lang, symbol))
+        // A NUL token has no name to show.
+        .filter(|name| !name.is_empty())
         .collect::<Vec<_>>();
     names.sort();
     names.dedup();

@@ -88,28 +88,65 @@ impl<'a> TypedCstGenerator<'a> {
 
         // Accessors are small and most callers use few of them. Inline functions
         // are compiled where they are used, so the rest cost no code
-        // generation. Sharing the lookup keeps each one cheap to check.
-        let field_target = accessors
+        // generation. rustc still checks every one, and a large grammar has
+        // tens of thousands, so each only calls a shared lookup. No wrapper
+        // can have a name with a leading underscore.
+        let used = |multiple| {
+            accessors
+                .values()
+                .flatten()
+                .any(|accessor| accessor.multiple == multiple)
+        };
+        let field_handle = used(false).then(|| {
+            quote! {
+                fn field_handle<'doc, T: __FromTarget<'doc>>(
+                    document: &'doc AdzeDocument,
+                    view: &::adze::document::FieldProjectionView<'doc>,
+                    field: &str,
+                    kind: u16,
+                ) -> Option<T> {
+                    view.nodes(field)
+                        .find(|target| target.grammar_id().map(|id| id.0) == Some(kind))
+                        .map(|target| T::from_target(document, target))
+                }
+            }
+        });
+        let field_handles = used(true).then(|| {
+            quote! {
+                fn field_handles<'doc, T: __FromTarget<'doc>>(
+                    document: &'doc AdzeDocument,
+                    view: &::adze::document::FieldProjectionView<'doc>,
+                    field: &str,
+                    kind: u16,
+                ) -> Vec<T> {
+                    view.nodes(field)
+                        .filter(|target| target.grammar_id().map(|id| id.0) == Some(kind))
+                        .map(|target| T::from_target(document, target))
+                        .collect()
+                }
+            }
+        });
+        let from_target = (used(false) || used(true)).then(|| {
+            quote! {
+                /// A handle for a field target whose kind was checked.
+                trait __FromTarget<'doc>: ::core::marker::Sized {
+                    fn from_target(
+                        document: &'doc AdzeDocument,
+                        target: ::adze::document::ProjectedTarget<'doc>,
+                    ) -> Self;
+                }
+            }
+        });
+        let targets: BTreeSet<_> = accessors
             .values()
             .flatten()
-            .any(|accessor| !accessor.multiple)
-            .then(|| {
-                quote! {
-                    fn field_target<'doc>(
-                        view: &::adze::document::FieldProjectionView<'doc>,
-                        field: &str,
-                        kind: u16,
-                    ) -> Option<::adze::document::ProjectedTarget<'doc>> {
-                        view.nodes(field)
-                            .find(|target| target.grammar_id().map(|id| id.0) == Some(kind))
-                    }
-                }
-            });
+            .map(|accessor| accessor.target_id)
+            .collect();
 
         let wrappers = specs.iter().map(|(symbol_id, spec)| {
-            let symbol_id = symbol_id.0;
+            let kind = symbol_id.0;
             let check_targets = concrete_guard.as_ref().map(|_| quote! {
-                check_concrete_targets(id, #symbol_id, projection)?;
+                check_concrete_targets(id, #kind, projection)?;
             });
             let ident = &spec.ident;
             let required_fields: BTreeSet<_> = accessors.get(&spec.ident.to_string())
@@ -143,40 +180,36 @@ impl<'a> TypedCstGenerator<'a> {
                     let field_name = accessor.field_name;
                     let target_ident = accessor.target_ident;
                     let target_id = accessor.target_id.0;
-                    let target_projection = accessors
-                        .get(&target_ident.to_string())
-                        .is_some_and(|fields| !fields.is_empty())
-                        .then(|| quote! { projection: target.view(), });
                     // The name comes from the grammar, not from a constructor.
                     let lint = (method_ident == "new")
                         .then(|| quote! { #[allow(clippy::new_ret_no_self)] });
-                    let handle = quote! {
-                        #target_ident {
-                            document: self.document, id: target.node_id(), #target_projection
-                        }
-                    };
-                    if accessor.multiple {
-                        quote! {
-                            #lint
-                            #[inline]
-                            pub fn #method_ident(&self) -> Vec<#target_ident<'doc>> {
-                                self.projection.nodes(#field_name)
-                                    .filter(|target| target.grammar_id().map(|id| id.0) == Some(#target_id))
-                                    .map(|target| #handle)
-                                    .collect()
-                            }
-                        }
+                    let (result, lookup) = if accessor.multiple {
+                        (quote! { Vec }, quote! { field_handles })
                     } else {
-                        quote! {
-                            #lint
-                            #[inline]
-                            pub fn #method_ident(&self) -> Option<#target_ident<'doc>> {
-                                let target = field_target(&self.projection, #field_name, #target_id)?;
-                                Some(#handle)
-                            }
+                        (quote! { Option }, quote! { field_handle })
+                    };
+                    quote! {
+                        #lint
+                        #[inline]
+                        pub fn #method_ident(&self) -> #result<#target_ident<'doc>> {
+                            #lookup(self.document, &self.projection, #field_name, #target_id)
                         }
                     }
                 });
+            let from_target = targets.contains(symbol_id).then(|| {
+                let projection = retains_projection.then(|| quote! { projection: target.view(), });
+                quote! {
+                    impl<'doc> __FromTarget<'doc> for #ident<'doc> {
+                        #[inline]
+                        fn from_target(
+                            document: &'doc AdzeDocument,
+                            target: ::adze::document::ProjectedTarget<'doc>,
+                        ) -> Self {
+                            Self { document, id: target.node_id(), #projection }
+                        }
+                    }
+                }
+            });
 
             quote! {
                 #[derive(Clone, Copy, Debug)]
@@ -194,7 +227,7 @@ impl<'a> TypedCstGenerator<'a> {
 
                     #[inline]
                     pub fn try_cast(document: &'doc AdzeDocument, id: NodeId) -> Result<Option<Self>, FieldProjectionError> {
-                        if !node_has_kind(document, id, #symbol_id) { return Ok(None); }
+                        if !node_has_kind(document, id, #kind) { return Ok(None); }
                         #checked_projection
                         Ok(Some(Self { #cast_fields }))
                     }
@@ -213,10 +246,15 @@ impl<'a> TypedCstGenerator<'a> {
                         self.id
                     }
                 }
+
+                #from_target
             }
         });
 
         quote! {
+            // Two underscores can meet in an accessor name, as after the field
+            // `continue_`.
+            #[allow(non_snake_case)]
             pub mod syntax {
                 use ::adze::document::{AdzeDocument, NodeId, SyntaxNode, FieldProjectionError};
 
@@ -225,7 +263,9 @@ impl<'a> TypedCstGenerator<'a> {
 
                 #(#wrappers)*
 
-                #field_target
+                #from_target
+                #field_handle
+                #field_handles
 
                 fn node_has_kind(document: &AdzeDocument, id: NodeId, expected: u16) -> bool {
                     ::adze::__private::document_matches_language(document, &super::LANGUAGE)
@@ -857,11 +897,18 @@ mod tests {
         assert!(generated.contains("pub fn left"));
         assert!(generated.contains("pub fn operator"));
         assert!(generated.contains("pub fn right"));
-        assert!(generated.contains("field_target (& self . projection , \"left\" ,"));
-        assert!(generated.contains("field_target (& self . projection , \"operator\" ,"));
-        assert!(generated.contains("field_target (& self . projection , \"right\" ,"));
-        assert!(generated.contains("Expression { document : self . document"));
-        assert!(generated.contains("MinusToken { document : self . document"));
+        assert!(
+            generated.contains("field_handle (self . document , & self . projection , \"left\" ,")
+        );
+        assert!(
+            generated
+                .contains("field_handle (self . document , & self . projection , \"operator\" ,")
+        );
+        assert!(
+            generated.contains("field_handle (self . document , & self . projection , \"right\" ,")
+        );
+        assert!(generated.contains("-> Option < Expression <"));
+        assert!(generated.contains("-> Option < MinusToken <"));
     }
 
     #[test]
@@ -871,8 +918,10 @@ mod tests {
 
         assert!(generated.contains("pub struct NumberToken"));
         assert!(generated.contains("pub fn left"));
-        assert!(generated.contains("field_target (& self . projection , \"left\" ,"));
-        assert!(generated.contains("NumberToken { document : self . document"));
+        assert!(
+            generated.contains("field_handle (self . document , & self . projection , \"left\" ,")
+        );
+        assert!(generated.contains("-> Option < NumberToken <"));
     }
 
     #[test]
@@ -881,8 +930,11 @@ mod tests {
         let generated = TypedCstGenerator::new(&grammar).generate().to_string();
 
         assert!(generated.contains("pub fn operator"));
-        assert!(generated.contains("field_target (& self . projection , \"operator\" ,"));
-        assert!(generated.contains("Token { document : self . document"));
+        assert!(
+            generated
+                .contains("field_handle (self . document , & self . projection , \"operator\" ,")
+        );
+        assert!(generated.contains("-> Option < Token <"));
         assert!(generated.contains("node_has_kind (document , id , 0u16)"));
     }
 
@@ -1168,7 +1220,8 @@ mod tests {
             "repeated field must return a vector, not a single Option"
         );
         assert!(
-            generated.contains("nodes (\"items\")"),
+            generated
+                .contains("field_handles (self . document , & self . projection , \"items\" ,"),
             "repeated accessor must consume the shared checked projection"
         );
     }

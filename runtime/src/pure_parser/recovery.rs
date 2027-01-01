@@ -10,7 +10,7 @@ use super::Lexer;
 use super::helpers::{advance_point, append_sentinel};
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 use crate::lex::native_callback::Adjacency;
-use adze_glr_core::driver::free_text_sample;
+use adze_glr_core::driver::{FREE_WORDS, after_lone_quote, free_text_sample};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -33,6 +33,10 @@ const MAX_DISCARDED_ENTRIES: usize = 64;
 /// How far a guessed symbol is followed to see whether it takes the place of
 /// one that is really there, as in an unknown setting before a known one.
 const GUESS_TOKENS: usize = 8;
+/// How far a missing symbol must let the parser read to be preferred to leaving
+/// out the token, if leaving it out only leads to another mistake before that.
+/// Without its `)`, a call takes the whole next line as more arguments.
+const FAR_TOKENS: usize = 24;
 /// What guessing a missing symbol costs next to discarding one token, when
 /// the guess explains only part of what follows.
 const INSERTION_COST: usize = 2;
@@ -65,6 +69,9 @@ pub(super) enum Repair {
     Skip,
     /// Something was left out before the token.
     Insert(TSSymbol),
+    /// Something was left out at this place, before the white space in front of
+    /// the token.
+    InsertAt(TSSymbol, (usize, Point)),
     /// The token stands where this symbol belongs.
     Replace(TSSymbol),
     /// Several symbols were left out before the token or the end of the input.
@@ -247,16 +254,62 @@ impl Parser {
         {
             return true;
         }
-        let sample = free_text_sample(text);
-        let length = sample.len();
-        let input = std::mem::replace(&mut lexer.input, append_sentinel(&sample));
+        // A token that also reads bare words takes what follows a stray `,`
+        // or `;` up to the end of the line, such as the text of a macro.
+        let samples = [free_text_sample(text), FREE_WORDS.to_vec()];
+        samples
+            .iter()
+            .any(|sample| self.reads_whole(language, state, token.symbol, sample))
+    }
+
+    /// Whether `state` reads all of `sample` as one `symbol`.
+    fn reads_whole(
+        &mut self,
+        language: &TSLanguage,
+        state: TSStateId,
+        symbol: TSSymbol,
+        sample: &[u8],
+    ) -> bool {
+        let Some(lexer) = self.lexer.as_mut() else {
+            return false;
+        };
+        let input = std::mem::replace(&mut lexer.input, append_sentinel(sample));
         let mut steps = usize::MAX;
         // A broken result here says nothing about the real input.
         let read = self.try_lex(language, state, 0, &mut steps);
         if let Some(lexer) = self.lexer.as_mut() {
             lexer.input = input;
         }
-        matches!(read, Ok(Some(read)) if read.symbol == token.symbol && read.length == length)
+        matches!(read, Ok(Some(read)) if read.symbol == symbol && read.length == sample.len())
+    }
+
+    /// Whether `trial` takes the rest of the line at `position` as free text, as
+    /// after a guessed opening quote. Such a guess fits anything and swaps
+    /// what is quoted and what is not up to the end of the input.
+    fn opens_free_text(
+        &mut self,
+        language: &TSLanguage,
+        trial: &Trial,
+        position: usize,
+        steps: &mut usize,
+    ) -> bool {
+        let Some(state) = trial.state(&self.stack) else {
+            return false;
+        };
+        let Ok(Some(token)) = self.try_lex(language, state, position, steps) else {
+            return false;
+        };
+        let Some(source) = self.lexer.as_ref().map(|lexer| &lexer.input) else {
+            return false;
+        };
+        let end = (position + token.length).min(self.source_len());
+        let text = source.get(position..end).unwrap_or_default();
+        let rest = source.get(end..self.source_len()).unwrap_or_default();
+        let next = rest.iter().find(|byte| !matches!(byte, b' ' | b'\t'));
+        (text.contains(&b'\n') || matches!(next, None | Some(b'\r' | b'\n')))
+            && !token.is_extra
+            && !token.is_external
+            && self.reads_whole(language, state, token.symbol, FREE_WORDS)
     }
 
     /// The longest token any state reads here, extras included and free text
@@ -394,6 +447,10 @@ impl Parser {
             added: Vec::new(),
         };
         let end_point = self.point_after(point, position, end);
+        let (from, to) = ((position, point), (end, end_point));
+        if let Some(repair) = self.far_repair(language, expected, &whole, from, to, steps) {
+            return repair;
+        }
         let skipped = self.progress(language, whole.clone(), end, end_point, steps);
         if skipped == PROOF {
             return Repair::Skip;
@@ -411,7 +468,8 @@ impl Parser {
             if !matches!(
                 self.trial_step(language, &mut trial, symbol, steps),
                 Step::Shifted
-            ) {
+            ) || self.opens_free_text(language, &trial, position, steps)
+            {
                 continue;
             }
             let read = self.progress(language, trial.clone(), position, point, steps);
@@ -536,6 +594,93 @@ impl Parser {
         })
     }
 
+    /// The repair after which the parser reads [`FAR_TOKENS`] or finishes. It
+    /// leaves out the token, adds one symbol or leaves out the end of a
+    /// quotation without a start.
+    fn far_repair(
+        &mut self,
+        language: &TSLanguage,
+        expected: &[TSSymbol],
+        whole: &Trial,
+        start: (usize, Point),
+        end: (usize, Point),
+        steps: &mut usize,
+    ) -> Option<Repair> {
+        let far = |read: Advance| read.finished || read.tokens == FAR_TOKENS;
+        if far(self.advance(language, whole.clone(), end, FAR_TOKENS, steps)) {
+            return Some(Repair::Skip);
+        }
+        // A line break can be a token for the scanner once a missing bracket is
+        // there. So a symbol may also belong before the white space.
+        let adjacency = self.adjacency();
+        let line_end = self.line_end(start.0);
+        for from in line_end.into_iter().chain([start]) {
+            for &symbol in expected {
+                let mut trial = whole.clone();
+                if symbol == language.eof_symbol
+                    || !matches!(
+                        self.trial_step(language, &mut trial, symbol, steps),
+                        Step::Shifted
+                    )
+                    || self.opens_free_text(language, &trial, from.0, steps)
+                    // Between the quotes, white space can still be skipped.
+                    || (from.0 < start.0
+                        && self.opens_free_text(language, &trial, start.0, steps))
+                {
+                    continue;
+                }
+                if from.0 < start.0 {
+                    self.set_adjacency(Adjacency::new(language));
+                }
+                let explains = far(self.advance(language, trial, from, FAR_TOKENS, steps));
+                self.set_adjacency(adjacency);
+                if explains {
+                    return Some(if from.0 < start.0 {
+                        Repair::InsertAt(symbol, from)
+                    } else {
+                        Repair::Insert(symbol)
+                    });
+                }
+            }
+        }
+        if *steps == 0 {
+            return None;
+        }
+        let source = self.lexer.as_ref().map(|lexer| lexer.input.as_slice())?;
+        let resume = after_lone_quote(source, start.0)?;
+        if resume <= end.0 || resume >= self.source_len() {
+            return None;
+        }
+        let point = self.point_after(start.1, start.0, resume);
+        far(self.advance(language, whole.clone(), (resume, point), FAR_TOKENS, steps)).then(|| {
+            Repair::Discard {
+                keep: whole.kept,
+                resume,
+                adjacency: self.adjacency(),
+            }
+        })
+    }
+
+    /// Where the white space in front of `position` starts, if it breaks the
+    /// line and a scanner could read it.
+    fn line_end(&self, position: usize) -> Option<(usize, Point)> {
+        let lexer = self.lexer.as_ref()?;
+        lexer.external.as_ref()?;
+        let skipped = &self.stack.last()?.pending;
+        let mut from = None;
+        let mut end = position;
+        for node in skipped.iter().rev() {
+            let text = lexer.input.get(node.start_byte..node.end_byte)?;
+            if !node.is_extra || node.end_byte != end || !text.trim_ascii().is_empty() {
+                break;
+            }
+            end = node.start_byte;
+            from = Some((node.start_byte, node.start_point));
+        }
+        let gap = lexer.input.get(end..position)?;
+        from.filter(|_| gap.contains(&b'\n'))
+    }
+
     /// The shortest run of two to `longest` symbols after which the parser reads
     /// on from the unusable token. A longer guess fits more text by chance, so
     /// it must explain more of what follows than one symbol does.
@@ -571,7 +716,7 @@ impl Parser {
                     let mut symbols = symbols.clone();
                     symbols.push(symbol);
                     // One missing symbol was already tried.
-                    if length > 1 {
+                    if length > 1 && !self.opens_free_text(language, &next, position, steps) {
                         let from = (position, point);
                         let read = self.advance(language, next.clone(), from, GUESS_TOKENS, steps);
                         if read.finished || read.tokens == GUESS_TOKENS {

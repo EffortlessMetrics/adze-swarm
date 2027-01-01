@@ -74,16 +74,58 @@ Follow the [three-run instructions](../docs/perf/baselines.md#measure-generated-
 to retain and compare the measurements. The new profile has a distinct
 schema with raw samples. Use the same profile on both runs.
 
+## Instruction counts
+
+`scripts/count-parse-instructions.py` counts the instructions that five
+`parse_document` calls run, with Callgrind. Counts hardly depend on the machine,
+so they need no fixed runner. They say nothing about time, memory or the cost of
+the first parse, which decodes the tables.
+
+| Engine | Files in `instructions/sources/` |
+| --- | --- |
+| LR | `page.css`, `inventory.json`, `queue.lua` |
+| GLR | `Ledger.java`, `report.py` |
+
+The grammars come from the published Tree-sitter crates named in
+[`instructions/Cargo.toml`](instructions/Cargo.toml). Each file is parsed 16
+times over as one text, and a parse that reports an error fails the run.
+
+```bash
+python3 scripts/count-parse-instructions.py            # compare
+python3 scripts/count-parse-instructions.py --update   # accept the new counts
+```
+
+`instruction-counts.yml` runs the comparison after a merge to `main` that touches
+the parser. It is red if a count is more than 3 percent above
+[`instructions/expected.json`](instructions/expected.json). No merge waits for
+it. Dispatch it on a branch to see the counts before a merge.
+
+When a change is meant, commit the `expected.json` from the run's artifact, or
+run the script with `--update` and commit the file it writes. Do the same after
+a speedup: until then a later slowdown of the same size goes unseen.
+
+The limit comes from measurements on 2027-01-01. Repeated runs of one program
+differed by at most 0.02 percent, because hash maps start with random seeds.
+Commits that were not about speed moved a count by up to 2.2 percent, partly
+through different inlining. The speedup in #1953 lowered the two GLR counts by
+32 and 38 percent.
+
+The C library is what differs between machines. The program brings its own
+allocator, and the script hides AVX2 from glibc, which picks its `memcpy` by
+processor. What is left is glibc's version: 2.39 gave counts up to 1.7 percent
+higher than 2.43 on the hosted runner. The recorded counts come from the runner.
+
 ## CI Coverage
 
-In `adze-swarm`, benchmark evidence is compile-only unless a maintainer runs a
-benchmark manually:
+In `adze-swarm`, benchmark evidence is compile-only, apart from the instruction
+counts, unless a maintainer runs a benchmark manually:
 
 - `criterion-smoke.yml` runs `cargo bench -p adze-benchmarks --no-run` on
   schedule and manual dispatch.
 - `ci.yml` remains a scheduled/manual legacy full-CI lane and compile-checks
   selected benchmark surfaces, including the incremental benchmarks in
   [`runtime/benches/`](../docs/status/PERFORMANCE.md).
+- `instruction-counts.yml` counts instructions after parser changes reach `main`.
 - `pure-rust-ci.yml` compile-checks all benches only on workflow dispatch, not
   on ordinary pull requests.
 

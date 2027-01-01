@@ -379,11 +379,8 @@ fn test_document_query_validates_nested_fields_children_quantifiers_and_kinds() 
     use adze_example::fielded_precedence_typed_cst_contract::grammar;
     let doc = grammar::parse_document("1+2").unwrap();
     let error = |pattern| compile_query_for_document(pattern, &doc).unwrap_err();
-    let required = error("(Expr_Add left: (Expr)?)");
-    assert_eq!(
-        required.to_string(),
-        "Quantifier ? on Expr requires an optional child or field in Expr_Add"
-    );
+    // Published queries write `?` on a child that is always there.
+    assert!(compile_query_for_document("(Expr_Add left: (Expr)?)", &doc).is_ok());
     assert_eq!(
         error("(Expr_Add (Expr)*)").to_string(),
         "Quantifier * on Expr requires a repeated child or field in Expr_Add"
@@ -415,12 +412,6 @@ fn document_query_refuses_modifiers_that_cannot_be_represented() {
     use adze_example::fielded_precedence_typed_cst_contract::grammar;
     let doc = grammar::parse_document("1+20").unwrap();
     for (source, reason) in [
-        ("(Expr)* @expr", "root"),
-        ("(Expr)? @expr", "root"),
-        ("(Expr)+ @expr", "root"),
-        ("(Expr+) @expr", "root"),
-        ("(Expr_Add) @a @b", "capture"),
-        ("(Expr_Add (Expr @a) @b)", "capture"),
         ("(Expr_Add (Expr)++ @a)", "quantifier"),
         ("(Expr_Add (Expr)+* @a)", "quantifier"),
         ("(Expr_Add (Expr+)*)", "quantifier"),
@@ -508,6 +499,50 @@ fn every_child_that_fits_gives_a_match() {
     assert_eq!(matched_texts("1+2", "(Expr_Add (Expr)) @sum"), [["1+2"]]);
 }
 
+/// The tree shows the node around a generated list, and the parser labels that
+/// node. Beside an error the field must not select the whole list.
+#[test]
+fn a_list_field_never_selects_the_list_node() {
+    use adze::document::ParseOutcome;
+    use adze_example::trailing_separators::grammar;
+    for (source, outcome, expected) in [
+        ("[a, b] c", ParseOutcome::Complete, vec!["a", "b"]),
+        ("[a, b] ) c", ParseOutcome::Recovered, vec![]),
+    ] {
+        let document = grammar::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), outcome);
+        for pattern in [
+            "(Lists names: (_) @n)",
+            "(Lists names: (Name) @n)",
+            "names: (_) @n",
+            "names: (Name) @n",
+        ] {
+            let query = compile_query_for_document(pattern, &document).unwrap();
+            let matches = query.matches_document(&document).unwrap();
+            let found: Vec<_> = (matches.iter())
+                .flat_map(|found| captured_texts(&document, source, found))
+                .collect();
+            assert_eq!(found, expected, "{pattern} on {source}");
+        }
+    }
+}
+
+#[test]
+fn a_query_keeps_the_predicates_that_it_does_not_evaluate() {
+    use adze::query::ast::Predicate;
+    let source = "((Expr) @a (#lua-match? @a \"^1\") (#strip! @a \"x\") (#set! p q))";
+    let (document, _) = document_and_expr_query("1");
+    let query = compile_query_for_document(source, &document).unwrap();
+    let custom: Vec<_> = (query.patterns[0].predicates.iter())
+        .filter_map(|predicate| match predicate {
+            Predicate::Custom { name, args } => Some((name.as_str(), args.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom, [("lua-match?", 2), ("strip!", 2)]);
+    assert!(compile_query_for_document("((Expr) @a (#any-eq? @a \"1\"))", &document).is_err());
+}
+
 #[test]
 fn a_group_holds_one_pattern_and_its_predicates() {
     let grouped = "((Expr_Add (Expr) @side) @sum (#eq? @side \"2\"))";
@@ -520,9 +555,8 @@ fn a_group_holds_one_pattern_and_its_predicates() {
 
     let (document, _) = document_and_expr_query("1+2");
     for (pattern, at) in [
-        ("((Expr) @a (Expr) @b)", 11),
+        ("((Expr) @a (Expr) @b)+", 21),
         ("((Expr) @a", 10),
-        ("(((Expr) @a))", 2),
         ("((#eq? @a \"1\"))", 1),
         ("(Expr) @a [", 11),
         ("[] @a", 2),
@@ -531,7 +565,7 @@ fn a_group_holds_one_pattern_and_its_predicates() {
         ("[(Expr) . (Expr_Add)]", 8),
         ("(Expr_Add [(Expr)]++)", 19),
         ("Expr @a", 0),
-        ("((Expr) @a) @b", 12),
+        ("(Expr_Add (.))", 13),
     ] {
         match compile_query_for_document(pattern, &document) {
             Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {
@@ -540,6 +574,23 @@ fn a_group_holds_one_pattern_and_its_predicates() {
             other => panic!("{pattern}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn an_anchor_at_the_end_of_a_repeated_group_has_no_effect() {
+    let document = adze_example::json_like::grammar::parse_document(r#"{"a":1,"b":2}"#).unwrap();
+    let count = |pattern: &str| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        let matches = query.matches_document(&document).unwrap();
+        matches.iter().map(|m| m.captures.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("(Object ((Entry) .)* @e)"),
+        count("(Object (Entry)* @e)")
+    );
+    assert_eq!(count("(Object ((Entry) .) @e)"), [1, 1]);
+    // At the top of a query an anchor needs a pattern on both sides.
+    assert!(compile_query_for_document("((Entry) .)+ @e", &document).is_err());
 }
 
 #[test]
@@ -631,4 +682,27 @@ fn neighbours_before_a_repeated_capture_do_not_multiply_the_list() {
     )
     .unwrap();
     assert_eq!(query.matches_document(&document).unwrap().len(), count - 2);
+}
+
+/// The parser adds a node without text where something is missing. That node is
+/// flagged as an error too, but `(ERROR)` names only text that was not read.
+#[cfg(feature = "glr")]
+#[test]
+fn an_error_pattern_leaves_out_missing_nodes() {
+    let document = adze_example::ambiguous_expr::grammar::parse_document("1 + @").unwrap();
+    let mut missing = 0;
+    let mut pending = vec![document.tree().root()];
+    while let Some(node) = pending.pop() {
+        missing += usize::from(node.is_missing());
+        pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+    assert_eq!(missing, 1);
+
+    let query = compile_query_for_document("(ERROR) @e", &document).unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    let found: Vec<_> = (matches.iter().flat_map(|found| &found.captures))
+        .map(|capture| document.tree().node(capture.node_id).unwrap().byte_range())
+        .map(|range| (range.start, range.end))
+        .collect();
+    assert_eq!(found, [(4, 5)]);
 }

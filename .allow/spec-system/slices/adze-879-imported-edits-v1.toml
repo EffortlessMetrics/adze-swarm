@@ -1,0 +1,43 @@
+schema_version = "2.0"
+id = "adze.slice.879.imported-edits.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "In imported grammars, an incremental parse reads text and byte order marks that an edit puts in front of the root. With glr, an external scanner token without text that does not fit is repaired like other mistakes instead of ending the parse without a document."
+non_goals = ["No new reuse of old trees, no change to trees of valid input and no change to support tiers."]
+return_conditions = ["Rerun the random edit comparison of imported languages when recovery, external scanning or tree reuse changes."]
+owned_seams = []
+shared_seams = [
+    "glr-core/src/driver/recovery.rs",
+    "glr-core/src/driver/tests.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/reuse.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

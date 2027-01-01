@@ -482,6 +482,45 @@ fn recovery_bounds_the_bytes_of_failed_reads() {
     assert!(total < 100_000_000, "{total} bytes");
 }
 
+/// All of the unusable text is pending until some token can be read. Copying it
+/// at every step took minutes here.
+#[test]
+fn recovery_takes_linear_time_on_a_long_run_of_unusable_tokens() {
+    let input = format!("a{}", "c".repeat(200_000));
+    let started = std::time::Instant::now();
+    let parsed = recover(&input).unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(parsed.errors.len(), 1);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// Both readings of `o` stay open to the end, on two stacks that share only the
+/// bottom. Every trial there walked down all of the second one. So many parts are
+/// missing that no repair is left, and only the time it takes to see that matters.
+#[test]
+fn recovery_soon_gives_up_on_deep_nesting_with_two_readings() {
+    let grammar = GrammarBuilder::new("two_readings")
+        .token("o", "o")
+        .token("c", "c")
+        .token("d", "d")
+        .token("a", "a")
+        .rule("S", vec!["X"])
+        .rule("S", vec!["Y"])
+        .rule("X", vec!["P", "X", "c"])
+        .rule("X", vec!["a", "c"])
+        .rule("Y", vec!["Q", "Y", "d"])
+        .rule("Y", vec!["a", "d"])
+        .rule("P", vec!["o"])
+        .rule("Q", vec!["o"])
+        .start("S");
+    let input = "o".repeat(100_000);
+    let started = std::time::Instant::now();
+    let failure = recover_in(grammar, &input, |at| at + 1)
+        .err()
+        .expect("100,000 missing parts are not inserted");
+    assert!(failure.mistakes.is_empty());
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
 /// Every token follows many stack links here, so a trial costs far more than
 /// one step for each token.
 #[test]
@@ -531,7 +570,8 @@ fn a_stack_that_reads_an_extra_keeps_skipped_input() {
     }
     let lexer = |source: &str, at: usize, mode: crate::LexMode, _| {
         let letter = match source.as_bytes()[at] {
-            b'?' => {
+            // Recovery asks with words of its own whether a token is free text.
+            b'?' | b'x' => {
                 return Err(LexRefusal::NoToken {
                     at,
                     read_to: at + 1,
@@ -713,4 +753,157 @@ fn a_keyword_without_use_after_a_reduction_is_read_again() {
     driver.read_tokens_per_stack();
     let parsed = driver.parse_streaming("ak", lexer, None::<NoScanner>);
     assert!(parsed.is_ok(), "{:?}", parsed.err());
+}
+
+#[test]
+fn a_lone_quote_is_found_on_its_own_line_only() {
+    for (line, end) in [
+        ("a, 'b')", None),
+        ("a', 'b')", Some(2)),
+        ("a', \"b')", Some(5)),
+        ("a)\n'", None),
+        ("a\\', b'", Some(7)),
+        ("a\\', b", None),
+        ("a\\\\', b", Some(4)),
+        ("", None),
+    ] {
+        assert_eq!(after_lone_quote(line.as_bytes(), 0), end, "{line}");
+    }
+    assert_eq!(after_lone_quote(b"'a'", 1), Some(3));
+    assert_eq!(after_lone_quote(b"a", 9), None);
+    // Every mistake asks, so a long line is not read to its end.
+    let long = format!("'{}", "a".repeat(5_000));
+    assert_eq!(after_lone_quote(long.as_bytes(), 0), None);
+}
+
+/// Gives a token without text wherever a state has an action for it.
+struct EmptyEnd(SymbolId);
+
+impl BranchExternalScanner for EmptyEnd {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        Some(ExternalScannerSnapshot(Vec::new()))
+    }
+
+    fn restore(&mut self, _: &ExternalScannerSnapshot) -> bool {
+        true
+    }
+
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        _: crate::LexMode,
+    ) -> Option<crate::ts_lexer::NextToken> {
+        (valid == [true] && matches!(input.as_bytes().get(pos), None | Some(b'?'))).then_some(
+            crate::ts_lexer::NextToken {
+                kind: u32::from(self.0.0),
+                start: pos as u32,
+                end: pos as u32,
+            },
+        )
+    }
+}
+
+// The state after `n` reduces before the scanner's `z`, which then has no use
+// inside the brackets. The mistake is the text behind that empty token.
+#[test]
+fn recovery_reads_on_behind_an_empty_scanner_token() {
+    let mut grammar = GrammarBuilder::new("ends")
+        .token("n", "n")
+        .token("l", "l")
+        .token("r", "r")
+        .external("z")
+        .rule("S", vec!["E", "z"])
+        .rule("E", vec!["l", "E", "r"])
+        .rule("E", vec!["n"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let (r, z) = (
+        table.symbol_to_index[&id("r")],
+        table.symbol_to_index[&id("z")],
+    );
+    for state in 0..table.state_count {
+        table.lex_modes[state].external_lex_state = 1;
+        let ends = table.action_table[state][r].clone();
+        if matches!(ends.first(), Some(Action::Reduce(_))) {
+            table.action_table[state][z] = ends;
+            table.external_scanner_states[state] = vec![true];
+        }
+    }
+    let lexer = |source: &str, at: usize, _, _| {
+        let name = &source[at..=at];
+        let symbol = grammar
+            .find_symbol_by_name(name)
+            .ok_or(LexRefusal::NoToken {
+                at,
+                read_to: at + 1,
+            })?;
+        Ok(crate::ts_lexer::NextToken {
+            kind: u32::from(symbol.0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    for (input, mistakes) in [
+        ("lnr", &[][..]),
+        ("ln?r", &[(2, 3)]),
+        ("ln", &[(2, 2)]),
+        // Both belong to one mistake.
+        ("lln?", &[(3, 4)]),
+    ] {
+        let mut scanner = EmptyEnd(id("z"));
+        let parsed = Driver::new(&table).parse_with_recovery(input, lexer, Some(&mut scanner));
+        let parsed = parsed.unwrap_or_else(|failure| panic!("{input}: {failure:?}"));
+        let errors = parsed.errors.iter();
+        let spans: Vec<_> = errors.map(|e| (e.byte_start, e.byte_end)).collect();
+        assert_eq!(spans, mistakes, "{input}");
+        assert!(!parsed.forest.view().roots().is_empty(), "{input}");
+    }
+}
+
+// Nothing is wrong with a scanner whose empty tokens fit only behind text that
+// the driver has added. The mistake is the end of the input.
+#[test]
+fn empty_tokens_behind_an_insertion_are_a_mistake_in_the_input() {
+    let mut grammar = GrammarBuilder::new("ends")
+        .token("l", "l")
+        .token("k", "k")
+        .token("r", "r")
+        .external("z")
+        .rule("S", vec!["l", "k", "B", "r"])
+        .rule("B", vec!["B", "z"])
+        .rule("B", vec!["z"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    for mode in &mut table.lex_modes {
+        mode.external_lex_state = 1;
+    }
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let parse = |input: &str| {
+        let lexer = |source: &str, at: usize, _| {
+            Some(crate::ts_lexer::NextToken {
+                kind: u32::from(id(source.get(at..=at)?).0),
+                start: at as u32,
+                end: at as u32 + 1,
+            })
+        };
+        let mut scanner = EmptyEnd(id("z"));
+        Driver::new(&table).parse_streaming_with_branch_scanner(input, lexer, Some(&mut scanner))
+    };
+    let Err(GlrError::UnexpectedToken(mistake)) = parse("l") else {
+        panic!("the end of the input is the mistake");
+    };
+    assert_eq!((mistake.byte_start, mistake.found_is_eof), (1, true));
+    assert_eq!(mistake.expected, [id("k")]);
+    // Here the scanner repeats itself on its own.
+    let Err(GlrError::Lex(message)) = parse("lk") else {
+        panic!("the scanner never ends");
+    };
+    assert!(message.contains("too many zero-width tokens"), "{message}");
 }

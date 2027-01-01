@@ -1225,6 +1225,8 @@ fn glr_expected_token_names(language: &'static TSLanguage, expected: &[SymbolId]
     let mut names: Vec<String> = expected
         .iter()
         .map(|symbol| glr_symbol_name(language, *symbol))
+        // A NUL token has no name to show.
+        .filter(|name| !name.is_empty())
         .collect();
     names.sort();
     names.dedup();

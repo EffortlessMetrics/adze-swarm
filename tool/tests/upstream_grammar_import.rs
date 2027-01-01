@@ -54,10 +54,12 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
+    std::fs::create_dir(path.join("blocks"))?;
     std::fs::create_dir(path.join("parts"))?;
     std::fs::create_dir(path.join("calls"))?;
     std::fs::create_dir(path.join("stars"))?;
     std::fs::create_dir(path.join("breaks"))?;
+    std::fs::create_dir(path.join("tails"))?;
     let go_dependency = if go {
         "tree-sitter-go = { version = \"=0.25.0\", optional = true }"
     } else {
@@ -137,6 +139,14 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/orders.js"),
         ),
         (
+            "tails/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/tails.js"),
+        ),
+        (
+            "tails/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/tails_scanner.c"),
+        ),
+        (
             "breaks/grammar.js",
             include_str!("fixtures/upstream_grammar_import/breaks.js"),
         ),
@@ -177,6 +187,14 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/parts_scanner.c"),
         ),
         (
+            "blocks/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/blocks.js"),
+        ),
+        (
+            "blocks/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/blocks_scanner.c"),
+        ),
+        (
             "ties.js",
             include_str!("fixtures/upstream_grammar_import/ties.js"),
         ),
@@ -211,6 +229,10 @@ opt-level = 2
         (
             "queried.js",
             include_str!("fixtures/upstream_grammar_import/queried.js"),
+        ),
+        (
+            "choices.js",
+            include_str!("fixtures/upstream_grammar_import/choices.js"),
         ),
         (
             "reserved.js",
@@ -343,7 +365,14 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 71 + usize::from(go));
+    // Counted, so that two changes can each add a test. One test needs Go.
+    let tests = include_str!("fixtures/upstream_grammar_import/lib.rs")
+        .matches("#[test]")
+        .count();
+    let passed = format!(
+        "test result: ok. {} passed; 0 failed",
+        tests - usize::from(!go)
+    );
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }
@@ -373,7 +402,9 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         code_blocks(&guide, "rust"),
         code_blocks(&guide, "text"),
     );
-    let (&[tables], &[build, program], &[_, printed]) = (&tables[..], &rust[..], &text[..]) else {
+    let (&[tables], &[build, program], &[_, printed, mistake]) =
+        (&tables[..], &rust[..], &text[..])
+    else {
         anyhow::bail!("the guide has other code blocks now, so update this test");
     };
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -385,7 +416,21 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
     let path = project.path();
     // A backslash starts an escape in TOML, so Windows paths need slashes.
     let checkout = repository.display().to_string().replace('\\', "/");
-    let tables = tables.replace("../adze-swarm", &checkout);
+    // The guide names the released packages. Build it against this checkout.
+    let mut tables = tables.to_string();
+    for (released, local) in [
+        (
+            concat!("adze = { version = \"", env!("CARGO_PKG_VERSION"), "\""),
+            format!("adze = {{ path = \"{checkout}/runtime\""),
+        ),
+        (
+            concat!("adze-tool = \"", env!("CARGO_PKG_VERSION"), "\""),
+            format!("adze-tool = {{ path = \"{checkout}/tool\" }}"),
+        ),
+    ] {
+        anyhow::ensure!(tables.contains(released), "the guide must use {released}");
+        tables = tables.replace(released, &local);
+    }
     std::fs::create_dir(path.join("src"))?;
     std::fs::write(
         path.join("Cargo.toml"),
@@ -402,9 +447,12 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| repository.join("target"), PathBuf::from)
         .join("upstream-grammar-consumer");
-    let output = cargo(path, &["run", "--quiet"])
-        .env("CARGO_TARGET_DIR", target)
-        .output()?;
+    let run = || {
+        cargo(path, &["run", "--quiet"])
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+    };
+    let output = run()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     anyhow::ensure!(output.status.success(), "{stderr}");
     anyhow::ensure!(
@@ -412,6 +460,21 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         "the guide's program has warnings:\n{stderr}"
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), printed);
+
+    // The guide then breaks the input.
+    let (valid, broken) = (
+        r##"r#"{"name": "adze", "tags": [1, 2, true]}"#"##,
+        r##"r#"{"name" "adze"}"#"##,
+    );
+    anyhow::ensure!(
+        program.contains(valid) && guide.contains(r#"`{"name" "adze"}`"#),
+        "the guide has another input now, so update this test"
+    );
+    std::fs::write(path.join("src/main.rs"), program.replace(valid, broken))?;
+    let output = run()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    anyhow::ensure!(!output.status.success(), "the broken input was accepted");
+    assert!(stderr.starts_with(mistake), "{stderr}");
     Ok(())
 }
 

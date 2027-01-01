@@ -75,6 +75,8 @@ pub(super) struct Live<'a> {
     texts: Vec<bool>,
     /// The tokens of the scanner.
     scanned_symbols: Vec<u16>,
+    /// What [`Live::later`] found, by primary state.
+    later: Vec<OnceCell<Box<[bool]>>>,
     /// The last place where the lexer found nothing, behind white space.
     stalled: Cell<usize>,
     /// Where the lexer or the scanner did what they must not do. No tree can be
@@ -115,6 +117,7 @@ impl Live<'_> {
         let mut scanner = self.scanner.as_ref()?.borrow_mut();
         let scanner: &mut dyn BranchExternalScanner = &mut *scanner;
         let before = self.states.borrow().get(before as usize)?.clone();
+        // The lexer reads extras with parts from the restored state.
         if !scanner.restore(&before) || !asked.contains(&true) {
             return None;
         }
@@ -296,6 +299,20 @@ impl Live<'_> {
         known.map_or(&[], |known| known.get_or_init(find))
     }
 
+    /// See [`States::asked_later`], for all of the states that Tree-sitter has
+    /// as one.
+    fn later(&self, states: &States<'_>, state: StateId) -> &[bool] {
+        let known = self.later.get(usize::from(states.primary(state)));
+        let find = || {
+            let asked = match states.twins(state) {
+                [] => states.asked_later(state),
+                twins => states.asked_later_in(state, twins),
+            };
+            asked.into_boxed_slice()
+        };
+        known.map_or(&[], |known| known.get_or_init(find))
+    }
+
     fn read(
         &self,
         states: &States<'_>,
@@ -308,7 +325,18 @@ impl Live<'_> {
         let mut lexed = None;
         if scanned.is_none() {
             lexed = self.lex(states, state, at);
-            if lexed.is_none() && self.scanner.is_some() {
+            // Tree-sitter takes the empty token before the end of the input, and
+            // before a token behind white space.
+            let end = u32::from(states.table.eof_symbol.0);
+            if self.scanner.is_some()
+                && lexed.is_none_or(|token| token.kind == end || token.start > at)
+            {
+                let later = self.later(states, state);
+                if !later.is_empty() {
+                    scanned = self.scan(states, state, at, (first, later));
+                }
+            }
+            if scanned.is_none() && lexed.is_none() && self.scanner.is_some() {
                 // `ts_parser__lex` in error mode: any token of the scanner. A
                 // token without a use ends the stack in any case.
                 let used = |symbol: &u16| {
@@ -478,6 +506,7 @@ pub(in super::super) fn follow<'a, T>(
         input,
         extras,
         adjacency: Adjacency::new(language),
+        later: vec![OnceCell::new(); scanner.as_ref().map_or(0, |_| primary_states.first.len())],
         scanner: scanner.map(RefCell::new),
         states: RefCell::new(vec![first.clone()]),
         numbers: RefCell::new(HashMap::from([(first, 0)])),

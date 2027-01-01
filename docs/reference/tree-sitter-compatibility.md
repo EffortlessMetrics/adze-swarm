@@ -130,7 +130,7 @@ subset:
 | Area | Supported surface |
 | --- | --- |
 | Tree entry | `Tree::root_node()`, `Tree::language()`, document-backed tree creation |
-| Child traversal | `child(i)`, `named_child(i)`, `child_count()`, `named_child_count()` |
+| Child traversal | `child(i)`, `named_child(i)`, `children(cursor)`, `named_children(cursor)`, `child_count()`, `named_child_count()` |
 | Sibling and parent traversal | `parent()`, `next_sibling()`, `prev_sibling()`, named sibling filtering |
 | Cursor traversal | forward, reverse/end, reset/reuse, depth, descendant indexing |
 | Ranges | `start_byte()`, `end_byte()`, `start_position()`, `end_position()` |
@@ -151,16 +151,31 @@ table and the source differ.
 | --- | --- |
 | `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
 | `Parser` | `new`, `set_language`, `language`, `parse` |
-| `Tree` | `from_document`, `language`, `root_node`, `root_kind`, `edit`, `error_count`, `has_errors` |
-| `Node` | `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
+| `Tree` | `from_document`, `language`, `root_node`, `walk`, `root_kind`, `edit`, `error_count`, `has_errors` |
+| `Node` | `id`, `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `child_with_descendant`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_name_for_named_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
 | `TreeCursor` | `node`, `depth`, `descendant_index`, `goto_descendant`, `goto_first_child`, `goto_last_child`, `goto_first_child_for_byte`, `goto_first_child_for_point`, `goto_next_sibling`, `goto_previous_sibling`, `goto_parent`, `field_name`, `field_id`, `reset`, `reset_to` |
 
 `from_generated`, `from_ts_language`, `Language::new`, `node_types_json`,
 `from_document`, `root_kind`, `error_count`, `has_errors`, `text`,
 `Node::field_name` and `Node::field_id_for_child` are Adze additions.
 
+A `Node` is a small copy that can be compared with `==` and kept in a `HashSet`
+or a `HashMap`. Two nodes are equal only if they are the same node of the same
+document. `{:?}` writes the kind and the positions, as in Tree-sitter.
+Clippy's `mutable_key_type` warns about such keys, because a node refers to its
+tree. You can allow it there: the hash and `==` use only the node's
+number, which does not change.
+
 These methods exist but behave differently:
 
+- `child`, `named_child` and the counts use `usize`, as in version 0.25 of the
+  binding. Versions from 0.26 take a `u32` index. `field_name_for_child` takes a
+  `usize` here and a `u32` there.
+- `Point` has `u32` fields and no `new`. In Tree-sitter they are `usize`.
+- `child_with_descendant` returns `None` for a node that is not below this one.
+  Tree-sitter can return an unrelated child.
+- The root node of a cloned tree equals the root of the original. In
+  Tree-sitter only the nodes below it do.
 - `Tree::edit` only records the edit. The nodes keep their old positions, and
   `parse` ignores the old tree and reads the whole source.
 - `is_error` is also true for a missing node. In Tree-sitter it is false.
@@ -178,7 +193,6 @@ that calls them does not compile:
 | Partial and other input | `included_ranges`, `set_included_ranges`, `parse_with_options`, `parse_custom_encoding`, the UTF-16 functions, `root_node_with_offset` |
 | Time limits and cancellation | `set_timeout_micros`, `timeout_micros`, `set_cancellation_flag`, `cancellation_flag`, `Parser::reset` |
 | Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
-| Other node access | `Node::id`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `field_name_for_named_child`, `child_with_descendant`, `Tree::walk` |
 | Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
 To limit the time of a parse or to cancel it, call `parse` inside a closure of
@@ -392,39 +406,44 @@ counted with `glr` on source packages of a Linux distribution. Few or no files w
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-Of the two published Perl grammars, the maintained one is accepted (crate
-`ts-parser-perl` 2.1.4). Its parser accepts all of 1,487 files that Tree-sitter
-accepts, and 963 trees are equal. In the other 524, documentation follows
-`__END__` or `__DATA__`. Tree-sitter has a `pod` node there, and Adze has it in the
-`data_section`, for the reason below. All trees up to that place are equal.
+Of 102 published grammars that were tried, 101 import. The exception is the older
+of two Perl grammars.
 
-The import refuses the older grammar (crate `tree-sitter-perl` 1.1.2), with an
-error that names the reason. Both have tokens that can match nothing where the
-scanner could find a token behind the empty one. Tree-sitter's lexer returns the
-empty token first and asks the scanner afterwards. Adze's lexer returns no empty
-tokens, so it would ask too early. Where no scanner token follows, as in Verilog,
-such a token is accepted, and the tokens that Tree-sitter would not read beside
-it are not read here either.
+Of the two published Perl grammars, the maintained one is accepted (crate
+`ts-parser-perl` 2.1.4). All of 1,487 files that Tree-sitter accepts have an equal
+tree. The import refuses the older one (crate `tree-sitter-perl` 1.1.2), with an
+error that names the reason.
+
+Both have tokens that can match nothing. Tree-sitter's lexer returns such a token
+empty where nothing else fits, and only then asks the scanner for the tokens that
+follow. Adze's lexer returns no empty tokens. The generated parser asks the
+scanner for those tokens in a second step instead, once the lexer has found no
+text. Tokens of the lexer that Tree-sitter would not read beside the empty one are
+left out. Where both kinds follow, as in the older Perl grammar, the order can
+differ, so the import refuses the grammar.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A
 grammar written in Rust has to accept the mark itself.
 
-The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
-each.
+The generated parsers of large languages, such as C++ and Perl, are large.
+`rustc` takes 10 to 40 seconds for each on a machine with four cores.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
-  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
-  and common array, string and `Object` methods. Anything else, including a
-  change to an object after its construction, is an error that names the line.
-- `require` loads other `.js` files, and `grammar(base, { ... })` extends the
-  grammar that one of them exports. A relative name starts at the requiring
-  file. Any other name is looked up in `node_modules` of each parent directory
-  and then beside the grammar's package. `import` is not supported.
+  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`,
+  optional chaining and common array, string and `Object` methods. After its
+  construction, an array can change through `push`, an object through
+  `Object.assign`, and `module.exports` also through an assignment to one of its
+  properties. Anything else is an error that names the line. The finished `grammar.json` avoids such errors.
+- `require` and `import` load other `.js` and `.mjs` files, and
+  `grammar(base, { ... })` extends the grammar that one of them exports. A relative
+  name starts at the file that loads it. Any other name is looked up in
+  `node_modules` of each parent directory and then beside the grammar's package.
+  `export ... from` and JSON files are not supported.
 - A build script should watch every file that the grammar reads. The function
   `adze_tool::grammar_js::evaluate_grammar_js_file` returns the list.
 - Precedence follows Tree-sitter, including named levels, `precedences` lists
@@ -485,7 +504,8 @@ comparison for JSON and for grammars that combine the features below. Add
   `/\s/` and the token is not immediate, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
-  set `opt-level = 2` under `[profile.dev.build-override]`.
+  set `opt-level = 2` under `[profile.dev.build-override]`, and under
+  `[profile.release.build-override]` for release builds.
 
 ### Where Broader Coverage Is Needed
 

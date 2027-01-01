@@ -8,7 +8,8 @@ CLI version. It is a user-facing companion to the `adze` runtime and
 `adze-tool` build-time code generation crate.
 
 This crate is part of the [Adze](https://github.com/effortlessmetrics/adze)
-workspace, an AST-first grammar toolchain for Rust.
+workspace, an AST-first grammar toolchain for Rust. To write a grammar, see the
+[`adze`](https://crates.io/crates/adze) crate.
 
 For usage and options, run `adze --help` or `adze <command> --help`.
 The binary shares its name with the runtime library. To build its Rustdoc
@@ -17,9 +18,10 @@ pages from the checkout without overwriting the library pages, run
 
 ## Common Commands
 
-These commands assume an `adze` binary built from this checkout or a local
-package. Published `cargo install adze-cli` usage remains a release-surface
-claim blocked on the post-publish install receipt tracked in #325.
+Install version 0.10.0 with `cargo install adze-cli --version 0.10.0 --locked`.
+The [crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+covers Linux x86_64. Windows and macOS were not tested. This page describes the
+version in this checkout, so some details can differ. The commands also work with an `adze` binary built from this checkout.
 
 ```bash
 adze init calc
@@ -449,31 +451,48 @@ the temporary parser separately from the starter. Include `adze` with the
 `serde_json` with `raw_value` when preparing your cache or vendor directory.
 A successful `cargo test` in the starter only covers its own dependencies.
 
-Direct cached-executable reuse is disabled while issue #1067 establishes
-complete build-input custody. The generated runner currently depends on
-mutable workspace packages or floating registry requirements, and a grammar
-hash plus a source-tree walk does not identify the resolved lock state,
-transitive dependencies, Cargo configuration, compiler wrappers or arbitrary
-build-script inputs. A seven-day expiry cannot make an incomplete key safe.
-The CLI therefore uses the checked temporary-project path instead of executing
-a potentially stale cache entry. This also applies to existing cache entries.
+Direct cached-executable reuse is disabled while issue #1067 is open. Every
+parse builds its own runner, whatever the cache directory already holds. A
+stored runner may only be used if its key names everything the build read, and
+turning reuse on is a separate decision.
 
 ```bash
 adze parse src/grammar.rs input.txt
 ADZE_RUNNER_CACHE=off adze parse src/grammar.rs input.txt
 ```
 
-The candidate-key, atomic publication and integrity-check machinery remains
-covered by isolated fixtures for future admission work. It does not yet provide
-a supported zero-Cargo warm-hit path. Candidate scanning handles ordinary and
-inline modules and literal raw-data includes. Explicit or conditional module
-paths, modules declared inside a block, Rust `include!` fragments, opaque macro
-invocations, attribute arguments that name an include macro and syntax the
-scanner cannot parse require Cargo validation. A candidate key covers the full
-`rustc -vV` output and the `RUSTFLAGS`, `RUSTC*`, `RUSTUP_TOOLCHAIN`,
-`CARGO_BUILD_*`, `CARGO_PROFILE_*` and `CARGO_TARGET_*` variables, not Cargo
-configuration files or build-script inputs. Production admission requires complete dependency and
-configuration evidence.
+The disabled cache is covered by isolated fixtures for future admission work. It
+does not yet provide a supported zero-Cargo warm-hit path. Its builds are pinned
+in four ways:
+
+- **Grammar files** are compiled from a private copy of the bytes in the key, so
+  an edit during the build cannot matter. Ordinary and inline modules and
+  literal raw-data includes below the grammar's directory are copied. Explicit
+  or conditional module paths, modules declared inside a block, Rust `include!`
+  fragments, opaque macro invocations, attribute arguments that name an include
+  macro, syntax the scanner cannot parse, and a C scanner beside the grammar
+  refuse the cache.
+- **Dependencies** come from a lockfile that the first build records and later
+  builds use with `--locked`. Path and git dependencies refuse the cache, so a
+  CLI built from a checkout never uses it.
+- **Cargo configuration** files that Cargo would find are part of the key. One
+  that includes other files, sets `[env]`, replaces a dependency with local sources, or
+  selects a compiler, a wrapper, a target or a target runner refuses the cache.
+- **Environment:** Cargo and rustc inherit only a fixed list of variables, all part
+  of the key, such as `PATH`, `HOME`, `RUSTFLAGS`, `RUSTUP_TOOLCHAIN` and
+  `CARGO_PROFILE_*`. `RUSTC`, `RUSTC_WRAPPER` and similar variables refuse the
+  cache. The key also covers the full `rustc -vV` output. The cache adds variables
+  that place the target and temporary directories; those are not in the key.
+
+Like Cargo, this trusts the registry sources Cargo has extracted and the
+installed toolchain and linker. Production admission stays off.
+
+A cached build keeps its compiled dependencies in a second directory,
+`runner-deps-<version>-pinned`. The next cached build removes them if the
+compiler, a listed variable or the Cargo configuration has changed, or above
+2 GiB. One build at a time can use them; another one compiles its own. After an
+interrupted build they stay unused until you delete the directory. The build's scratch project is
+removed afterwards, unless a process of the build may still be running.
 
 This disabled executable cache and the kept dependencies use the same root
 directory, so the checks above cover both on Unix and Windows. Platforms
@@ -496,15 +515,16 @@ exclusive publication copies stream through an 8 KiB buffer. A length reported
 by the filesystem is only an early check; the read loop enforces the limit if
 a file grows. These are refusal thresholds, with no claim that every generated
 runner fits them. The artifact reservation bounds only internally copied
-artifacts; Cargo never receives the store's staging path. Compiler scratch,
-filesystem latency and immutable compiled inputs remain separate unqualified
-requirements. Scratch is retained when process ownership is unproved.
+artifacts; Cargo never receives the store's staging path. Compiler scratch
+and filesystem latency remain separate unqualified requirements.
 
 A stored executable is exposed through a durable execution lease. Destruction,
 PID, age, timeout, output status and successful decoding never release its
-reservation. The Linux warden and Windows job confirm descendant cleanup.
-Their evidence does not identify a cache owner, so cached
-execution would still retain that capacity and return an error. A
+reservation. Only a cleanup receipt does: the Linux warden or the Windows job
+proves that no process of that run is left, and the receipt names the lease it
+was started for. A runner that fails is released in the same way. A run that is
+interrupted or times out has no receipt and stays reserved, and other platforms
+never use a stored runner. A
 semantic result followed by store-finalization failure cannot trigger another
 parse. Orphan reservations require explicit administrative recovery after old
 owners and descendants are proved absent. None of this enables production
@@ -521,9 +541,10 @@ Completed nonzero rustc output leaves the partial candidate unavailable.
 
 Both runner execution paths request private protocol version 2 and preserve
 actual failed-child status before decoding. Cargo and rustc bytes are raw
-process output. All four sites inherit the CLI cwd and environment; only the
-dormant cache build additionally sets its owned CARGO_TARGET_DIR. This does
-not extend cache admission, input/config custody or platform support claims.
+process output. The fresh Cargo run and a stored runner inherit the CLI cwd and
+environment. The dormant cache build and its rustc probe start in the cache
+directory with only the listed variables. This does not extend cache admission
+or platform support claims.
 
 ## Windows notes
 

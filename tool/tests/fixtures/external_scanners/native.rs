@@ -474,3 +474,67 @@ fn a_scanner_can_have_more_than_16_tokens() {
         assert_eq!(parsed.is_ok(), source == "aqd", "{source}");
     }
 }
+
+/// Finds an omitted mark at the end of the input, however often it is asked.
+#[derive(Default)]
+pub struct Omitted;
+
+impl ExternalScanner for Omitted {
+    fn scan(&mut self, lexer: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+        lexer.is_eof().then_some(ScanResult {
+            symbol: 0,
+            length: 0,
+        })
+    }
+
+    fn serialize(&self, _: &mut Vec<u8>) {}
+
+    fn deserialize(&mut self, _: &[u8]) {}
+}
+
+/// A mark needs a `!` after it. The ambiguous operator selects the GLR engine.
+#[adze::grammar("omitted")]
+pub mod omitted {
+    #[adze::external_scanner]
+    type Scanner = super::Omitted;
+
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Program {
+        #[adze::repeat(non_empty = true)]
+        pub items: Vec<Item>,
+    }
+
+    #[derive(Debug)]
+    pub enum Item {
+        Value(Sum),
+        Marked(Mark, #[adze::leaf(text = "!")] ()),
+    }
+
+    #[derive(Debug)]
+    pub enum Sum {
+        Name(#[adze::leaf(pattern = r"[a-z]", transform = |text| text.to_string())] String),
+        Add(Box<Sum>, #[adze::leaf(text = "+")] (), Box<Sum>),
+    }
+
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct Mark;
+}
+
+#[test]
+#[cfg(feature = "glr")]
+fn a_scanner_that_keeps_finding_empty_tokens_cannot_undo_a_repair() {
+    // The repair adds the `!`. The scanner would then find another mark.
+    for source in ["a", "a+b+c", "a+"] {
+        let document = omitted::parse_document(source).unwrap();
+        let errors: Vec<_> = document
+            .diagnostics()
+            .iter()
+            .map(|error| error.byte_span())
+            .collect();
+        let end = source.len();
+        assert_eq!(errors, [end..end], "{source:?}");
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Recovered);
+    }
+}

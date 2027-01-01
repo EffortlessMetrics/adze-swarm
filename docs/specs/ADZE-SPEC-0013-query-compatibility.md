@@ -60,6 +60,11 @@ and the grammar symbol under it does not.
 `(_)` matches any named node and `_` any node. `[ ... ]` matches what any of its
 branches matches, and a capture or quantifier after it applies to each branch.
 
+A supertype matches the nodes that stand for it in their place, and
+`(supertype/kind)` those of one kind. In checked compilation `(ERROR)` matches an
+error node, `!field` a node without that field, and a group at the start of a
+pattern a sequence of siblings below any node.
+
 ### B4. Captures are stable by query capture index
 
 Captures must preserve query capture indexes and be returned in capture-index
@@ -120,6 +125,12 @@ The supported predicate family is:
 | `#match?` | regex match anywhere in the captured source text |
 | `#not-match?` | regex matches in no captured text; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
+| `#not-any-of?` | captured source text equals none of the listed literals; missing captures fail closed |
+
+Checked compilation keeps any other predicate whose name ends in `?` or `!` with
+its pattern and does not evaluate it. The caller reads and applies it. It rejects
+`#any-eq?`, `#any-not-eq?`, `#any-match?` and `#any-not-match?`, because ignoring
+them would give wrong matches without notice.
 
 When source text is unavailable, text predicates must fail closed. They must not
 return matches on node kind alone. Missing captures, invalid regexes, and node
@@ -128,8 +139,15 @@ ranges that cannot be sliced from the source must also fail closed.
 ### B10. Directives are parsed before they are product claims
 
 Property directives and predicates such as `#set!`, `#is?`, and `#is-not?` may
-be parsed and stored, but they are not a product compatibility claim until a
-consumer contract and fixture proof exist.
+be parsed and stored with the number of their pattern, but they are not a
+product compatibility claim until a consumer contract and fixture proof exist.
+
+`HighlightLanguage` is the one consumer. It reads a highlight, an injection and
+a locals query, and applies `injection.language`, `injection.self`,
+`injection.parent`, `injection.combined`, `injection.include-children`,
+`local.scope-inherits` and `(#is-not? local)`, with the meaning that the
+`tree-sitter-highlight` crate gives them. `runtime/tests/query_highlights.rs`
+is the fixture proof. Other directives stay advisory.
 
 ### B11. Cursor options affect matching
 
@@ -145,7 +163,7 @@ captures overlap the configured range.
 ### B12. Errors are explicit
 
 Query compilation should reject unsupported syntax, unknown node kinds, unknown
-fields, invalid captures, invalid predicates, and invalid regexes with structured
+fields, invalid captures, predicates that B9 does not admit, and invalid regexes with structured
 errors where available.
 
 ## Normative Requirements
@@ -164,7 +182,7 @@ claim_class = "runtime_behavior"
 ## Non-Goals
 
 - No full Tree-sitter query parity claim.
-- No directive semantics for highlighting or injection yet.
+- No directive semantics beyond those that B10 lists.
 - No multiple-parse-alternative query matching over GLR forests.
 - No imported grammar corpus parity guarantee.
 - No query JSON schema stability.
@@ -206,8 +224,8 @@ Source-aware text predicate:
 Expected gap:
 
 ```text
-Do not claim directive-driven highlighting or injection compatibility until
-consumer behavior and fixture proof exist.
+Do not claim directives beyond the list in B10 until consumer behavior and
+fixture proof exist.
 ```
 
 ## Test Mapping

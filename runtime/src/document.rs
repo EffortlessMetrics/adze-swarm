@@ -19,6 +19,8 @@ mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
+#[cfg(feature = "query")]
+mod supertypes;
 mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
@@ -100,6 +102,8 @@ impl ParseOutcome {
 /// `AdzeDocument` owns the source text and the parser's selected concrete
 /// syntax tree. Additional views should project from this document instead of
 /// reparsing or constructing a separate parse truth.
+///
+/// Threads can share a document or move it. A clone shares the content.
 #[derive(Clone, Debug)]
 pub struct AdzeDocument {
     snapshot: Arc<DocumentSnapshot>,
@@ -133,6 +137,10 @@ struct DocumentSnapshot {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
+    /// Whether the tree has a node for each hidden rule. The LR parser leaves
+    /// out those with a single child.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    keeps_hidden: bool,
     /// Set if the parse did not look for ambiguities.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     later_ambiguities: Option<LaterAmbiguities>,
@@ -279,6 +287,8 @@ impl AdzeDocument {
                 streaming_rejection: None,
                 ambiguities,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                keeps_hidden: false,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 later_ambiguities: None,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -298,6 +308,12 @@ impl AdzeDocument {
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_hidden_rules(mut self) -> Self {
+        Arc::make_mut(&mut self.snapshot).keeps_hidden = true;
+        self
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
     pub(crate) fn with_later_ambiguities(
         mut self,
         search: crate::__private::LaterAmbiguities,
@@ -307,6 +323,26 @@ impl AdzeDocument {
             found: std::sync::OnceLock::new(),
         });
         self
+    }
+
+    /// Whether the parser was generated from a Tree-sitter grammar.
+    #[cfg(feature = "query")]
+    pub(crate) fn is_imported(&self) -> bool {
+        #[cfg(feature = "pure-rust")]
+        return (self.pure_language).is_some_and(|language| language.is_imported());
+        #[cfg(not(feature = "pure-rust"))]
+        false
+    }
+
+    /// The extras that are rules with parts, such as a comment with a marker.
+    /// Their kinds have no extra flag, because the rule can also stand elsewhere.
+    #[cfg(feature = "query")]
+    pub(crate) fn extra_rules(&self) -> Vec<SymbolId> {
+        #[cfg(feature = "pure-rust")]
+        if let Some(language) = self.pure_language {
+            return crate::pure_parser::extra::extra_rules(language);
+        }
+        Vec::new()
     }
 
     pub(crate) fn matches_native_language(
@@ -922,7 +958,8 @@ impl SyntaxTree {
     /// kind. Names absent from the language field table are rejected as unknown
     /// fields. Genuinely positional children (no field name or id) are skipped.
     /// A field inside a hidden rule, such as the helper of an optional part,
-    /// may also be granted to the node around that rule.
+    /// may also be granted to the node around that rule. A field that belongs to
+    /// a supertype is granted to the nodes that hold the supertype.
     /// Structural symmetry is out of scope here; run [`validate`](Self::validate)
     /// for the node/edge/parent diagnosis.
     pub fn validate_fields(&self, language: &LanguageMetadata) -> Result<(), FieldValidationError> {
@@ -967,11 +1004,11 @@ impl SyntaxTree {
                 .get_or_insert_with(|| self.nodes_around_hidden_rules(language))
                 .get(parent.as_usize())
                 .and_then(|&node| self.node_record(node));
-            if around.is_some_and(|record| {
-                language
-                    .field_semantics(record.grammar_id(), field_name)
-                    .is_some()
-            }) {
+            let around = around.map_or(owner, NodeRecord::grammar_id);
+            if language.field_semantics(around, field_name).is_some()
+                || language.is_field_of_supertype(owner, field_name)
+                || language.is_field_of_supertype(around, field_name)
+            {
                 continue;
             }
             if language.field_name_is_known(field_name) {
@@ -1014,12 +1051,15 @@ impl SyntaxTree {
     }
 
     /// The children of a node that carry no field. The children of a hidden
-    /// rule stand in its place, as in the schema.
+    /// rule or of a supertype stand in its place, as in the schema. A hidden
+    /// rule that an alias shows is one child. It has no kind here, and neither
+    /// has a child with a field of a supertype: the schema does not list them.
     fn unfielded_children(
         &self,
         language: &LanguageMetadata,
         parent: NodeId,
-    ) -> Vec<(NodeId, SymbolId)> {
+    ) -> Vec<(NodeId, Option<SymbolId>)> {
+        let owner = self.node_record(parent).map(NodeRecord::grammar_id);
         let edges = |node: NodeId| {
             let range = self.node_record(node).map(|record| record.edge_range());
             range
@@ -1027,16 +1067,33 @@ impl SyntaxTree {
                 .unwrap_or_default()
         };
         let mut unfielded = Vec::new();
-        let mut open = vec![edges(parent).iter()];
-        while let Some(level) = open.last_mut() {
+        // Edges still to visit, and for a renamed rule, where its children begin.
+        let mut open = vec![(edges(parent).iter(), None)];
+        while let Some((level, renamed)) = open.last_mut() {
             let Some(edge) = level.next() else {
+                if let Some((node, first)) = *renamed
+                    && unfielded.len() > first
+                {
+                    unfielded.truncate(first);
+                    unfielded.push((node, None));
+                }
                 open.pop();
                 continue;
             };
-            if edge.field_id.is_some() || edge.unresolved_field_name.is_some() {
+            let child = edge.child_id();
+            if let Some(field) = edge.field_id {
+                let name = language.field_name_for_id(field.get());
+                if owner.zip(name).is_some_and(|(owner, name)| {
+                    language.field_semantics(owner, name).is_none()
+                        && language.is_field_of_supertype(owner, name)
+                }) {
+                    unfielded.push((child, None));
+                }
                 continue;
             }
-            let child = edge.child_id();
+            if edge.unresolved_field_name.is_some() {
+                continue;
+            }
             let Some(record) = self.node_record(child) else {
                 continue;
             };
@@ -1050,7 +1107,12 @@ impl SyntaxTree {
             let actual = record.grammar_id();
             // A corrupt child link can form a cycle.
             if language.is_hidden_rule(actual) && open.len() <= self.nodes.len() {
-                open.push(edges(child).iter());
+                let alias = record.alias_symbol_id().and_then(|id| language.symbol(id));
+                let renamed = alias.is_some_and(|kind| kind.is_visible());
+                open.push((
+                    edges(child).iter(),
+                    renamed.then_some((child, unfielded.len())),
+                ));
                 continue;
             }
             // Anonymous tokens (e.g. "-") are not named children: canonical
@@ -1058,7 +1120,7 @@ impl SyntaxTree {
             if language.symbol(actual).is_some_and(|kind| !kind.is_named()) {
                 continue;
             }
-            unfielded.push((child, actual));
+            unfielded.push((child, Some(actual)));
         }
         unfielded
     }
@@ -1103,7 +1165,7 @@ impl SyntaxTree {
                 {
                     continue;
                 }
-                if let Some((child, actual)) = unfielded.first().copied() {
+                if let Some((child, Some(actual))) = unfielded.first().copied() {
                     return Err(ChildValidationError::ChildNotGranted {
                         parent,
                         child,
@@ -1115,6 +1177,10 @@ impl SyntaxTree {
             };
             let mut children = Vec::new();
             for (child, actual) in unfielded {
+                let Some(actual) = actual else {
+                    children.push(child);
+                    continue;
+                };
                 let admitted = facts
                     .target_kinds
                     .iter()
@@ -1129,7 +1195,7 @@ impl SyntaxTree {
                 }
                 children.push(child);
             }
-            if facts.required && children.is_empty() {
+            if children.is_empty() && language.requires_named_child(owner) {
                 return Err(ChildValidationError::MissingRequiredChild { parent, owner });
             }
             if !facts.multiple && children.len() > 1 {
@@ -1779,6 +1845,31 @@ impl LanguageMetadata {
             .map(|(name, facts)| (name.as_str(), facts))
     }
 
+    /// The supertypes whose fields a query finds on `owner`, because the tree
+    /// does not show a supertype. The facts of `owner` leave those fields out.
+    /// Unlike [`Self::supertypes_below`], this counts those that stand in a field.
+    #[cfg(feature = "query")]
+    pub(crate) fn supertypes_with_fields_for(&self, owner: SymbolId) -> BTreeSet<SymbolId> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![owner];
+        while let Some(kind) = pending.pop() {
+            let fields = self.field_semantics.get(&kind).into_iter().flatten();
+            let children = self.child_semantics.get(&kind);
+            let targets = (fields.map(|(_, facts)| facts).chain(children))
+                .flat_map(|facts| &facts.target_kinds)
+                .chain(self.subtypes.get(&kind).into_iter().flatten());
+            for &target in targets {
+                let supertype = self
+                    .symbol(target)
+                    .is_some_and(|kind| kind.is_supertype() && !kind.is_visible());
+                if supertype && found.insert(target) {
+                    pending.push(target);
+                }
+            }
+        }
+        found
+    }
+
     /// Return whether canonical facts are available and how they were obtained.
     pub fn field_schema_availability(&self) -> FieldSchemaAvailability {
         self.field_schema_availability
@@ -1825,11 +1916,46 @@ impl LanguageMetadata {
         candidate == supertype || self.subtypes(supertype).contains(&candidate)
     }
 
-    /// Whether this is a rule without a node type of its own, such as the
-    /// helper for an optional part. A supertype has one.
+    /// Whether the children of this symbol stand in its place in the schema. It
+    /// is the helper for an optional part, another hidden rule, or a supertype.
     fn is_hidden_rule(&self, symbol: SymbolId) -> bool {
         self.symbol(symbol)
-            .is_some_and(|kind| !kind.is_visible() && !kind.is_terminal() && !kind.is_supertype())
+            .is_some_and(|kind| !kind.is_visible() && !kind.is_terminal())
+    }
+
+    /// The supertypes that can stand among the children of `owner`, also those
+    /// inside other supertypes.
+    fn supertypes_below(&self, owner: SymbolId) -> BTreeSet<SymbolId> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![owner];
+        while let Some(symbol) = pending.pop() {
+            let facts = self.child_semantics(symbol);
+            for &target in facts.iter().flat_map(|facts| &facts.target_kinds) {
+                let is_supertype = self.symbol(target).is_some_and(|kind| kind.is_supertype());
+                if is_supertype && found.insert(target) {
+                    pending.push(target);
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a supertype among the children of `owner` has this field.
+    fn is_field_of_supertype(&self, owner: SymbolId, field_name: &str) -> bool {
+        self.supertypes_below(owner)
+            .into_iter()
+            .any(|supertype| self.field_semantics(supertype, field_name).is_some())
+    }
+
+    /// Whether every form of `owner` has a named child. A supertype can also be
+    /// an anonymous token, such as `_` for a pattern in Rust. The facts of its
+    /// parent don't say so, but its own facts then require no child.
+    fn requires_named_child(&self, owner: SymbolId) -> bool {
+        let required = |symbol| {
+            self.child_semantics(symbol)
+                .is_some_and(|facts| facts.required)
+        };
+        required(owner) && self.supertypes_below(owner).into_iter().all(required)
     }
 
     /// Return whether any node kind in the schema is granted this field name.
@@ -2134,10 +2260,10 @@ impl ParseDiagnostic {
     // once. Only an exact native rendering at this checkpoint qualifies.
     // Typed extraction uses the retained driver fact, never this test.
     fn display_error(&self) -> Option<crate::errors::ParseError> {
-        // LR stores the flattened token and list, without a location. Preserve
-        // that field and custom notes, but render an ambiguous list from the
-        // structured names when the stored text matches exactly.
-        if crate::errors::needs_quoted_names(&self.expected)
+        // The message can be the flattened token and list, without a location.
+        // Preserve that field and custom notes, but render the sentence from
+        // the structured facts when the stored text matches exactly.
+        if !self.expected.is_empty()
             && let Some(found) = &self.found
             && self.message
                 == crate::diagnostic_format::unexpected_token_message(
@@ -4188,6 +4314,47 @@ mod tests {
             check(vec![]),
             Err(ChildValidationError::MissingRequiredChild { owner, .. }) if owner == SymbolId(16)
         ));
+
+        // The same for a supertype, which can be an anonymous token as well:
+        // _tail -> num | "+"
+        grammar.supertypes.push(SymbolId(15));
+        let check = |grammar: &adze_ir::Grammar, tail| {
+            let document = AdzeDocument::from_parse_result(
+                "1",
+                node(16, vec![node(15, tail)]),
+                0,
+                "child-fixture",
+                grammar,
+                &ParseTable::default(),
+            );
+            document.validate_children()
+        };
+        assert_eq!(check(&grammar, vec![node(1, vec![])]), Ok(()));
+        assert!(matches!(
+            check(&grammar, vec![node(2, vec![])]),
+            Err(ChildValidationError::ChildNotGranted { actual, .. }) if actual == SymbolId(2)
+        ));
+        assert!(matches!(
+            check(&grammar, vec![]),
+            Err(ChildValidationError::MissingRequiredChild { .. })
+        ));
+        grammar.tokens.insert(
+            SymbolId(30),
+            adze_ir::Token {
+                name: "+".to_string(),
+                pattern: adze_ir::TokenPattern::String("+".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.add_rule(Rule {
+            lhs: SymbolId(15),
+            rhs: vec![Symbol::Terminal(SymbolId(30))],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(30),
+        });
+        assert_eq!(check(&grammar, vec![node(30, vec![])]), Ok(()));
     }
 
     #[test]

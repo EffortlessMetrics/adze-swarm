@@ -29,8 +29,9 @@ Tests whether captured source text equals a literal or another capture's text.
 ; Match only 'if' keywords
 (keyword) @kw (#eq? @kw "if")
 
-; Match identifiers that are equal
-(identifier) @first . (identifier) @second (#eq? @first @second)
+; Match an assignment of a name to itself
+((assignment left: (identifier) @first right: (identifier) @second)
+  (#eq? @first @second))
 ```
 
 ### 2. `#not-eq?` - Inequality Predicate
@@ -144,7 +145,8 @@ supported.
 Current non-claims:
 
 - no full Tree-sitter query parity;
-- no directive-driven highlighting or injection semantics;
+- no directives beyond those that
+  [`HighlightLanguage`](../reference/query-compatibility.md#highlight-a-document) applies;
 - no custom predicate API support contract;
 - no query matching over every GLR forest alternative;
 - no Stable support-tier promotion.

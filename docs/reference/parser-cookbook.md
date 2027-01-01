@@ -189,6 +189,20 @@ produce several diagnostics. See
 [the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
 for diagnostic spans and both parser routes.
 
+A keyword is only special where the grammar allows it. In a grammar with
+`let` and `return`, `let return = 3;` declares a variable named `return`. To
+refuse such names, check them in the conversion of the identifier:
+
+```rust
+#[adze::word]
+#[adze::leaf(pattern = r"[a-zA-Z_]\w*", try_transform = |s| super::name(s))]
+pub text: String,
+```
+
+Here `name` returns an error for each keyword. The syntax stays complete, and
+typed extraction reports `ConversionFailed` at the name. The
+[block grammar](../../example/src/block_values.rs) does this for `let`.
+
 For keywords in any letter case, use a pattern such as `(?i)select` or
 `[Ii][Nn]`. A pattern that leaves only the letter case open keeps the same
 boundary as a text leaf: in the [SQL-like grammar](../../example/src/words.rs), `select x
@@ -342,12 +356,12 @@ The character `λ` occupies two bytes but takes one caret in the display.
 
 ```text
 generated bad input:
-end of input; expected one of: number at 1:4 (bytes 3..3)
+unexpected end of input, expected one of: number at 1:4 (bytes 3..3)
 1 +
    ^
   json diagnostic bytes: 3..3
 multibyte bad input:
-λ; expected one of: number at 1:5 (bytes 4..6)
+unexpected token "λ", expected one of: number at 1:5 (bytes 4..6)
 1 + λ
     ^
 GLR bad input:
@@ -453,7 +467,7 @@ cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --featur
 ```
 
 ```text
-@; expected one of: identifier at 1:7 (bytes 6..7)
+unexpected token "@", expected one of: identifier at 1:7 (bytes 6..7)
 blue, @
       ^
 ```
@@ -527,7 +541,7 @@ cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --exampl
 ```
 
 ```text
-/*; expected one of: end of input, identifier at 1:4 (bytes 3..5)
+unexpected token "/*", expected one of: end of input, identifier at 1:4 (bytes 3..5)
 ok /* open /* closed */
    ^^
 ```

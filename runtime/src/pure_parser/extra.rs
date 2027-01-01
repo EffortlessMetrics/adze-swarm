@@ -10,6 +10,8 @@ use super::progress::ProgressBudget;
 use super::timeout::ParseTimeout;
 use super::types::{StackEntry, Subtree};
 use super::{Action, Parser, Point, TSLanguage, TSStateId, TSSymbol, Token};
+#[cfg(all(feature = "query", feature = "pure-rust"))]
+use crate::__private::public_symbol_id_for_index;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 use crate::lex::native_callback::LexContext;
 use crate::lex::native_callback::is_separator;
@@ -20,6 +22,21 @@ pub(super) struct ParsedExtra {
     pub(super) position: usize,
     /// One past the last byte that decided it.
     pub(super) settled: usize,
+}
+
+/// The kinds of the extras with parts, as documents name them.
+#[cfg(all(feature = "query", feature = "pure-rust"))]
+pub(crate) fn extra_rules(language: &TSLanguage) -> Vec<adze_ir::SymbolId> {
+    let parser = Parser::new();
+    let mut found = Vec::new();
+    for token in 0..language.token_count + language.external_token_count {
+        let token = TSSymbol::try_from(token).ok();
+        if let Some(inside) = token.and_then(|token| parser.extra_start(language, token)) {
+            let rules = parser.extra_rules(language, inside);
+            found.extend(rules.map(|rule| public_symbol_id_for_index(language, rule)));
+        }
+    }
+    found
 }
 
 impl Parser {
@@ -34,19 +51,23 @@ impl Parser {
         let Action::Shift(inside) = self.get_action(language, 0, symbol) else {
             return None;
         };
+        (inside != 0 && self.extra_rules(language, inside).next().is_some()).then_some(inside)
+    }
+
+    /// The rules of the extras that are parsed from the state `inside`.
+    fn extra_rules(
+        &self,
+        language: &TSLanguage,
+        inside: TSStateId,
+    ) -> impl Iterator<Item = TSSymbol> {
         let rules = language.token_count..language.symbol_count;
-        let accepts = |rule| {
-            TSSymbol::try_from(rule)
-                .ok()
-                .and_then(|rule| self.get_goto(language, inside, rule))
-                .is_some_and(|state| {
-                    matches!(
-                        self.get_action(language, state, language.eof_symbol),
-                        Action::Accept
-                    )
-                })
-        };
-        (inside != 0 && rules.into_iter().any(accepts)).then_some(inside)
+        let rules = rules.filter_map(|rule| TSSymbol::try_from(rule).ok());
+        rules.filter(move |&rule| {
+            self.get_goto(language, inside, rule).is_some_and(|state| {
+                let action = self.get_action(language, state, language.eof_symbol);
+                matches!(action, Action::Accept)
+            })
+        })
     }
 
     /// Parse one extra from `state`. `opening` is the token that was found at

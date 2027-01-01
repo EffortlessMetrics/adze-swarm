@@ -9,7 +9,15 @@ mod comprehensive_incremental_tests {
     use adze::glr_lexer::{GLRLexer, TokenWithPosition};
     use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
     use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Instant;
+
+    /// The reuse counter belongs to the whole process. Another test that resets
+    /// it between a parse and the read of its count made these tests fail.
+    fn alone() -> MutexGuard<'static, ()> {
+        static COUNTER: Mutex<()> = Mutex::new(());
+        COUNTER.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// Create simple arithmetic grammar for testing
     fn create_arithmetic_grammar() -> Grammar {
@@ -225,6 +233,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_empty_edit() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -261,6 +270,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_multiple_edits() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -325,6 +335,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_edit_at_beginning() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -370,6 +381,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_edit_at_end() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -415,6 +427,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_large_file_performance() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -505,6 +518,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_insertion() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -548,6 +562,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_deletion() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -591,6 +606,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_expansion() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
@@ -634,6 +650,7 @@ mod comprehensive_incremental_tests {
         ignore = "incremental parsing not enabled"
     )]
     fn test_gss_snapshots() {
+        let _alone = alone();
         let grammar = create_arithmetic_grammar();
         let table = build_parse_table(&grammar);
         let mut parser = IncrementalGLRParser::new(grammar.clone(), table);

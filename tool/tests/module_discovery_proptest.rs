@@ -401,7 +401,8 @@ proptest! {
                     pub {field}: String,
                 }}
                 #[adze::extra]
-                struct Ws {{
+                // Longer than a name that the strategy gives `ty`.
+                struct Whitespace {{
                     #[adze::leaf(pattern = r"\s")]
                     _ws: (),
                 }}

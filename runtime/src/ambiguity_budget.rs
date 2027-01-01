@@ -33,10 +33,12 @@ pub(crate) fn ambiguity_limit() -> usize {
 /// A parse that needs more stops. `parse` returns
 /// [`GlrStackLimit`](crate::errors::ParseErrorReason::GlrStackLimit) with the
 /// limit, and `parse_document` returns a failed document with that diagnostic.
-/// Input that stays within the limit gives the same result as without it. Text
-/// for a grammar imported from Tree-sitter can be an exception: without a limit
-/// its parser follows only the readings that Tree-sitter keeps, and in rare cases
-/// Tree-sitter drops the one with the highest score.
+/// Input that stays within the limit gives the same result as without it. In text
+/// with a mistake, the parser passes over a repair that would need more, so a low
+/// limit can lead to another repair or to none. Text for a grammar imported from
+/// Tree-sitter can be another exception: without a limit its parser follows only
+/// the readings that Tree-sitter keeps, and in rare cases Tree-sitter drops the
+/// one with the highest score.
 ///
 /// The limit holds for every parse that `body` starts on this thread, and the
 /// earlier limit returns when `body` ends or panics. It does not reach threads
