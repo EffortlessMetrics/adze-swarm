@@ -35,8 +35,8 @@ const DETERMINIZE_SIZE_LIMIT: usize = 8 << 20;
 /// SystemVerilog from 4,656 states to 195.
 const MERGED_FROM: usize = 4;
 
-/// How many automata to keep. A large grammar has several hundred tokens.
-const MAX_KNOWN: usize = 4096;
+/// Most bytes of automata to keep. The tokens of a large grammar take far less.
+const MAX_KNOWN: usize = 32 << 20;
 
 /// Index of the dead state in every emitted table.
 const DEAD: u16 = 0;
@@ -146,19 +146,32 @@ impl DfaPattern {
     /// all tokens again, so this keeps the recent ones.
     pub(super) fn lower(pattern: &str) -> Option<Self> {
         thread_local! {
-            static KNOWN: RefCell<HashMap<String, Option<DfaPattern>>> = RefCell::default();
+            static KNOWN: RefCell<(usize, HashMap<String, Option<DfaPattern>>)> = RefCell::default();
         }
-        if let Some(known) = KNOWN.with_borrow(|known| known.get(pattern).cloned()) {
+        if let Some(known) = KNOWN.with_borrow(|(_, known)| known.get(pattern).cloned()) {
             return known;
         }
         let lowered = Self::lower_as(pattern, false).or_else(|| Self::lower_as(pattern, true));
-        KNOWN.with_borrow_mut(|known| {
-            if known.len() >= MAX_KNOWN {
+        let size = pattern.len() + lowered.as_ref().map_or(0, Self::size);
+        KNOWN.with_borrow_mut(|(total, known)| {
+            if *total + size > MAX_KNOWN {
                 known.clear();
+                *total = 0;
             }
+            *total += size;
             known.insert(pattern.to_owned(), lowered.clone());
         });
         lowered
+    }
+
+    /// Roughly how many bytes this automaton takes.
+    fn size(&self) -> usize {
+        size_of::<Self>()
+            + self.name.len()
+            + self.classes.len()
+            + size_of_val(self.transitions.as_slice())
+            + self.matched.len()
+            + self.matched_at_end.len()
     }
 
     fn lower_as(pattern: &str, merge: bool) -> Option<Self> {

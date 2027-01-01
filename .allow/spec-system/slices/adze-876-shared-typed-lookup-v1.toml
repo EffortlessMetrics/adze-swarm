@@ -7,14 +7,19 @@ change_class = "behavior_change"
 claim_boundary = "Typed field accessors call one lookup that is shared by target type, so a large generated module compiles in less time and memory. Signatures and results are unchanged. Token automata checks visit runs of equal bytes and the state merge compares prepared rows; the generated tables, lexers and metadata are the same text."
 non_goals = ["No change to parse tables, lexer selection, typed accessor signatures, public API, runtime or support tier."]
 return_conditions = ["Compare the generated modules of large published grammars and their accessor results on real files when the accessor lookup, the automata walks or the row comparison change."]
-owned_seams = ["tablegen/src/lexer_gen/dfa.rs"]
+owned_seams = ["tablegen/src/lexer_gen/blanks.rs"]
 shared_seams = [
     "CHANGELOG.md",
     "docs/how-to/import-a-tree-sitter-grammar.md",
     "docs/reference/tree-sitter-compatibility.md",
-    "glr-core/src/automaton",
+    "glr-core/src/automaton/merge.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/reference_merge.rs",
     "glr-core/src/canonical.rs",
-    "tablegen/src/lexer_gen",
+    "tablegen/src/lexer_gen/continuations.rs",
+    "tablegen/src/lexer_gen/dfa.rs",
+    "tablegen/src/lexer_gen/interference.rs",
+    "tablegen/src/lexer_gen/keywords.rs",
     "tablegen/src/typed_cst.rs",
     "tablegen/tests/snapshots",
     "tool/src/pure_rust_builder.rs",

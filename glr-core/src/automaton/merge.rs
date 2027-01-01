@@ -411,7 +411,7 @@ impl<'r> Joined<'r> {
         }
         add(&mut self.present, &columns.present);
         add(&mut self.refused, &columns.refused);
-        self.cells.reserve(row.steps.len());
+        self.cells.reserve(row.cells().count());
         self.cells.extend(row.cells());
         true
     }
