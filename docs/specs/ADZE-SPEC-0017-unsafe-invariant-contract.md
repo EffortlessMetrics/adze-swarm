@@ -25,7 +25,7 @@ unverified invariants. The `ffi.rs:132` double-free TODO was resolved in #819
 ### B1. Every unsafe block must have a SAFETY comment
 
 Every `unsafe { }` block and `unsafe fn` in the supported crates (`runtime`,
-`macro`, `tool`, `common`, `ir`, `glr-core`, `tablegen`) must carry a `// SAFETY:`
+`macro`, `tool`, `common`, `ir`, `glr-core`, `tablegen`, `engine`) must carry a `// SAFETY:`
 comment documenting why the operation is sound. The comment must state the
 invariant that makes the operation safe (e.g. "pointer was created by
 `Box::into_raw`", "index is bounds-checked above").

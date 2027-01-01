@@ -88,7 +88,7 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   and runs the xtask package preview and lint regressions with a dry run, stand-ins for
   Cargo and Git, and a disposable Git repository. On POSIX with Make, the
   guidance checks also exercise the Make recipes and sample pre-push hook
-  with stand-ins for Cargo and just. The seven core crates still run the
+  with stand-ins for Cargo and just. The eight core crates still run the
   real Clippy command above. The preview installs no packages. The
   [policy report tests](../../CONTRIBUTING.md#read-a-policy-report) use
   temporary inputs to distinguish advisory findings from execution failures.
