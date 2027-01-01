@@ -1907,8 +1907,13 @@ impl Driver<'_> {
         let Some(head) = state.heads.first() else {
             return Ok(below);
         };
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut at = head.vertex();
+        let top = head.vertex();
+        // A link leads to an older vertex unless empty symbols repeat, so what
+        // was passed only matters from the first link that does not.
+        let mut seen: Option<rustc_hash::FxHashSet<usize>> = None;
+        let mut passed = 0;
+        let mut lowest = usize::MAX;
+        let mut at = top;
         let mut above = Vec::new();
         loop {
             below.push(Entry { vertex: at, above });
@@ -1919,9 +1924,16 @@ impl Driver<'_> {
             // Skipped input is no entry of its own.
             loop {
                 // Repeated empty symbols can put a vertex below itself.
-                if !seen.insert(at) {
+                if seen.is_none() && at >= lowest {
+                    let down = |&at: &usize| state.graph.first_link(at).map(|(to, _)| to);
+                    let walk = std::iter::successors(Some(top), down);
+                    seen = Some(walk.take(passed).collect());
+                }
+                if seen.as_mut().is_some_and(|seen| !seen.insert(at)) {
                     return Ok(below);
                 }
+                lowest = at;
+                passed += 1;
                 let skipped = state.graph.is_skipped(at);
                 let Some((to, node)) = state.graph.first_link(at) else {
                     return Ok(below);

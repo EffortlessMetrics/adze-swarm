@@ -23,7 +23,10 @@ use adze_glr_core::ts_lexer::NextToken;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
+use crate::external_scanner::generated::{
+    LanguageScanner, MAX_STATE_BYTES, ScannedToken, StateError,
+};
+use crate::external_scanner::long_scans::{LONG_SCAN, LongScans};
 use crate::glr_streaming_runtime::ExtraReader;
 use crate::pure_parser::TSLanguage;
 
@@ -105,6 +108,10 @@ pub struct GeneratedExternalStreamingScanner<'a> {
     /// Notes comments and other extras that the scanner reads, and reads the
     /// rest of one that begins with a scanned token.
     extras: Option<&'a ExtraReader>,
+    /// The state that was restored last, until the next scan changes it.
+    restored: Option<Vec<u8>>,
+    /// Long scans of the text that [`Self::scan_next`] reads.
+    long_scans: LongScans,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -115,6 +122,8 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             oversized: Cell::new(None),
             follows: Rc::default(),
             extras: None,
+            restored: None,
+            long_scans: LongScans::default(),
         }
     }
 
@@ -147,6 +156,7 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         mode: LexMode,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
         self.scanner.forget_line();
+        self.long_scans = LongScans::default();
         self.scan_for(input, pos, valid_symbols, mode, false)
     }
 
@@ -190,8 +200,7 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             return Err(StreamingExternalScanError::NoValidSymbols { pos });
         }
         let token = self
-            .scanner
-            .scan(input.as_bytes(), pos, valid_symbols)
+            .scan_once(input.as_bytes(), pos, valid_symbols)
             .ok_or(StreamingExternalScanError::NoProgress { pos })?;
         let valid = valid_symbols.get(token.slot).copied();
         if !(valid == Some(true) || unasked && valid.is_some()) {
@@ -215,6 +224,37 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         }))
     }
 
+    /// Scan, unless a long scan from the same state has given the answer. The
+    /// scanner is in the state behind the token then, too.
+    fn scan_once(&mut self, input: &[u8], pos: usize, valid: &[bool]) -> Option<ScannedToken> {
+        let Some(before) = self.restored.take() else {
+            return self.scanner.scan(input, pos, valid);
+        };
+        if let Some(found) = self.long_scans.get(pos, &before, valid) {
+            let (token, after) = found.as_ref()?;
+            self.scanner.restore(after).ok()?;
+            return Some(*token);
+        }
+        let token = self.scanner.scan(input, pos, valid);
+        if self.scanner.bytes_read() < LONG_SCAN {
+            return token;
+        }
+        let found = match token {
+            Some(token) => {
+                // The caller reports a state that cannot be saved.
+                let Ok(after) = self.scanner.save() else {
+                    return Some(token);
+                };
+                // The XML scanner frees its state when it saves it.
+                self.scanner.restore(&after).ok()?;
+                Some((token, after))
+            }
+            None => None,
+        };
+        self.long_scans.insert(pos, &before, valid, found);
+        token
+    }
+
     /// Capture the current scanner state for one GLR branch.
     ///
     /// Requires paired state hooks and rejects an excessive reported length.
@@ -234,10 +274,15 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// excessive lengths and unavailable restoration; only the hookless,
     /// unallocated empty-state convention is a no-op.
     pub fn restore(&mut self, snapshot: &[u8]) -> Result<(), StreamingExternalScanError> {
-        self.scanner.restore(snapshot).map_err(|error| match error {
-            StateError::Unsupported => StreamingExternalScanError::RestoreUnsupported,
-            too_large => too_large.into(),
-        })
+        self.restored = None;
+        self.scanner
+            .restore(snapshot)
+            .map_err(|error| match error {
+                StateError::Unsupported => StreamingExternalScanError::RestoreUnsupported,
+                too_large => too_large.into(),
+            })?;
+        self.restored = Some(snapshot.to_vec());
+        Ok(())
     }
 
     /// Why a recognized token was refused, if its state could not be kept.
@@ -398,6 +443,75 @@ mod tests {
             rules: ptr::null::<TSRule>(),
             rule_count: 0,
         }
+    }
+
+    thread_local! {
+        static SCANS: Cell<usize> = const { Cell::new(0) };
+        static STATE: Cell<u8> = const { Cell::new(0) };
+    }
+
+    /// Reads to the next `]`, counts itself and the token.
+    unsafe extern "C" fn read_far(_: *mut c_void, lexer: *mut c_void, _: *const bool) -> bool {
+        SCANS.set(SCANS.get() + 1);
+        let lexer = lexer.cast::<TsLexer>();
+        // SAFETY: `lexer` is the live lexer of this scan.
+        unsafe {
+            loop {
+                match ((*lexer).lookahead)(lexer) {
+                    0 => return false,
+                    0x5d => break,
+                    _ => ((*lexer).advance)(lexer, false),
+                }
+            }
+            STATE.set(STATE.get() + 1);
+            (*lexer).result_symbol = 1;
+        }
+        true
+    }
+
+    unsafe extern "C" fn save_count(_: *mut c_void, buffer: *mut u8) -> u32 {
+        // SAFETY: the buffer holds 1024 bytes.
+        unsafe { *buffer = STATE.get() };
+        1
+    }
+
+    unsafe extern "C" fn restore_count(_: *mut c_void, state: *const u8, length: u32) {
+        // SAFETY: `state` holds `length` bytes.
+        STATE.set(if length == 0 { 0 } else { unsafe { *state } });
+    }
+
+    #[test]
+    fn a_long_scan_runs_once_for_each_state() {
+        let mut language = stub_language(Some(read_far));
+        language.external_scanner.serialize = Some(save_count);
+        language.external_scanner.deserialize = Some(restore_count);
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let text = "a".repeat(LONG_SCAN) + "]" + &"b".repeat(LONG_SCAN);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let mut ask = |text: &str, pos, state: u8| {
+            let before = ExternalScannerSnapshot::new(vec![state]);
+            assert!(BranchExternalScanner::restore(&mut scanner, &before));
+            let token = BranchExternalScanner::scan(&mut scanner, text, pos, &[true], mode);
+            let after = BranchExternalScanner::snapshot(&scanner).expect("state");
+            let token = token.map(|token| (token.start, token.end));
+            (token, after.as_bytes().to_vec(), SCANS.get())
+        };
+        SCANS.set(0);
+        let end = Some((0, LONG_SCAN as u32));
+        assert_eq!(ask(&text, 0, 0), (end, vec![1], 1));
+        assert_eq!(ask(&text, 0, 0), (end, vec![1], 1));
+        assert_eq!(ask(&text, 0, 7), (end, vec![8], 2));
+        // No token behind the bracket, which is an answer too.
+        let behind = LONG_SCAN + 1;
+        assert_eq!(ask(&text, behind, 0), (None, vec![0], 3));
+        assert_eq!(ask(&text, behind, 0), (None, vec![0], 3));
+        // A short scan runs each time.
+        let near = LONG_SCAN - 1;
+        assert_eq!(ask(&text, near, 0).2, 4);
+        assert_eq!(ask(&text, near, 0).2, 5);
     }
 
     #[test]
