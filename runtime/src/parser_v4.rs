@@ -705,6 +705,13 @@ impl Parser {
             bail!("{GLR_CONFLICT_REQUIRES_TRUE_GLR}");
         }
 
+        // A scanner keeps state, which must not reach the next text.
+        (self.external_scanner, self.external_runtime) = build_external_scanner(
+            &self.grammar,
+            &self.language,
+            !self.grammar.externals.is_empty() || self.parse_table.external_token_count > 0,
+        );
+
         // Store the input
         self.input = input.as_bytes().to_vec();
         self.position = 0;
@@ -1746,9 +1753,48 @@ mod tests {
         fn deserialize(&mut self, _buffer: &[u8]) {}
     }
 
+    /// Finds a newline only once in its life, so it shows who reuses it.
+    #[derive(Default)]
+    struct OneNewlineScanner {
+        used: bool,
+    }
+
+    impl crate::external_scanner::ExternalScanner for OneNewlineScanner {
+        fn scan(
+            &mut self,
+            lexer: &mut dyn crate::external_scanner::Lexer,
+            valid_symbols: &[bool],
+        ) -> Option<crate::external_scanner::ScanResult> {
+            if std::mem::replace(&mut self.used, true) {
+                return None;
+            }
+            NewlineIndexScanner.scan(lexer, valid_symbols)
+        }
+
+        fn serialize(&self, _buffer: &mut Vec<u8>) {}
+
+        fn deserialize(&mut self, _buffer: &[u8]) {}
+    }
+
+    #[test]
+    fn each_parse_starts_with_a_new_scanner() {
+        let name = "test_parser_new_scanner_for_each_parse";
+        let mut parser = external_newline_parser_with::<OneNewlineScanner>(name);
+        for _ in 0..3 {
+            let (root, errors) = parser.parse_tree_with_error_count("\n").unwrap();
+            assert_eq!((root.end_byte, errors), (1, 0));
+        }
+    }
+
     fn external_newline_parser(language_name: &str) -> Parser {
-        ExternalScannerBuilder::new(language_name.to_string())
-            .register_rust::<NewlineIndexScanner>();
+        external_newline_parser_with::<NewlineIndexScanner>(language_name)
+    }
+
+    fn external_newline_parser_with<S>(language_name: &str) -> Parser
+    where
+        S: crate::external_scanner::ExternalScanner + Default + Send + Sync + 'static,
+    {
+        ExternalScannerBuilder::new(language_name.to_string()).register_rust::<S>();
 
         let eof = SymbolId(0);
         let newline = SymbolId(1);
