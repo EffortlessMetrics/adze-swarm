@@ -20,6 +20,7 @@ use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
+use adze_glr_core::tables::{PackedCells, Tables};
 use adze_glr_core::{
     Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
     driver::{GlrError, GlrUnexpectedToken, LexRefusal, PROBE},
@@ -135,13 +136,25 @@ pub fn prepare_streaming_parse_table(
     parse_table
 }
 
-/// Prepare a table for every parse that takes this `dispatch`.
+/// Prepare a table for every parse that takes this `dispatch`. Its cells can be
+/// in `cells` instead.
 pub(crate) fn prepare_dispatched_table(
     language: &'static TSLanguage,
     mut parse_table: ParseTable,
     dispatch: crate::__private::EngineDispatch,
+    cells: Option<&mut PackedCells>,
 ) -> ParseTable {
     if dispatch == crate::__private::EngineDispatch::StreamingGlr {
+        if let Some(cells) = cells {
+            // Their columns are the symbols of the aligned table.
+            let extras = ExtraReader::new(language);
+            let initial = parse_table.initial_state;
+            for column in 0..parse_table.terminal_boundary() {
+                if u16::try_from(column).is_ok_and(|symbol| extras.opens(symbol)) {
+                    cells.set(initial, column, &[Action::Shift(initial)]);
+                }
+            }
+        }
         return prepare_streaming_parse_table(language, parse_table);
     }
     crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
@@ -232,7 +245,7 @@ pub fn parse_with_streaming_driver(
     parse_streaming_inner(
         input,
         language,
-        &prepare_streaming_parse_table(language, parse_table),
+        (&prepare_streaming_parse_table(language, parse_table)).into(),
         Ambiguities::Summarize,
         &mut FailureContext::default(),
         Mistakes::Stop,
@@ -287,7 +300,7 @@ pub(crate) struct DispatchedParse {
 pub(crate) fn parse_dispatched_glr(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     dispatch: crate::__private::EngineDispatch,
     ambiguities: Ambiguities,
 ) -> Result<DispatchedParse, Vec<StreamingFailure>> {
@@ -361,7 +374,7 @@ pub(crate) fn parse_dispatched_glr(
 fn parse_as_tree_sitter(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
 ) -> Option<DispatchedParse> {
     let summary = match ambiguities {
@@ -376,7 +389,7 @@ fn parse_as_tree_sitter(
     {
         return None;
     }
-    let driver = Driver::new(parse_table);
+    let driver = Driver::with_tables(parse_table);
     let mut failure = FailureContext::default();
     let (result, mark) =
         parse_followed(&driver, input, language, parse_table, &mut failure).ok()?;
@@ -399,7 +412,7 @@ fn note_streaming_parse() {
 fn parse_streaming_inner(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
     mistakes: Mistakes,
@@ -411,7 +424,7 @@ fn parse_streaming_inner(
     }
 
     note_streaming_parse();
-    let mut driver = Driver::new(parse_table);
+    let mut driver = Driver::with_tables(parse_table);
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
         driver.read_tokens_per_stack();
@@ -512,7 +525,7 @@ fn parse_repairing(
     driver: &mut Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
     extras: &ExtraReader,
@@ -581,7 +594,7 @@ fn parse_unrepaired(
     driver: &mut Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
@@ -722,7 +735,7 @@ fn parse_followed(
     driver: &Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     failure: &mut FailureContext,
 ) -> Result<(StreamingGlrParseResult, TreeMark), GlrError> {
     let extras = ExtraReader::new(language).without_scans();
@@ -786,7 +799,7 @@ pub fn materialize_streaming_forest(
         forest,
         forest.view().roots(),
         language,
-        parse_table,
+        parse_table.into(),
         grammar,
         Ambiguities::Summarize,
     )
@@ -802,7 +815,7 @@ fn materialize_roots(
     forest: &adze_glr_core::Forest,
     roots: &[u32],
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     grammar: &Grammar,
     ambiguities: Ambiguities,
 ) -> Result<StreamingGlrParseResult, GlrError> {
@@ -823,7 +836,7 @@ fn materialize_roots_with_extras(
     forest: &adze_glr_core::Forest,
     roots: &[u32],
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     grammar: &Grammar,
     extras: &SkippedExtras,
     ambiguities: Ambiguities,
@@ -1097,7 +1110,7 @@ fn project_failure(
     input: &str,
     error: GlrError,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     failure: FailureContext,
 ) -> StreamingFailure {
     use crate::errors::{ParseError, ParseErrorReason};
@@ -1227,7 +1240,7 @@ mod tests {
                 "a🦀",
                 error,
                 lang,
-                &table,
+                (&table).into(),
                 FailureContext {
                     checkpoint: 1,
                     stack_limit: None,
@@ -1254,7 +1267,13 @@ mod tests {
             repaired: true,
             ..FailureContext::default()
         };
-        let repaired = project_failure("a🦀", unexpected(0, 5, false), lang, &table, repaired);
+        let repaired = project_failure(
+            "a🦀",
+            unexpected(0, 5, false),
+            lang,
+            (&table).into(),
+            repaired,
+        );
         assert_eq!(repaired.found.as_deref(), Some("a🦀"));
         let eof = project(unexpected(5, 5, true));
         assert_eq!(eof.error.byte_span(), 5..5);
@@ -1306,7 +1325,7 @@ mod tests {
                 expected: vec![SymbolId(0)],
             })),
             lang,
-            &table,
+            (&table).into(),
             FailureContext::default(),
         );
         assert!(matches!(

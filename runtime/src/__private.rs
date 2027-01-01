@@ -105,7 +105,12 @@ pub fn engine_dispatch_for_table(
     language: &'static crate::pure_parser::TSLanguage,
     parse_table: &adze_glr_core::ParseTable,
 ) -> EngineDispatch {
-    selected(choose_engine(language, parse_table))
+    let has_conflicts = parse_table_has_conflicts(parse_table);
+    selected(choose_engine(
+        language,
+        parse_table.state_count,
+        has_conflicts,
+    ))
 }
 
 /// Report the decision that one parse is about to execute.
@@ -119,17 +124,15 @@ fn selected(dispatch: EngineDispatch) -> EngineDispatch {
 #[cfg(feature = "pure-rust")]
 fn choose_engine(
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    state_count: usize,
+    has_conflicts: bool,
 ) -> EngineDispatch {
-    let has_conflicts = parse_table_has_conflicts(parse_table);
     #[cfg(feature = "glr")]
     // A generated lexer uses the producer's mode numbers. The raw
     // preparation helper can reconstruct external masks, but that does
     // not authorize guessed internal modes for checked execution.
-    let streaming_routable = crate::glr_streaming_runtime::language_lex_modes_match_state_count(
-        language,
-        parse_table.state_count,
-    );
+    let streaming_routable =
+        crate::glr_streaming_runtime::language_lex_modes_match_state_count(language, state_count);
     #[cfg(not(feature = "glr"))]
     let streaming_routable = false;
     engine_dispatch_policy(
@@ -544,7 +547,7 @@ fn parse_with_decoded_table<T: Extract<T>>(
         | EngineDispatch::UnsupportedConflictedTable) => parse_with_true_glr_runtime::<T>(
             input,
             lang,
-            &decoded.execution,
+            decoded.execution(),
             dispatch,
             legacy_wrapper,
         ),
@@ -909,13 +912,13 @@ fn parse_document_with_true_glr_runtime(
     let tables = GlrTables {
         grammar: &decoded.table.grammar,
         parse_table: &decoded.table,
-        execution: &decoded.execution,
+        execution: decoded.execution(),
         shared_metadata: Some(&decoded.metadata),
     };
     let parsed = match crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         language,
-        &decoded.execution,
+        decoded.execution(),
         dispatch,
         crate::glr_streaming_runtime::Ambiguities::Later,
     ) {
@@ -1006,7 +1009,7 @@ impl LaterAmbiguities {
             crate::glr_streaming_runtime::parse_dispatched_glr(
                 source,
                 self.language,
-                &self.decoded.execution,
+                self.decoded.execution(),
                 EngineDispatch::StreamingGlr,
                 crate::glr_streaming_runtime::Ambiguities::Around(self.selected),
             )
@@ -1172,7 +1175,7 @@ pub fn adze_document_from_streaming_parse(
         GlrTables {
             grammar,
             parse_table,
-            execution: &execution,
+            execution: (&execution).into(),
             shared_metadata: None,
         },
     )
@@ -1186,7 +1189,7 @@ struct GlrTables<'a> {
     /// Public symbol IDs. Its parse cells are not read.
     parse_table: &'a adze_glr_core::ParseTable,
     /// Table-column symbols, as the driver runs it.
-    execution: &'a adze_glr_core::ParseTable,
+    execution: adze_glr_core::tables::Tables<'a>,
     shared_metadata: Option<&'a crate::document::SharedLanguageMetadata>,
 }
 
@@ -1298,7 +1301,7 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
     parsed_node: crate::pure_parser::ParsedNode,
     source: &[u8],
     _language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
     legacy_wrapper: bool,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
     let non_extra_root_children: Vec<_> = parsed_node
@@ -1469,7 +1472,7 @@ fn collect_missing_token_names(
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub(crate) fn initial_state_expected_names(
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
 ) -> Vec<String> {
     expected_names_for_tops(language, parse_table, &[parse_table.initial_state])
 }
@@ -1482,7 +1485,7 @@ pub(crate) fn initial_state_expected_names(
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn expected_names_for_tops(
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
     tops: &[adze_ir::StateId],
 ) -> Vec<String> {
     let mut symbols: Vec<u16> = Vec::new();
@@ -1516,7 +1519,7 @@ fn trailing_separator(
     source: &[u8],
     missing: &[(usize, Vec<String>)],
     leaves: &[(u16, usize, usize)],
-    table: &adze_glr_core::ParseTable,
+    table: adze_glr_core::tables::Tables<'_>,
 ) -> Option<(usize, char)> {
     // One failed EOF frontier can insert several terminals. Earlier
     // insertions mean the prefix has already needed repair.
@@ -1618,7 +1621,7 @@ type DiagnosticStack = Vec<(adze_ir::StateId, Option<adze_ir::SymbolId>)>;
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn diagnostic_prefix_stacks(
-    table: &adze_glr_core::ParseTable,
+    table: adze_glr_core::tables::Tables<'_>,
     leaves: &[(u16, usize, usize)],
     failure_byte: usize,
 ) -> Vec<DiagnosticStack> {
@@ -1650,7 +1653,7 @@ fn diagnostic_prefix_stacks(
 /// rule, exhausted bound or dead frontier supplies no diagnostic evidence.
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn diagnostic_step(
-    table: &adze_glr_core::ParseTable,
+    table: adze_glr_core::tables::Tables<'_>,
     mut pending: Vec<DiagnosticStack>,
     lookahead: adze_ir::SymbolId,
 ) -> Vec<DiagnosticStack> {
@@ -1737,7 +1740,7 @@ fn diagnostic_step(
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn glr_expected_names_at_failure(
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
     leaves: &[(u16, usize, usize)],
     failure_byte: usize,
 ) -> Vec<String> {
@@ -1755,7 +1758,7 @@ fn glr_expected_names_at_failure(
 fn failure_expected_for_document_root(
     root: &crate::parser_v4::ParseNode,
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
     leaves: &[(u16, usize, usize)],
 ) -> Vec<(usize, Vec<String>)> {
     fn collect_starts(node: &crate::parser_v4::ParseNode, out: &mut Vec<usize>) {
@@ -2063,7 +2066,7 @@ fn parse_with_pure_parser<T: Extract<T>>(
 fn parse_with_true_glr_runtime<T: Extract<T>>(
     input: &str,
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: &adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::tables::Tables<'_>,
     dispatch: EngineDispatch,
     legacy_wrapper: bool,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {

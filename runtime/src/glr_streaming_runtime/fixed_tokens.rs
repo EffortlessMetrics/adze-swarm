@@ -1,7 +1,8 @@
 //! Compatibility lexer for synthetic languages without a generated lexer.
 
+use adze_glr_core::tables::Tables;
 use adze_glr_core::{
-    Driver, ParseTable,
+    Driver,
     driver::{GlrError, GlrUnexpectedToken},
 };
 
@@ -10,6 +11,7 @@ use super::{
     record_route,
 };
 use crate::pure_parser::TSLanguage;
+use adze_ir::StateId;
 
 /// Synthetic grammars have no generated lexer or stack-dependent lexical
 /// modes. Finish the compatibility lexer before admitting EOF. A real
@@ -17,7 +19,7 @@ use crate::pure_parser::TSLanguage;
 pub(super) fn parse(
     input: &str,
     language: &'static TSLanguage,
-    table: &ParseTable,
+    table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
@@ -53,7 +55,7 @@ pub(super) fn parse(
     }
 
     let final_token = (u32::from(table.eof_symbol.0), eof, eof);
-    let mut driver = Driver::new(table);
+    let mut driver = Driver::with_tables(table);
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     record_route(TrueGlrParseRoute::FixedPretokenizationBridge);
     #[cfg(feature = "runtime-e2e")]
@@ -77,10 +79,13 @@ pub(super) fn parse(
             *symbol != table.eof_symbol
                 && table.is_terminal(*symbol)
                 && table.symbol_to_index.get(symbol).is_some_and(|&col| {
-                    table.action_table.iter().all(|row| {
-                        row.get(col)
-                            .is_some_and(|cell| cell.iter().all(|action| !action.uses_lookahead()))
-                    })
+                    (0u16..)
+                        .map_while(|state| table.cells(StateId(state)))
+                        .all(|mut row| {
+                            row.nth(col).is_some_and(|cell| {
+                                cell.iter().all(|action| !action.uses_lookahead())
+                            })
+                        })
                 })
         })
         .collect::<std::collections::BTreeSet<_>>();

@@ -18,6 +18,7 @@ use crate::pure_parser::TSLanguage;
 use adze_glr_core::driver::{
     BranchExternalScanner, ExternalScannerSnapshot, FinishedNode, GlrError, GlrUnexpectedToken,
 };
+use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable, SymbolMetadata};
 use adze_ir::{RuleId, StateId, SymbolId};
@@ -123,7 +124,7 @@ impl Live<'_> {
     fn lexes_useless_token(&self, states: &States<'_>, state: StateId, at: u32) -> bool {
         let known = self.elsewhere.borrow().get(&at).copied();
         let (text, word) = known.unwrap_or_else(|| {
-            let found = self.lexes_elsewhere(states.table, at);
+            let found = self.lexes_elsewhere(&states.table, at);
             self.elsewhere.borrow_mut().insert(at, found);
             found
         });
@@ -320,7 +321,7 @@ pub(in super::super) fn follow(
     driver: &Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    table: &ParseTable,
+    table: Tables<'_>,
     extras: &ExtraReader,
     scanner: Option<GeneratedExternalStreamingScanner<'_>>,
 ) -> Result<Forest, (usize, GlrError)> {
@@ -329,7 +330,7 @@ pub(in super::super) fn follow(
     let first = first
         .unwrap_or_else(|| Some(ExternalScannerSnapshot::empty()))
         .ok_or_else(|| stop("the external scanner cannot save its state"))?;
-    let primary_states = primary_states(language, table)
+    let primary_states = primary_states(language, &table)
         .ok_or_else(|| stop("the generated table has no primary states"))?;
     let modes: BTreeSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
     let mode = |lex_state| LexMode {
@@ -381,8 +382,7 @@ pub(in super::super) fn follow(
             (start, start)
         }
     };
-    let row = table.action_table.get(usize::from(state.0));
-    let expected = (row.into_iter().flatten())
+    let expected = (table.cells(state).into_iter().flatten())
         .zip(&table.index_to_symbol)
         .filter(|(cell, _)| !cell.is_empty());
     let found = token.and_then(|token| u16::try_from(token.symbol).ok());
