@@ -106,6 +106,8 @@ pub struct TSParser {
     balance_stack: Vec<Subtree>,
     canceled_balancing: bool,
     has_error: bool,
+    /// What `ts_parser_set_wasm_store` got.
+    wasm_store: *mut c_void,
 }
 
 macro_rules! log {
@@ -242,6 +244,7 @@ impl TSParser {
             balance_stack: Vec::new(),
             canceled_balancing: false,
             has_error: false,
+            wasm_store: null_mut(),
         }
     }
 
@@ -2128,6 +2131,29 @@ pub unsafe extern "C" fn ts_parser_parse_with_options(
         (*self_).options = NO_OPTIONS;
         result
     }
+}
+
+/// `ts_parser_set_wasm_store`. There are no such stores without the feature, so
+/// the parser only keeps the pointer.
+///
+/// # Safety
+///
+/// The parser is valid.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_parser_set_wasm_store(self_: *mut TSParser, store: *mut c_void) {
+    // SAFETY: see above.
+    unsafe { &mut *self_ }.wasm_store = store;
+}
+
+/// `ts_parser_take_wasm_store`.
+///
+/// # Safety
+///
+/// The parser is valid.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_parser_take_wasm_store(self_: *mut TSParser) -> *mut c_void {
+    // SAFETY: see above.
+    std::mem::replace(&mut unsafe { &mut *self_ }.wasm_store, null_mut())
 }
 
 /// `TSStringInput`.
