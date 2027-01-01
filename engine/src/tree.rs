@@ -356,7 +356,7 @@ pub unsafe extern "C" fn ts_tree_included_ranges(
 /// C does not see that two nodes of the same kind became one, or that a node
 /// without text came or went. Here there is a range at that place too, unless
 /// the second tree is from a parser with
-/// [`set_exact_reuse`](TSParser::set_exact_reuse). So each visible node that
+/// [`set_exact_reuse`](crate::parser::TSParser::set_exact_reuse). So each visible node that
 /// only one of the trees has lies at least next to a range. The only empty
 /// range that can occur is the one for a text that became empty.
 ///

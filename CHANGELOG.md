@@ -106,9 +106,10 @@ Changes for the release after 0.10.0.
   field goes to the node inside, as in other parsers. So `child_count()`,
   `child(index)`, `node_count()`, node numbers and the JSON output differ from
   0.10.0, and a field gives a node and not a supertype around it. Other named
-  nodes and fields stay, and `language().symbols()` has more entries at its end. The [upgrade
-  guide](docs/how-to/upgrade-a-parser.md#imported-grammars) shows trees from
-  before and after, and lists what else changes for an imported grammar (#876).
+  nodes and fields stay, and `language().symbols()` has more entries at its end.
+  The [upgrade guide](docs/how-to/upgrade-a-parser.md#imported-grammars) shows
+  trees from before and after, and lists what else changes for an imported
+  grammar (#876).
 - In an imported grammar, `document.ambiguities()` for text with a mistake still
   lists the other readings, but its `selected` is `None`. In a grammar with
   conflicts, the message of a diagnostic at the end of the text now lists what was
