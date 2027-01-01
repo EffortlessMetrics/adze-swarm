@@ -10,8 +10,8 @@ Linked issues: #876
 ## Decision
 
 `adze-engine` in `engine/` is a published crate of its own, with an
-experimental support tier. It runs the tables of Tree-sitter grammars, gives
-the trees that Tree-sitter 0.27.3 gives, and can export Tree-sitter's C
+experimental support tier. It runs the tables of Tree-sitter grammars, is meant
+to give the trees that Tree-sitter 0.27.3 gives, and can export Tree-sitter's C
 functions with the feature `capi`.
 
 It is a public crate in `policy/package-boundary.toml`. It is not one of the

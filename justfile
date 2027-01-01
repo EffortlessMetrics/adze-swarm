@@ -118,7 +118,7 @@ _ci-supported-tooling:
     cargo test --locked -p xtask --test guide_samples
     RELEASE_SURFACE_MODE=fixed ./scripts/validate-release-surface.sh
     ./scripts/check-publish.sh
-    # Default-feature checks can't see these three.
+    # Default-feature checks can't see these four.
     cargo clippy --locked -p adze --lib --no-default-features --features tree-sitter-c2rust -- -D warnings
     cargo clippy --locked --manifest-path example/Cargo.toml -- -D warnings
     cargo clippy --locked --manifest-path engine/parity/Cargo.toml --all-targets -- -D warnings

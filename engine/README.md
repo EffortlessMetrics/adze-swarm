@@ -19,8 +19,8 @@ cargo build --release -p adze-engine --features capi
 ```
 
 This writes `libadze_engine.so` and `libadze_engine.a` to `target/release` (on
-macOS `libadze_engine.dylib`, on Windows `adze_engine.dll`). The crate has no
-header files. Use those of Tree-sitter 0.27.3, and link this library where you
+macOS `libadze_engine.dylib`, on Windows `adze_engine.dll`; only Linux was
+tried). The crate has no header files. Use those of Tree-sitter 0.27.3, and link this library where you
 link `libtree-sitter` now:
 
 ```sh
@@ -65,8 +65,8 @@ There is no safe interface yet.
 - `ts_parser_print_dot_graphs` closes the file and writes no graphs.
 - The functions of `ts_set_allocator` are used only for memory that the caller
   or a scanner frees. All other memory comes from Rust's allocator.
-- The nodes of a document share their memory. It goes back to the system when
-  the last of the trees goes away that come from each other by edits.
+- A tree shares its memory with the trees that come from it by edits. The memory
+  is freed when the last of them is deleted.
 
 ## How it is checked
 
@@ -80,9 +80,8 @@ cargo test --locked --manifest-path engine/parity/Cargo.toml
 ```
 
 JSON has no scanner of its own, no keywords and no ambiguity, so this says
-little about grammars that do. The issue
-[#875](https://github.com/EffortlessMetrics/adze-swarm/issues/875) tracks known
-differences: some broken Python files still get another tree.
+little about grammars that do. Some broken Python and Scala files are known to
+get another tree, or other parse states after an edit.
 
 ## License
 
