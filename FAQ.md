@@ -236,7 +236,9 @@ parsing.
 
 ### Does adze support parallel parsing?
 
-Not currently. Parsing is single-threaded. You can parse multiple files in parallel though:
+One parse uses one thread. You can parse many files at once, with the same grammar
+or with several. Documents can move between threads or be shared. See
+[Parsing from several threads](docs/reference/api.md#parsing-from-several-threads).
 
 ```rust
 use rayon::prelude::*;

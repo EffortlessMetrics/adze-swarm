@@ -281,6 +281,9 @@ impl Language {
 }
 
 /// A parser that can parse source code using a language.
+///
+/// It can move to another thread. Threads that parse at the same time each
+/// need their own, and can share the [`Language`].
 pub struct Parser {
     core: Option<CoreParser>,
     lang: Option<Arc<Language>>,

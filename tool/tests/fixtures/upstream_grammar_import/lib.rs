@@ -1819,6 +1819,56 @@ fn a_document_finds_its_ambiguities_when_asked() {
     assert!(refused.contains("limit"), "{refused}");
 }
 
+/// Each parse has its own C scanner, so threads that parse with the same and
+/// with other grammars at once do not see each other's scanner state.
+#[test]
+fn threads_do_not_share_the_state_of_a_scanner() {
+    type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+    let inputs: [(Parse, &str); 8] = [
+        (comments::parse_document, r#""a""b"%-"c""d"%+"e""f""#),
+        (comments::parse_document, r#""a""b"%+"c""d"%-"e""f""#),
+        (
+            forked_comments::parse_document,
+            "%-\"a\"\"b\" [=[ %+ ]=]\"c\"\"d\"",
+        ),
+        (readings::parse_document, "@a /* one */ b;"),
+        (readings::parse_document, "/* first */ a /* two */;"),
+        (readings::parse_document, "a /b;"),
+        (ties::parse_document, "a * b;"),
+        (features::parse_document, "let a = 1\nlet b, c: []T = a"),
+    ];
+    let describe = |index: usize| {
+        let (parse, source) = inputs[index];
+        let document = parse(source).unwrap();
+        format!("{document:?} {:?}", document.ambiguities())
+    };
+    let start = std::sync::Barrier::new(8);
+    let results: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|worker| {
+                let (describe, start) = (&describe, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let mut found = vec![String::new(); 8];
+                    for step in 0..400 {
+                        let index = (step * 3 + worker) % 8;
+                        let text = describe(index);
+                        assert!(step < 8 || found[index] == text);
+                        found[index] = text;
+                    }
+                    found
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    let alone: Vec<_> = (0..8).map(describe).collect();
+    assert!(results.iter().all(|result| *result == alone));
+}
+
 /// White space and hidden extras at the start are not part of the root.
 #[test]
 fn the_root_starts_where_it_does_in_tree_sitter() {
