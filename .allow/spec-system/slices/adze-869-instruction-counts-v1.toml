@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.869.instruction-counts.v1"
+generation = 1
+source_issue = "issue:869"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "After a parser change reaches main, count the instructions of five parse_document calls on both engines with Callgrind and report those above the recorded counts."
+non_goals = ["No required check, pull request or merge group trigger, time or memory measurement, fixed runner, parser change or performance claim."]
+return_conditions = ["Measure the spread of the counts again when the compiler, the runner image, the sources or the grammar versions change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-869-instruction-counts-v1.toml",
+    ".github/workflows/instruction-counts.yml",
+    "benchmarks/instructions",
+    "scripts/count-parse-instructions.py",
+    "scripts/test_count_parse_instructions.py",
+]
+shared_seams = [
+    "benchmarks/README.md",
+    ".github/CI_LANES.md",
+    "docs/ci/inventory.md",
+    "docs/status/KNOWN_RED.md",
+    "policy/ci-lane-whitelist.toml",
+    "policy/non-rust-allowlist.toml",
+]
+forbidden_seams = ["Cargo.lock", "runtime/src", "glr-core/src", "tablegen/src", "tool/src", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

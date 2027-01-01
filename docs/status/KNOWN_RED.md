@@ -228,6 +228,7 @@ These may run as optional signal (nightly/manual/canary), but are not required f
   that Cargo accepts together, then runs the downstream sample's tests.
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
 - performance regression canaries (`criterion-smoke.yml` weekly/dispatch and manual `pure-rust-ci.yml` jobs)
+- instruction counts (`instruction-counts.yml`, after a merge or by dispatch): a red run means that a parse needs more instructions than recorded, or that the count failed. It blocks nothing
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
 - Published `cargo install adze-cli` proof outside Linux. Version 0.10.0 has a
   [crates.io install receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
