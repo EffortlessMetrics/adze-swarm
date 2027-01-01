@@ -83,8 +83,11 @@ fn build(grammar: &Path, directory: &Path, options: &RustOptions) -> Result<Engi
     })
 }
 
+/// Major, minor and patch.
+type Version = (u8, u8, u8);
+
 /// The version in the nearest `tree-sitter.json`, with the path of that file.
-fn grammar_version(grammar: &Path) -> Result<Option<(PathBuf, (u8, u8, u8))>> {
+fn grammar_version(grammar: &Path) -> Result<Option<(PathBuf, Version)>> {
     let grammar = std::path::absolute(grammar)?;
     let Some(file) = grammar
         .ancestors()
@@ -106,7 +109,7 @@ fn grammar_version(grammar: &Path) -> Result<Option<(PathBuf, (u8, u8, u8))>> {
 }
 
 /// Read `major.minor.patch`. Tree-sitter's metadata has no place for the rest.
-fn parse_version(text: &str) -> Option<(u8, u8, u8)> {
+fn parse_version(text: &str) -> Option<Version> {
     let mut numbers = text
         .split(['-', '+'])
         .next()?
