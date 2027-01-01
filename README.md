@@ -23,9 +23,11 @@ cargo run --quiet --example parse -- "1 + 2 * 3"
 Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-The starter uses the CLI and dependencies from this checkout. Work from a
-source checkout for now: crates.io has version 0.8.0, and installing Adze
-0.10.0 from there has not been verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
+The starter uses the CLI and dependencies from this checkout. To use the released
+version instead, run `cargo install adze-cli --version 0.10.0 --locked`, then
+`adze init calc`. Its projects take Adze 0.10.0 from crates.io (see the
+[crates.io install receipt](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)).
+This checkout may hold newer changes. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
 For a walkthrough of the generated files and a bad-input example, see
 [Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
 

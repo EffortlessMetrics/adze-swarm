@@ -534,9 +534,9 @@ Remove code that worked around an empty `op: String`.
 
 ### Upgrading from 0.8.0
 
-The packages on crates.io are version 0.8.0. The other notes in this guide
-compare 0.10.0 with the 0.9.0 source, which was not published there. From
-0.8.0, these changes apply too:
+Before 0.10.0, the newest packages on crates.io were version 0.8.0. The other
+notes in this guide compare 0.10.0 with the 0.9.0 source, which was not published
+there. From 0.8.0, these changes apply too:
 
 - `adze::errors::ParseError` has a new public field, `expected`. Add it where
   you build the struct yourself, or `..` where you destructure it.

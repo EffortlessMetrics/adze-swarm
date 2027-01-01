@@ -1,11 +1,12 @@
 # 0.10.0 Release Handoff
 
-> **This page authorizes nothing.** Promotion, tags, signing, tokens and
-> publishing need a decision under
-> [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325). The
-> recorded decision is Option B, a read-only audit.
+**Adze 0.10.0 is published.** All 12 crates are on crates.io and the tag
+`v0.10.0` points to public commit `36f4f30a`. The
+[receipt](receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt) has the
+checksums and the install check. This page is now the record of that release. It
+authorizes no other one.
 
-Status: fifth candidate frozen on December 30, 2026, and its runs have ended. The public pull request is open. Merging and publishing need further decisions
+Status: published on December 31, 2026 (UTC)
 Owner: release ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881))
 
 The fourth candidate, `9ee0c2d8`, is superseded. Tests with real files found
@@ -17,27 +18,26 @@ The generated [promotion packet](promotion-packet-0.10.0.md) holds the exact
 identities, digests and receipts. The [receipt plan](candidate-receipt-plan-0.10.0.md)
 holds the commands that produce them.
 
-Every `TO FILL` is missing evidence or a missing decision. The handoff is
-incomplete while one remains. Fill this page in `adze-swarm` after the freeze.
-The copy inside the candidate keeps its blanks, so read the one on `main`.
+The one remaining `TO FILL` is evidence that was never collected. The copy inside the
+candidate keeps its blanks, so read the one on `main`.
 
 ## 1. Decisions for the maintainer
 
 | Decision | Recommendation | Answer |
 | --- | --- | --- |
 | How the files reach public `adze` | [One commit with the tested files](history-preserving-promotion-procedure.md#choose-a-method-under-325) | December 31, 2026: the maintainer chose the full history, so the [join commit](history-preserving-promotion-procedure.md#alternative-a-join-commit-that-keeps-both-histories) |
-| Open the public promotion pull request (Option C) | After every gate in section 3 has a receipt or an accepted gap | December 31, 2026: opened with the maintainer's approval as [public PR 799](https://github.com/EffortlessMetrics/adze/pull/799), a draft. The approval covers opening it, not merging it |
-| Publish to crates.io (Option D) | Only after the landed public commit passes section 5 | TO FILL |
+| Open and merge the public promotion pull request (Option C) | After every gate in section 3 has a receipt or an accepted gap | December 31, 2026: the maintainer approved opening and then merging [public PR 799](https://github.com/EffortlessMetrics/adze/pull/799) |
+| Publish to crates.io (Option D) | Only after the landed public commit passes section 5 | December 31, 2026: approved by the maintainer, on condition that the candidate check for refused languages, the merge and the trial run passed. All three did |
 | Ship without a speed baseline (#869) | Accept, and make no speed claim, unless a fixed machine is available | Confirmed by the maintainer on December 30, 2026: 0.10.0 ships without speed claims |
 | Accept an agent's run of the eight user tasks (#1140), or have a person do them | Accept, labelled agent-only | Confirmed by the maintainer on December 30, 2026: the agent's run counts, labelled agent-only |
 
 | Role | Name |
 | --- | --- |
-| Promotion operator | TO FILL |
-| crates.io token owner | TO FILL |
-| Tag owner, and signing if wanted | TO FILL |
-| Yank and rollback owner | TO FILL |
-| Person who runs the check after publishing | TO FILL |
+| Promotion operator | The maintainer changed the settings. Claude merged with the approval above |
+| crates.io token owner | The maintainer (`EffortlessSteven`), through the public repository secret `CARGO_REGISTRY_TOKEN` |
+| Tag owner, and signing if wanted | The release run created the tag. It is not signed |
+| Yank and rollback owner | The maintainer, as the only owner of the crates |
+| Who ran the check after publishing | Claude, on Linux |
 
 ## 2. Identity
 
@@ -51,13 +51,11 @@ The copy inside the candidate keeps its blanks, so read the one on `main`.
 | Public target `P` | `6263c6a80046d13fb98e3ad319dfe726f32f1010`, read again at the freeze on December 30, 2026. Read it once more before promoting |
 | Public target tree | `565e5ea130a18cb3afcd2bbc03156de228cb8cba` |
 | Promotion commit `J` | `d55be7bb33441f1953f8fff84074994a2dacf2da`, on public branch `claude/promote-0.10.0` |
-| Landed public commit `M` | TO FILL after the promotion |
+| Landed public commit `M` | `36f4f30a7c5413719cd46fcfdd63c8d92efccbb9`, with parents `P` and `J` and the candidate's tree |
 
-Publish `C`, not the tip of swarm `main`. `C` is not on `main`: it is the fourth
-candidate plus the five commits below, and `main` already holds other changes.
-**Don't move or delete its branch before the release is published**, because no
-other ref holds the commit. The promotion needs only the commit, so the method
-works the same way.
+`C` is the fourth candidate plus the five commits below. It was built on its own
+branch, because `main` already held other changes. Public `main` and the tag now
+hold it too, so that branch is no longer needed.
 
 | Commit | Change since the fourth candidate |
 | --- | --- |
@@ -137,7 +135,8 @@ release.
 | Dynamic loading | `adze parse --dynamic` is refused | #872 |
 | Implementation modules | Still in the public documentation and can change | #897 |
 | macOS | Only checked once, by hand: a [run on `C`](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/53045399465) on arm64 installed the command, built, tested and parsed a new project, and ran the C and C++ scanners. The job is marked as failed, because its own check expected another exit code from `adze doctor` | |
-| `validate_fields()` and `validate_children()` | With `glr` and a grammar with conflicts, they can report an error for a valid document that uses an optional part. Trees, field lookup and typed values are right. Found after the freeze and fixed for the next release | #863 |
+| `validate_fields()` and `validate_children()` | They can report errors for valid documents: with `glr` when an optional part is used, and with imported grammars, for example on many Go and Rust files. Parsing, trees, field lookup and typed values are right. Found after the freeze | #863 |
+| A field on a hidden rule in an imported grammar | If a rule with only one form puts a field on a hidden rule made of several parts, and one of those is hidden too, `parse_document` refuses every text with "invalid generated field projection". None of the 249 published grammars that the candidate imported did this. Name the hidden rule without the `_`, list it under `inline`, or move the field inside it | #876 |
 | Imported Go grammar | A Go file without a line break at its end is refused with a clear error. The fix comes in the next release | #876 |
 | Oldest allowed dependency versions | Not tested. The advisory job fails | |
 
@@ -199,27 +198,28 @@ Stop at the first step that fails. Nothing here starts without its decision.
    The token must be allowed to publish new crates as well as updates, and all
    nine existing crates must list its owner. Check the three names again just
    before, because anyone can take them.
-6. **Publish (Option D).** From that clean checkout of `M`, with public `adze` as
-   `origin`, follow the [publish checklist](../reference/PUBLISH_CHECKLIST.md).
-   `./scripts/release.sh --dry-run 0.10.0` prints the plan. The real run
-   uploads the crates in order, waits between them, then creates and pushes
-   `v0.10.0`. The tag is annotated and not signed. A signed tag needs a change
-   to the script before the freeze.
-7. **Confirm.** Run the real install check and save its output on #325. Only
-   then may the documents say that `cargo install adze-cli` works.
+6. **Publish (Option D).** The token is a secret of the public repository, so
+   only a workflow run there can use it. A
+   [one-time workflow](https://github.com/EffortlessMetrics/adze/actions/runs/53057045504) on a branch of its own
+   checked out `M`, repeated the trial run, and uploaded
+   `adze-common-type-ops-core` first. That crate was new and needs no other Adze
+   crate, so a token that may not create crates would have failed before any
+   upload. Then `./scripts/release.sh 0.10.0` uploaded the rest in order, and
+   created and pushed `v0.10.0`. The tag is annotated and not signed. The branch is
+   `claude/release-0.10.0`. Never merge it.
+7. **Confirm.** Done on January 1, 2027: the real install check passed, and a new
+   project built with the published crates passed its tests. See the
+   [crates.io install receipt](receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt).
 
 ```bash
 cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version 0.10.0 --locked
 ```
 
-8. **Announce.** Publish the 0.10.0 section of the changelog **at `C`** as the
-   release notes: `git show "$C:CHANGELOG.md"`. The one on swarm `main` moves
-   on. Add this limit, which was found after the freeze: "With `glr`,
-   `validate_fields()` and `validate_children()` can report errors for valid
-   documents that use an optional part. Fixed in the next release." The newest
-   `adze` on crates.io is 0.8.0, so the notes must link
-   [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080).
-   The upgrade proof starts from 0.9.0, which was never published there.
+8. **Announce.** The maintainer creates the GitHub release for `v0.10.0`. Its notes
+   link the changelog at the tag, [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080)
+   and the limits found after the freeze. The newest `adze` on crates.io before
+   this release was 0.8.0. The upgrade proof starts from 0.9.0, which was never
+   published there.
 
 ## 6. Stop and undo
 
