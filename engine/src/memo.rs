@@ -75,6 +75,13 @@ pub(crate) struct Memo {
     newline_states: Vec<bool>,
 }
 
+const FACTORS: [u64; KEY_WORDS] = [
+    0x9e37_79b9_7f4a_7c15,
+    0xbf58_476d_1ce4_e5b9,
+    0x94d0_49bb_1331_11eb,
+    0xd6e8_feb8_6659_fd93,
+];
+
 const ONES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = ONES << 7;
 
@@ -196,6 +203,13 @@ struct Key {
 }
 
 impl Start {
+    /// It contains the length, so two keys with the same header are equal if the
+    /// words of that length are.
+    #[inline]
+    fn header(&self, length: usize, level: u64) -> u64 {
+        self.state | (length as u64) << 48 | level << 56 | 1 << 63
+    }
+
     /// The key of a level, or `None` if it would be too long.
     ///
     /// # Safety
@@ -216,9 +230,8 @@ impl Start {
         // SAFETY: see above.
         let text =
             std::array::from_fn(|index| unsafe { load(self.text, index * 8) & masks[index] });
-        let header = self.state | (length as u64) << 48 | level << 56 | 1 << 63;
         Some(Key {
-            header,
+            header: self.header(length, level),
             text,
             length,
         })
@@ -255,6 +268,27 @@ impl Memo {
         // SAFETY: see above.
         unsafe {
             let start = self.start(text, lex_state, external)?;
+            // Most keys are in one word.
+            let word = load(start.text, 0);
+            let length = if start.is_word {
+                run(word_bytes(word)) + 1
+            } else {
+                2
+            };
+            if length <= 8 {
+                let word = word & u64::MAX >> (64 - length * 8);
+                let header = start.header(length, 0);
+                let entry = self
+                    .entries
+                    .get(self.place(Self::short_hash(header, word)))?;
+                if entry.header != header || entry.text[0] != word {
+                    return None;
+                }
+                if entry.kind == Kind::Token {
+                    return Some(entry);
+                }
+                return self.find_longer(&start);
+            }
             let key = start.key(0)?;
             let entry = self.entry(&key)?;
             if entry.kind == Kind::Token {
@@ -386,17 +420,22 @@ impl Memo {
     /// bits of the key.
     #[inline]
     fn slot(&self, key: &Key) -> usize {
-        const FACTORS: [u64; KEY_WORDS] = [
-            0x9e37_79b9_7f4a_7c15,
-            0xbf58_476d_1ce4_e5b9,
-            0x94d0_49bb_1331_11eb,
-            0xd6e8_feb8_6659_fd93,
-        ];
-        let mut sum = key.header.wrapping_mul(0xa076_1d64_78bd_642f);
-        for (word, factor) in key.text.iter().zip(FACTORS) {
-            sum = sum.wrapping_add(word.wrapping_mul(factor));
+        let mut sum = Self::short_hash(key.header, key.text[0]);
+        for (word, factor) in key.text[1..].iter().zip(&FACTORS[1..]) {
+            sum = sum.wrapping_add(word.wrapping_mul(*factor));
         }
-        (sum >> self.shift) as usize
+        self.place(sum)
+    }
+
+    /// The same for a key of one word.
+    #[inline]
+    fn short_hash(header: u64, word: u64) -> u64 {
+        (header.wrapping_mul(0xa076_1d64_78bd_642f)).wrapping_add(word.wrapping_mul(FACTORS[0]))
+    }
+
+    #[inline]
+    fn place(&self, hash: u64) -> usize {
+        (hash >> self.shift) as usize
     }
 
     #[inline]

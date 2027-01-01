@@ -86,12 +86,17 @@ pub(crate) struct Lexer {
     /// The next character can be read without a check if it is before this
     /// address and is ASCII.
     fast_end: usize,
+    /// Zero, or the same as `fast_end` while the current character is ASCII,
+    /// has been read, and is no newline.
+    next_end: usize,
     start: Mark,
     end: Mark,
     /// `current_included_range_index` and `included_range_count`.
     range_index: u32,
     range_count: u32,
     lookahead_size: u32,
+    /// Whether `ranges` is just [`DEFAULT_RANGE`].
+    has_default_range: bool,
     pub(crate) did_get_column: bool,
     /// Whether `column_base` is known.
     column_valid: bool,
@@ -156,11 +161,13 @@ impl Lexer {
             },
             now: ORIGIN,
             fast_end: 0,
+            next_end: 0,
             start: ORIGIN,
             end: ORIGIN,
             range_index: 0,
             range_count: 1,
             lookahead_size: 0,
+            has_default_range: true,
             did_get_column: false,
             column_valid: false,
             column_base: 0,
@@ -248,6 +255,7 @@ impl Lexer {
 
     fn set_fast_end(&mut self) {
         self.fast_end = 0;
+        self.next_end = 0;
         if self.chunk.is_null() || self.input.encoding != ENCODING_UTF8 {
             return;
         }
@@ -264,6 +272,7 @@ impl Lexer {
         self.chunk_size = 0;
         self.chunk_start = 0;
         self.fast_end = 0;
+        self.next_end = 0;
         // No address may be that of memory which the caller has back.
         self.set_base(0);
     }
@@ -311,10 +320,7 @@ impl Lexer {
 
     /// Whether the text is plain UTF-8 and the only range is all of it.
     pub(crate) fn is_plain(&self) -> bool {
-        self.input.encoding == ENCODING_UTF8
-            && self.logger.log.is_none()
-            && self.ranges.len() == 1
-            && self.ranges[0] == DEFAULT_RANGE
+        self.input.encoding == ENCODING_UTF8 && self.logger.log.is_none() && self.has_default_range
     }
 
     /// The text from the current position to the end of the chunk.
@@ -352,6 +358,29 @@ impl Lexer {
 
     /// `ts_lexer__get_lookahead`.
     fn get_lookahead(&mut self) {
+        let offset = self.now.at.wrapping_sub(self.base) as u32;
+        if self.now.at < self.fast_end && offset >= self.chunk_start {
+            // SAFETY: the position is inside the chunk.
+            let byte = unsafe { self.chunk.with_addr(self.now.at).read() };
+            if byte < 0x80 {
+                self.lookahead_size = 1;
+                self.data.lookahead = byte.into();
+                self.set_next_end();
+                return;
+            }
+        }
+        self.decode_lookahead();
+        self.set_next_end();
+    }
+
+    fn set_next_end(&mut self) {
+        let is_simple = self.lookahead_size == 1
+            && (0..0x80).contains(&self.data.lookahead)
+            && self.data.lookahead != NEWLINE;
+        self.next_end = if is_simple { self.fast_end } else { 0 };
+    }
+
+    fn decode_lookahead(&mut self) {
         let size = self.rest_of_chunk().len();
         if size == 0 {
             self.lookahead_size = 1;
@@ -371,6 +400,19 @@ impl Lexer {
 
     /// `ts_lexer_goto`.
     fn goto(&mut self, position: Length) {
+        let offset = position.bytes.wrapping_sub(self.chunk_start);
+        if self.has_default_range && self.range_index == 0 && offset < self.chunk_size {
+            // The text is there, and so is the range.
+            self.column_valid &= position.bytes == self.byte();
+            self.now = self.mark(position);
+            self.lookahead_size = 0;
+            self.data.lookahead = 0;
+            self.next_end = 0;
+            if self.fast_end == 0 {
+                self.set_fast_end();
+            }
+            return;
+        }
         if position.bytes != self.byte() {
             self.column_valid = false;
         }
@@ -447,6 +489,26 @@ impl Lexer {
     #[inline]
     pub(crate) fn advance(&mut self, skip: bool) {
         let next = self.now.at.wrapping_add(1);
+        if next < self.next_end {
+            // SAFETY: `next_end` is not above the end of the chunk, and `next`
+            // is above its start, because the current character is in it.
+            let byte = unsafe { self.chunk.with_addr(next).read() };
+            if byte < 0x80 && byte != b'\n' {
+                self.now.at = next;
+                self.data.lookahead = byte.into();
+                if skip {
+                    self.start = self.now;
+                }
+                return;
+            }
+        }
+        self.advance_from_any(skip);
+    }
+
+    /// The same when this or the next character is a newline or not ASCII.
+    #[inline(never)]
+    fn advance_from_any(&mut self, skip: bool) {
+        let next = self.now.at.wrapping_add(1);
         if next < self.fast_end && self.lookahead_size == 1 {
             // SAFETY: `fast_end` is not above the end of the chunk, and `next`
             // is above its start, because the current character is in it.
@@ -463,6 +525,7 @@ impl Lexer {
                     self.start = self.now;
                 }
                 self.data.lookahead = byte.into();
+                self.set_next_end();
                 return;
             }
         }
@@ -631,6 +694,7 @@ impl Lexer {
             self.ranges.extend_from_slice(ranges);
         }
         self.range_count = self.ranges.len() as u32;
+        self.has_default_range = self.ranges == [DEFAULT_RANGE];
         self.goto(self.position());
         true
     }
