@@ -958,6 +958,22 @@ impl TSParser {
         ranges_intersect(&self.included_range_differences, first, start, end)
     }
 
+    /// Whether the nodes in this one can be others in a parse from the start,
+    /// though the text is the same.
+    fn is_fragile(&self, tree: Subtree) -> bool {
+        if !self.can_differ(tree) {
+            return tree.is_fragile();
+        }
+        // C also asks this of the first and the last child. But if there was only
+        // one version before this node, and only one thing to do at its end, all
+        // that happened between depends on its own text.
+        if tree.child_count() > 0 {
+            tree.parse_state() == STATE_NONE || tree.is_rival()
+        } else {
+            tree.is_fragile()
+        }
+    }
+
     /// Whether to parse a node again that C takes over.
     fn can_differ(&self, tree: Subtree) -> bool {
         !self.exact_reuse && (tree.error_cost() == 0 || !self.lists.keep_mistakes)
@@ -1168,7 +1184,7 @@ impl TSParser {
                 "is_error"
             } else if tree.is_missing() {
                 "is_missing"
-            } else if tree.is_fragile() || tree.is_rival() && self.can_differ(tree) {
+            } else if self.is_fragile(tree) {
                 "is_fragile"
             } else if self.has_range_difference(byte_offset, range_end) {
                 "contains_different_included_range"
@@ -2688,7 +2704,11 @@ fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
                 header.flags &= !flag::RIVAL;
                 header.flags |= u16::from(is_rival) * flag::RIVAL;
             } else {
-                for changed in [child, grandchild] {
+                // Others keep their state, as in C.
+                for changed in [child, grandchild]
+                    .into_iter()
+                    .filter(|node| node.is_list())
+                {
                     changed.header_mut().flags &= !flag::LIST;
                     changed.header_mut().parse_state = STATE_NONE;
                 }
