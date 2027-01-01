@@ -167,7 +167,7 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         .context("a grammar needs at least one rule")?
         .clone();
     let mut lowering = Lowering::new(source);
-    lowering.run(&start)?;
+    lowering.run(&start, ranks)?;
     lowering.steps.orderings = ranks
         .lists()
         .iter()
@@ -281,7 +281,7 @@ impl<'a> Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    fn run(&mut self, start: &str) -> Result<()> {
+    fn run(&mut self, start: &str, ranks: &NamedPrecedences) -> Result<()> {
         let mut uses = HashMap::new();
         for body in self.source.rules.values() {
             count_tokens(body, &mut uses)?;
@@ -337,7 +337,7 @@ impl Lowering<'_> {
             }
         }
 
-        for external in &self.source.externals {
+        for (index, external) in self.source.externals.iter().enumerate() {
             let name = &external.name;
             ensure!(
                 !self.rules.contains_key(name) && !self.inline.contains(name),
@@ -345,14 +345,23 @@ impl Lowering<'_> {
             );
             // The scanner and the lexer can offer the same token. The scanner
             // goes first, and the lexer covers what it declines.
-            // An unnamed one is listed by its text or its pattern.
+            // An unnamed one is listed by its text or its pattern. The text of
+            // another token can be equal to the name of this one.
+            let is_unnamed = ranks.is_unnamed_external(index);
             let value = || name.clone();
             let text = token_key(&JsRule::String { value: value() })?;
             let pattern = token_key(&JsRule::Pattern { value: value() })?;
             let unnamed = || self.tokens.get(&text).or_else(|| self.tokens.get(&pattern));
-            let internal = self.lexical.get(name).or_else(unnamed).copied();
+            let internal = if is_unnamed {
+                unnamed()
+            } else {
+                self.lexical.get(name)
+            };
+            let internal = internal.copied();
             let mut skipped = self.source.extras.iter().filter(|extra| {
-                is_text(extra) && token_key(extra).is_ok_and(|key| key == text || key == pattern)
+                is_unnamed
+                    && is_text(extra)
+                    && token_key(extra).is_ok_and(|key| key == text || key == pattern)
             });
             let id = match (internal, skipped.next()) {
                 (Some(id), _) => id,
@@ -1553,6 +1562,20 @@ mod tests {
         let externals = flat.grammar.externals.iter();
         let found: Vec<_> = externals.map(|token| internal(&token.symbol_id)).collect();
         assert_eq!(found, [true, true, false]);
+    }
+
+    /// Perl's scanner has a token `prototype`, and Perl has a function
+    /// `prototype`.
+    #[test]
+    fn test_a_named_external_token_is_not_the_text_that_equals_its_name() {
+        let source = r"module.exports = grammar({ name: 't',
+            externals: $ => [$.end, $.stop, 'go'],
+            rules: { a: $ => seq('end', $.end, $.stop, 'go'), stop: _ => 'halt' } });";
+        let flat = import_grammar_json(evaluate_grammar_js(source).unwrap()).unwrap();
+        let internal = |id| flat.grammar.tokens.contains_key(id);
+        let externals = flat.grammar.externals.iter();
+        let found: Vec<_> = externals.map(|token| internal(&token.symbol_id)).collect();
+        assert_eq!(found, [false, true, true]);
     }
 
     #[test]

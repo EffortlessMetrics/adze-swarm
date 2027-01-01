@@ -18,7 +18,7 @@ fn lower_from(prepare: impl FnOnce(&mut Lowering<'_>)) -> Result<Grammar> {
     let source = one_field();
     let mut lowering = Lowering::new(&source);
     prepare(&mut lowering);
-    lowering.run("root")?;
+    lowering.run("root", &NamedPrecedences::default())?;
     Ok(lowering.grammar)
 }
 
@@ -97,7 +97,7 @@ fn test_copied_children_count_towards_the_expansion_limit() {
     let lower = |used| {
         let mut lowering = Lowering::new(&source);
         lowering.expansions = used;
-        lowering.run("root")
+        lowering.run("root", &NamedPrecedences::default())
     };
     assert!(lower(0).is_ok());
     let error = lower(MAX_EXPANSIONS - 200).unwrap_err();
