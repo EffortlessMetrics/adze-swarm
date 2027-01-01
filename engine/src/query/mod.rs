@@ -491,7 +491,7 @@ impl TSQuery {
                 let symbol = symbol as TSSymbol;
                 info(
                     language.public_symbol(symbol),
-                    language.metadata(symbol).named,
+                    language.symbol_metadata(symbol).named,
                 )
             })
             .chain([info(SYM_ERROR, true)])

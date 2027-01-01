@@ -92,7 +92,7 @@ fn tree() -> TSTree {
                 parse_state: 1,
                 flags: 0,
             };
-            Subtree::new_leaf(nodes, leaf, language.metadata(symbol))
+            Subtree::new_leaf(nodes, leaf, language.symbol_metadata(symbol))
         };
         let space = Length::new(1, 0, 1);
         let word = leaf(WORD, Length::ZERO, 1);

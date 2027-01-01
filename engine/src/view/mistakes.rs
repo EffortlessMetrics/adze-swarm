@@ -165,7 +165,7 @@ fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
     // The parser joins two parts of a repetition at once. In the tree they can
     // be anywhere, since a repetition is balanced in the end.
     let is_repetition =
-        u32::from(symbol) >= language.token_count() && !language.metadata(symbol).visible;
+        u32::from(symbol) >= language.token_count() && !language.symbol_metadata(symbol).visible;
     if is_repetition && top.symbol == symbol {
         top.node = Some(node);
         top.goes_on = true;

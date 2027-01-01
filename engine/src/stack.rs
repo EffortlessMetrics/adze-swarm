@@ -690,7 +690,7 @@ impl Stack {
 
     /// The entries that a reduction of `count` subtrees takes, if there is only
     /// one way down the stack. Returns also the node below them.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn linear_entries(
         &mut self,
         version: Version,
@@ -737,7 +737,7 @@ impl Stack {
     /// Take the references of the version to the `entries` that
     /// [`Self::linear_entries`] gave. The version has no node until the next
     /// call of [`Self::put_node`].
-    #[inline]
+    #[inline(always)]
     pub(crate) fn take_entries(&mut self, version: Version, entries: &[Entry], arena: &mut Arena) {
         let mut number = std::mem::replace(&mut self.heads.at_mut(version).node, NONE);
         // Whether the reference to the node is ours.
@@ -796,7 +796,7 @@ impl Stack {
     /// over, and make it the top of a version. Returns whether the version has
     /// been merged into another one, but not into `other_than`. It is of no
     /// use then.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn put_node(
         &mut self,
         version: Version,
@@ -819,6 +819,39 @@ impl Stack {
             }
         }
         false
+    }
+
+    /// [`Self::linear_entries`] out of the way of a reduction.
+    pub(crate) fn linear_entries_rarely(
+        &mut self,
+        version: Version,
+        count: u32,
+        entries: &mut Vec<Entry>,
+        arena: &mut Arena,
+    ) -> Option<u32> {
+        self.linear_entries(version, count, entries, arena)
+    }
+
+    /// [`Self::take_entries`] out of the way of a reduction.
+    pub(crate) fn take_entries_rarely(
+        &mut self,
+        version: Version,
+        entries: &[Entry],
+        arena: &mut Arena,
+    ) {
+        self.take_entries(version, entries, arena);
+    }
+
+    /// [`Self::put_node`] out of the way of a reduction.
+    pub(crate) fn put_node_rarely(
+        &mut self,
+        version: Version,
+        below: u32,
+        trees: &[Entry],
+        other_than: Version,
+        arena: &mut Arena,
+    ) -> bool {
+        self.put_node(version, below, trees, other_than, arena)
     }
 
     /// The position and state of a node.

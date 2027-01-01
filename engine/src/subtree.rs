@@ -932,7 +932,7 @@ impl Subtree {
         language: Lang,
     ) -> Self {
         let header = (arena.alloc(HEADER_WORDS + children.len())).cast::<Header>();
-        let metadata = language.metadata(symbol);
+        let metadata = language.symbol_metadata(symbol);
         let is_error = symbol == SYM_ERROR || symbol == SYM_ERROR_REPEAT;
         let mut flags =
             (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
@@ -981,7 +981,7 @@ impl Subtree {
                 // extra.
                 let alias = unsafe { aliases.add(index).read() };
                 if alias != 0 {
-                    *named += u32::from(language.metadata(alias).named);
+                    *named += u32::from(language.symbol_metadata(alias).named);
                 }
                 alias != 0
             };
@@ -1279,7 +1279,7 @@ impl Subtree {
             if alias != 0 {
                 parent.visible_descendant_count += 1;
                 parent.visible_child_count += 1;
-                parent.named_child_count += u32::from(language.metadata(alias).named);
+                parent.named_child_count += u32::from(language.symbol_metadata(alias).named);
             } else if child_flags & VISIBLE != 0 {
                 parent.visible_descendant_count += 1;
                 parent.visible_child_count += 1;
@@ -1350,7 +1350,7 @@ impl Subtree {
     /// As for [`Self::with_flag`]. An inline token gets a symbol below 256.
     #[must_use]
     pub unsafe fn with_symbol(self, symbol: TSSymbol, language: Lang) -> Self {
-        let metadata = language.metadata(symbol);
+        let metadata = language.symbol_metadata(symbol);
         // SAFETY: see above.
         unsafe {
             let tree = self

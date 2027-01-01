@@ -9,12 +9,15 @@ use crate::subtree::flag;
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::ops::Deref;
 use std::ptr::{NonNull, null};
-use std::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// Unpacked rows use at most about this much memory. Rows after that stay
 /// packed.
 const MAX_ROW_BYTES: usize = 8 << 20;
+
+/// After so many scans a language is no longer new.
+const NEW_SCANS: u32 = 512;
 
 /// A place for each number that a state can have. The memory that no state uses
 /// is never touched.
@@ -24,8 +27,11 @@ const STATES: Layout = Layout::new::<[State; 1 << 16]>();
 #[repr(C)]
 #[derive(Default)]
 struct State {
-    /// The unpacked row, or null before its first use.
+    /// The unpacked row, or null if there is none.
     row: AtomicPtr<u16>,
+    /// How often somebody wanted a row that was not there. Zero before the first
+    /// use of this state.
+    misses: AtomicU16,
     lex_state: AtomicU16,
     external_lex_state: AtomicU16,
     reserved_word_set_id: AtomicU16,
@@ -52,6 +58,13 @@ pub(crate) struct Tables {
     /// For each production whether it has any alias.
     has_aliases: Box<[bool]>,
     rows: Mutex<Rows>,
+    /// How much memory the rows take.
+    row_bytes: AtomicUsize,
+    /// How many scans of the external scanner the parsers saw so far.
+    scan_count: AtomicU32,
+    /// Whether the scanner knows more than it saves, and the saved states do not
+    /// show it.
+    has_forgetful_scanner: AtomicBool,
 }
 
 // SAFETY: a language is never changed, the states are atomic, and the rows are
@@ -63,8 +76,8 @@ unsafe impl Sync for Tables {}
 /// Those in use by any parser.
 static KNOWN: Mutex<Vec<(usize, Weak<Tables>)>> = Mutex::new(Vec::new());
 
-/// Stands for a row that stays packed.
-static PACKED: u16 = 0;
+/// The number of [`State::misses`] of a row that stays packed.
+const PACKED: u16 = u16::MAX;
 
 impl Deref for Tables {
     type Target = Lang;
@@ -96,7 +109,7 @@ impl Tables {
         let symbol_count = language.symbol_count() as usize;
         let symbol_flags = (0..symbol_count)
             .map(|symbol| {
-                let metadata = language.metadata(symbol as TSSymbol);
+                let metadata = language.symbol_metadata(symbol as TSSymbol);
                 let visible = flag::VISIBLE * u16::from(metadata.visible);
                 (visible | (flag::NAMED * u16::from(metadata.named))) as u8
             })
@@ -112,6 +125,9 @@ impl Tables {
             symbol_count,
             symbol_flags,
             rows: Mutex::default(),
+            row_bytes: AtomicUsize::new(0),
+            scan_count: AtomicU32::new(0),
+            has_forgetful_scanner: AtomicBool::new(false),
         }
     }
 
@@ -129,11 +145,29 @@ impl Tables {
     fn state(&self, state: TSStateId) -> &State {
         debug_assert!(usize::from(state) < self.state_count);
         // SAFETY: there is a place for each number of 16 bits.
-        let state = unsafe { self.states.add(usize::from(state)).as_ref() };
-        if state.row.load(Ordering::Acquire).is_null() {
-            self.unpack(state);
-        }
-        state
+        unsafe { self.states.add(usize::from(state)).as_ref() }
+    }
+
+    /// Whether there were few scans yet.
+    pub(crate) fn is_new_scanner(&self, count: u32) -> bool {
+        self.scan_count
+            .load(Ordering::Relaxed)
+            .saturating_add(count)
+            < NEW_SCANS
+    }
+
+    pub(crate) fn count_scans(&self, count: u32) {
+        let add = |total: u32| Some(total.saturating_add(count));
+        // Both functions accept all values, so this cannot fail.
+        _ = (self.scan_count).fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    pub(crate) fn has_forgetful_scanner(&self) -> bool {
+        self.has_forgetful_scanner.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_forgetful_scanner(&self) {
+        self.has_forgetful_scanner.store(true, Ordering::Relaxed);
     }
 
     /// The aliases of a production, or null if it has none.
@@ -151,19 +185,54 @@ impl Tables {
         (self.symbol_flags.get(usize::from(symbol))).map_or(0, |flags| u16::from(*flags))
     }
 
+    /// [`Self::lookup`] in a state without an unpacked row.
     #[cold]
-    fn unpack(&self, state: &State) {
-        let index = (&raw const *state).addr() - self.states.addr().get();
-        // There is no other state in a valid table. But a wrong one must not
-        // read other memory.
-        let id = (index / size_of::<State>()).min(self.state_count - 1) as TSStateId;
+    fn lookup_packed(&self, id: TSStateId, symbol: TSSymbol) -> u16 {
+        let id = self.valid_state(id);
+        let state = self.state(id);
+        let misses = self.prepare(id);
+        if misses != PACKED {
+            if misses >= self.uses_to_unpack() || u32::from(id) < self.language.large_state_count()
+            {
+                let row = self.unpacked_row(id);
+                state.row.store(row.cast_mut(), Ordering::Release);
+                if row.is_null() {
+                    state.misses.store(PACKED, Ordering::Relaxed);
+                }
+            } else {
+                state.misses.store(misses + 1, Ordering::Relaxed);
+            }
+        }
+        self.language.lookup(id, symbol)
+    }
+
+    /// A row is unpacked at this use of it. Most states are used only a few
+    /// times, and their rows would take more memory than they save time. The more
+    /// rows there are, the more a new one has to be worth it.
+    fn uses_to_unpack(&self) -> u16 {
+        3 + (self.row_bytes.load(Ordering::Relaxed) >> 14) as u16
+    }
+
+    /// There is no other state in a valid table. But a wrong one must not read
+    /// other memory.
+    fn valid_state(&self, id: TSStateId) -> TSStateId {
+        usize::from(id).min(self.state_count - 1) as TSStateId
+    }
+
+    /// Before the first use of a state copy its modes. Gives its `misses`.
+    fn prepare(&self, id: TSStateId) -> u16 {
+        let state = self.state(id);
+        let misses = state.misses.load(Ordering::Acquire);
+        if misses > 0 {
+            return misses;
+        }
         let mode = self.language.lex_mode(id);
         let relaxed = Ordering::Relaxed;
         state.lex_state.store(mode.lex_state, relaxed);
         (state.external_lex_state).store(mode.external_lex_state, relaxed);
         (state.reserved_word_set_id).store(mode.reserved_word_set_id, relaxed);
-        let row = self.unpacked_row(id);
-        state.row.store(row.cast_mut(), Ordering::Release);
+        state.misses.store(1, Ordering::Release);
+        1
     }
 
     fn unpacked_row(&self, state: TSStateId) -> *const u16 {
@@ -175,7 +244,7 @@ impl Tables {
         if (rows.blocks.last()).is_none_or(|(_, length)| length - rows.used < size) {
             let length = size * (rows.blocks.len() * 16).clamp(16, 256);
             if rows.bytes + length * 2 > MAX_ROW_BYTES {
-                return &raw const PACKED;
+                return null();
             }
             let layout = Self::block_layout(length);
             // SAFETY: a language has at least one symbol.
@@ -184,11 +253,12 @@ impl Tables {
             rows.blocks.push((block, length));
             rows.used = 0;
             rows.bytes += length * 2;
+            self.row_bytes.store(rows.bytes, Ordering::Relaxed);
         }
         let start = rows.used;
         rows.used += size;
         let Some((block, _)) = rows.blocks.last() else {
-            return &raw const PACKED;
+            return null();
         };
         // SAFETY: the block has `size` more places from `start` on, which
         // nobody uses.
@@ -207,8 +277,8 @@ impl Tables {
     pub(crate) fn lookup(&self, state: TSStateId, symbol: TSSymbol) -> u16 {
         // Another thread may have stored another row since, with the same values.
         let row = self.state(state).row.load(Ordering::Acquire);
-        if std::ptr::eq(row, &raw const PACKED) {
-            return self.language.lookup(state, symbol);
+        if row.is_null() {
+            return self.lookup_packed(state, symbol);
         }
         debug_assert!(usize::from(symbol) < self.symbol_count);
         // SAFETY: a row has a value for each symbol.
@@ -273,7 +343,11 @@ impl Tables {
         if usize::from(state) >= self.state_count {
             return TSLexerMode::default();
         }
-        let state = self.state(state);
+        let id = state;
+        let state = self.state(id);
+        if state.misses.load(Ordering::Acquire) == 0 {
+            self.prepare(id);
+        }
         TSLexerMode {
             lex_state: state.lex_state.load(Ordering::Relaxed),
             external_lex_state: state.external_lex_state.load(Ordering::Relaxed),

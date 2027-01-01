@@ -8,27 +8,27 @@ use std::ptr::null;
 
 /// A language that a caller handed in.
 ///
-/// Whoever makes one from a pointer vouches that it leads to a whole, valid
-/// language for as long as the value or a copy of it is in use. All methods
-/// rely on that, and on indexes being in the range that the language gives.
+/// Whoever makes one vouches for the language, see [`Lang::new`]. The methods
+/// that read its tables rely on that, and on indexes being in the range that the
+/// language gives. So they are for the engine alone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Lang(*const TSLanguage);
 
 /// `TableEntry`: the actions of one cell.
 #[derive(Clone, Copy)]
-pub struct TableEntry {
+pub(crate) struct TableEntry {
     /// The actions, `count` of them.
-    pub actions: *const TSParseAction,
+    pub(crate) actions: *const TSParseAction,
     /// How many there are.
-    pub count: u32,
+    pub(crate) count: u32,
     /// Whether a token that was read for another state can be used here.
-    pub is_reusable: bool,
+    pub(crate) is_reusable: bool,
 }
 
 impl TableEntry {
     /// The actions as a slice.
     #[must_use]
-    pub fn as_slice<'a>(self) -> &'a [TSParseAction] {
+    pub(crate) fn as_slice<'a>(self) -> &'a [TSParseAction] {
         if self.count == 0 {
             return &[];
         }
@@ -55,9 +55,15 @@ macro_rules! at {
 }
 
 impl Lang {
+    /// Trust a language that came as a pointer.
+    ///
     /// # Safety
     ///
-    /// See [`Lang`].
+    /// The pointer leads to a whole language, as Tree-sitter's or Adze's
+    /// generator writes one, with its own lexers and its own scanner. All of it
+    /// stays as it is for as long as the value, a copy of it, or anything made
+    /// with it, such as a tree or the name of a symbol, is in use. For most
+    /// programs, that is a language in a `static`.
     #[must_use]
     pub const unsafe fn new(language: *const TSLanguage) -> Self {
         Self(language)
@@ -71,7 +77,7 @@ impl Lang {
 
     /// `abi_version`.
     #[must_use]
-    pub fn abi_version(self) -> u32 {
+    pub(crate) fn abi_version(self) -> u32 {
         field!(self.abi_version)
     }
 
@@ -95,19 +101,19 @@ impl Lang {
 
     /// Number of tokens of the external scanner.
     #[must_use]
-    pub fn external_token_count(self) -> u32 {
+    pub(crate) fn external_token_count(self) -> u32 {
         field!(self.external_token_count)
     }
 
     /// Number of states.
     #[must_use]
-    pub fn state_count(self) -> u32 {
+    pub(crate) fn state_count(self) -> u32 {
         field!(self.state_count)
     }
 
     /// Number of states with a full row.
     #[must_use]
-    pub fn large_state_count(self) -> u32 {
+    pub(crate) fn large_state_count(self) -> u32 {
         field!(self.large_state_count)
     }
 
@@ -119,31 +125,31 @@ impl Lang {
 
     /// The function that reads a token.
     #[must_use]
-    pub fn lex_fn(self) -> Option<LexFn> {
+    pub(crate) fn lex_fn(self) -> Option<LexFn> {
         field!(self.lex_fn)
     }
 
     /// The function that reads a keyword.
     #[must_use]
-    pub fn keyword_lex_fn(self) -> Option<LexFn> {
+    pub(crate) fn keyword_lex_fn(self) -> Option<LexFn> {
         field!(self.keyword_lex_fn)
     }
 
     /// The token that keywords are read as first.
     #[must_use]
-    pub fn keyword_capture_token(self) -> TSSymbol {
+    pub(crate) fn keyword_capture_token(self) -> TSSymbol {
         field!(self.keyword_capture_token)
     }
 
     /// The external scanner.
     #[must_use]
-    pub fn external_scanner(self) -> ExternalScanner {
+    pub(crate) fn external_scanner(self) -> ExternalScanner {
         field!(self.external_scanner)
     }
 
     /// `ts_language_lookup`: an action index for a token, or the next state.
     #[must_use]
-    pub fn lookup(self, state: TSStateId, symbol: TSSymbol) -> u16 {
+    pub(crate) fn lookup(self, state: TSStateId, symbol: TSSymbol) -> u16 {
         let large = self.large_state_count();
         let state = u32::from(state);
         if state < large {
@@ -192,7 +198,7 @@ impl Lang {
 
     /// Call `each` with every symbol that has a value in this state, in the
     /// order of `ts_lookahead_iterator__next`.
-    pub fn for_each_in_state(self, state: TSStateId, mut each: impl FnMut(TSSymbol, u16)) {
+    pub(crate) fn for_each_in_state(self, state: TSStateId, mut each: impl FnMut(TSSymbol, u16)) {
         let large = self.large_state_count();
         let state = u32::from(state);
         if state < large {
@@ -221,7 +227,7 @@ impl Lang {
 
     /// The actions behind a value of [`Self::lookup`] for a token.
     #[must_use]
-    pub fn entry_at(self, index: u16) -> TableEntry {
+    pub(crate) fn entry_at(self, index: u16) -> TableEntry {
         let entry = field!(self.parse_actions).wrapping_add(usize::from(index));
         // SAFETY: the index comes from the tables of the language. An entry
         // begins with its header, and its actions follow.
@@ -235,7 +241,7 @@ impl Lang {
 
     /// `ts_language_table_entry`.
     #[must_use]
-    pub fn table_entry(self, state: TSStateId, symbol: TSSymbol) -> TableEntry {
+    pub(crate) fn table_entry(self, state: TSStateId, symbol: TSSymbol) -> TableEntry {
         if symbol == SYM_ERROR || symbol == SYM_ERROR_REPEAT {
             return TableEntry {
                 actions: null(),
@@ -246,23 +252,9 @@ impl Lang {
         self.entry_at(self.lookup(state, symbol))
     }
 
-    /// `ts_language_has_actions`.
-    #[must_use]
-    pub fn has_actions(self, state: TSStateId, symbol: TSSymbol) -> bool {
-        self.lookup(state, symbol) != 0
-    }
-
-    /// `ts_language_has_reduce_action`.
-    #[must_use]
-    pub fn has_reduce_action(self, state: TSStateId, symbol: TSSymbol) -> bool {
-        let actions = self.table_entry(state, symbol).as_slice();
-        // SAFETY: every action begins with its kind.
-        (actions.first()).is_some_and(|action| unsafe { action.kind } == ACTION_REDUCE)
-    }
-
     /// `ts_language_next_state`.
     #[must_use]
-    pub fn next_state(self, state: TSStateId, symbol: TSSymbol) -> TSStateId {
+    pub(crate) fn next_state(self, state: TSStateId, symbol: TSSymbol) -> TSStateId {
         if symbol == SYM_ERROR || symbol == SYM_ERROR_REPEAT {
             return 0;
         }
@@ -286,7 +278,7 @@ impl Lang {
 
     /// `ts_language_lex_mode_for_state`.
     #[must_use]
-    pub fn lex_mode(self, state: TSStateId) -> TSLexerMode {
+    pub(crate) fn lex_mode(self, state: TSStateId) -> TSLexerMode {
         let modes = field!(self.lex_modes);
         if self.abi_version() < LANGUAGE_VERSION_WITH_RESERVED_WORDS {
             let mode = at!(modes.cast::<TSLexMode>(), usize::from(state));
@@ -301,7 +293,7 @@ impl Lang {
 
     /// `ts_language_is_reserved_word`.
     #[must_use]
-    pub fn is_reserved_word(self, state: TSStateId, symbol: TSSymbol) -> bool {
+    pub(crate) fn is_reserved_word(self, state: TSStateId, symbol: TSSymbol) -> bool {
         let set = usize::from(self.lex_mode(state).reserved_word_set_id);
         if set == 0 {
             return false;
@@ -314,10 +306,19 @@ impl Lang {
             .any(|word| word == symbol)
     }
 
+    /// `ts_language_symbol_metadata`. A symbol that the language does not have is
+    /// hidden.
+    #[must_use]
+    pub fn metadata(self, symbol: TSSymbol) -> TSSymbolMetadata {
+        let count = self.symbol_count().saturating_add(self.alias_count());
+        let is_known = symbol == SYM_ERROR || u32::from(symbol) < count;
+        self.symbol_metadata(if is_known { symbol } else { SYM_ERROR_REPEAT })
+    }
+
     /// `ts_language_symbol_metadata`.
     #[inline]
     #[must_use]
-    pub fn metadata(self, symbol: TSSymbol) -> TSSymbolMetadata {
+    pub(crate) fn symbol_metadata(self, symbol: TSSymbol) -> TSSymbolMetadata {
         let named = |visible| TSSymbolMetadata {
             visible,
             named: visible,
@@ -332,7 +333,7 @@ impl Lang {
 
     /// `ts_language_public_symbol`.
     #[must_use]
-    pub fn public_symbol(self, symbol: TSSymbol) -> TSSymbol {
+    pub(crate) fn public_symbol(self, symbol: TSSymbol) -> TSSymbol {
         if symbol == SYM_ERROR {
             return symbol;
         }
@@ -342,7 +343,7 @@ impl Lang {
     /// `ts_language_alias_sequence`. Null if the production has none.
     #[inline]
     #[must_use]
-    pub fn alias_sequence(self, production: u16) -> *const TSSymbol {
+    pub(crate) fn alias_sequence(self, production: u16) -> *const TSSymbol {
         if production == 0 {
             return null();
         }
@@ -353,7 +354,7 @@ impl Lang {
     /// `ts_language_alias_at`.
     #[inline]
     #[must_use]
-    pub fn alias_at(self, production: u16, child: u32) -> TSSymbol {
+    pub(crate) fn alias_at(self, production: u16, child: u32) -> TSSymbol {
         let sequence = self.alias_sequence(production);
         if sequence.is_null() {
             return 0;
@@ -363,7 +364,7 @@ impl Lang {
 
     /// `ts_language_field_map`.
     #[must_use]
-    pub fn field_map<'a>(self, production: u16) -> &'a [TSFieldMapEntry] {
+    pub(crate) fn field_map<'a>(self, production: u16) -> &'a [TSFieldMapEntry] {
         if self.field_count() == 0 {
             return &[];
         }
@@ -380,7 +381,7 @@ impl Lang {
     /// Null if the scanner has nothing to read.
     #[inline]
     #[must_use]
-    pub fn enabled_external_tokens(self, external_lex_state: u16) -> *const bool {
+    pub(crate) fn enabled_external_tokens(self, external_lex_state: u16) -> *const bool {
         if external_lex_state == 0 {
             return null();
         }
@@ -390,7 +391,7 @@ impl Lang {
 
     /// `ts_language_state_is_primary`.
     #[must_use]
-    pub fn state_is_primary(self, state: TSStateId) -> bool {
+    pub(crate) fn state_is_primary(self, state: TSStateId) -> bool {
         self.abi_version() < LANGUAGE_VERSION_WITH_PRIMARY_STATES
             || at!(field!(self.primary_state_ids), usize::from(state)) == state
     }

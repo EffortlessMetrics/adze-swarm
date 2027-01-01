@@ -130,6 +130,14 @@ pub struct TSTree {
     pub(crate) is_exact: bool,
 }
 
+impl TSTree {
+    /// Whether the default way can use this as an old tree. The exact way does
+    /// not look at what the scanner saves.
+    pub(crate) fn is_useful(&self) -> bool {
+        self.is_from_start && !self.is_exact
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TSLanguageMetadata {

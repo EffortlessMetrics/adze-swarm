@@ -171,7 +171,7 @@ impl<'a> Node<'a> {
         if include_anonymous {
             self.alias != 0 || self.subtree.is_visible()
         } else if self.alias != 0 {
-            self.language().metadata(self.alias).named
+            self.language().symbol_metadata(self.alias).named
         } else {
             let both = flag::VISIBLE | flag::NAMED;
             self.subtree.flags() & both == both
@@ -679,7 +679,7 @@ pub unsafe extern "C" fn ts_node_grammar_type(node: TSNode) -> *const c_char {
 pub unsafe extern "C" fn ts_node_string(node: TSNode) -> *mut c_char {
     with!(node, {
         let language = node.language();
-        let alias_is_named = language.metadata(node.alias).visible;
+        let alias_is_named = language.symbol_metadata(node.alias).visible;
         let text = subtree_string(*node.subtree, node.alias, alias_is_named, language, false);
         c_string(&text)
     })
@@ -727,7 +727,7 @@ pub unsafe extern "C" fn ts_node_is_named(node: TSNode) -> bool {
         node,
         match node.alias {
             0 => node.subtree.is_named(),
-            alias => node.language().metadata(alias).named,
+            alias => node.language().symbol_metadata(alias).named,
         }
     )
 }

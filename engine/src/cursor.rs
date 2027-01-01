@@ -667,7 +667,7 @@ impl TreeCursor {
                 tree.symbol()
             };
             let symbol = symbol_of(subtree, entry.structural_child_index);
-            let metadata = language.metadata(symbol);
+            let metadata = language.symbol_metadata(symbol);
             let is_current = entries.last().is_some_and(|last| std::ptr::eq(last, entry));
             if metadata.visible && !is_current {
                 break;
@@ -683,7 +683,7 @@ impl TreeCursor {
                 let mut index = entry.structural_child_index + u32::from(!subtree.is_extra());
                 let later = parent.children().get(entry.child_index as usize + 1..);
                 for &sibling in later.unwrap_or_default() {
-                    let metadata = language.metadata(symbol_of(sibling, index));
+                    let metadata = language.symbol_metadata(symbol_of(sibling, index));
                     let (is_seen, is_named) = if metadata.visible {
                         (true, metadata.named)
                     } else {

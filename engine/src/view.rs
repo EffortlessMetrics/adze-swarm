@@ -447,7 +447,7 @@ impl<'t> Node<'t> {
         if self.alias == 0 {
             self.place.is_named()
         } else {
-            self.tree.language().metadata(self.alias).named
+            self.tree.language().symbol_metadata(self.alias).named
         }
     }
 

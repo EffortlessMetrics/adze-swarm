@@ -206,8 +206,7 @@ impl Arena {
     }
 
     /// Bytes that the arena has from the system.
-    #[cfg(test)]
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         let words: usize = self.chunks.iter().map(|chunk| chunk.words).sum();
         words * size_of::<u64>()
     }

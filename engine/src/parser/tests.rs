@@ -2,14 +2,17 @@
 //! words, and a word is made of small letters.
 
 use super::{
-    TSParser, ts_parser_delete, ts_parser_new, ts_parser_parse_string, ts_parser_set_language,
+    TSParser, ts_parser_delete, ts_parser_new, ts_parser_parse_string,
+    ts_parser_parse_with_options, ts_parser_set_language,
 };
 use crate::abi::*;
 use crate::cursor::*;
 use crate::generated::{GeneratedLanguage, LexState, LexStep, LexTable};
+use crate::language::Lang;
 use crate::node::*;
 use crate::tree::*;
 use std::cell::Cell;
+use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
 const WORD: TSSymbol = 1;
@@ -357,9 +360,117 @@ fn the_table_of_a_lexer_gives_the_same_tokens() {
     let (expected, calls) = Parser::new().parse(None, text);
     assert!(calls > 0);
     let parser = Parser::new();
-    // SAFETY: the parser is valid, and nobody else has it.
-    assert!(unsafe { &mut *parser.0 }.set_generated_language(generated_language()));
+    // SAFETY: the parser is valid, nobody else has it, and the language is whole.
+    assert!(unsafe { (*parser.0).set_generated_language(generated_language()) });
     let (tree, calls) = parser.parse(None, text);
     assert_eq!(calls, 0);
     assert_eq!(nodes(&tree, true), nodes(&expected, true));
+}
+
+/// The size of each node, also of the hidden ones.
+fn shape(tree: &Tree) -> Vec<(TSSymbol, u32)> {
+    let mut result = Vec::new();
+    // SAFETY: the tree is valid.
+    let mut pending = vec![unsafe { &*tree.0 }.root];
+    while let Some(node) = pending.pop() {
+        result.push((node.symbol(), node.size().bytes));
+        pending.extend(node.children().iter().copied());
+    }
+    result
+}
+
+#[test]
+fn a_stop_while_it_balances_does_not_change_the_shape() {
+    unsafe extern "C" fn stop(_: *mut TSParseState) -> bool {
+        true
+    }
+    unsafe extern "C" fn read(
+        text: *mut c_void,
+        at: u32,
+        _: TSPoint,
+        length: *mut u32,
+    ) -> *const c_char {
+        // SAFETY: the test passes the text, and the parser a place for the
+        // length.
+        unsafe {
+            let rest = (*text.cast::<String>()).get(at as usize..).unwrap_or("");
+            *length = rest.len() as u32;
+            rest.as_ptr().cast()
+        }
+    }
+    let parser = Parser::new();
+    let mut stops = 0;
+    for count in (1..400).step_by(3) {
+        let mut text = "ab ".repeat(count);
+        let (old, _) = parser.parse(None, &text);
+        // What the exact way makes from another tree is of no use to the
+        // default way, which begins at the start then.
+        // SAFETY: the parser is valid, and nobody else has it.
+        unsafe { &mut *parser.0 }.set_exact_reuse(true);
+        replace(&old, &mut text, 0, 1, "x");
+        let (exact, _) = parser.parse(Some(&old), &text);
+        // SAFETY: as above.
+        unsafe { &mut *parser.0 }.set_exact_reuse(false);
+        let input = TSInput {
+            payload: (&raw mut text).cast(),
+            read: Some(read),
+            encoding: ENCODING_UTF8,
+            decode: None,
+        };
+        let options = TSParseOptions {
+            payload: std::ptr::null_mut(),
+            progress_callback: Some(stop),
+        };
+        let tree = loop {
+            // SAFETY: all of them are valid.
+            let tree = unsafe { ts_parser_parse_with_options(parser.0, exact.0, input, options) };
+            if !tree.is_null() {
+                break Tree(tree);
+            }
+            stops += 1;
+        };
+        let (fresh, _) = parser.parse(None, &text);
+        assert!(shape(&tree) == shape(&fresh), "{count} words");
+    }
+    assert!(stops > 100, "{stops}");
+}
+
+#[test]
+fn a_symbol_that_the_language_does_not_have_is_harmless() {
+    // SAFETY: the language is whole and lives forever.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    for symbol in [500, TSSymbol::MAX - 2] {
+        assert!(!language.metadata(symbol).visible);
+        assert_eq!(crate::view::name_of(language, symbol), "");
+    }
+    assert!(language.metadata(WORD).visible);
+}
+
+#[test]
+fn an_old_tree_of_another_text_does_no_harm() {
+    // SAFETY: as above.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    let texts = [
+        "ab cd ef gh\nij kl",
+        "",
+        "x",
+        "\u{e9}",
+        "zz yy xx ww vv uu tt",
+    ];
+    let edit = TSInputEdit {
+        start_byte: 7,
+        old_end_byte: 3,
+        new_end_byte: u32::MAX,
+        ..TSInputEdit::default()
+    };
+    for old in texts {
+        for text in texts {
+            let tree = crate::view::parse(language, old, None).expect("the version is known");
+            let edited = tree.edited(&[edit]);
+            for old in [&tree, &edited] {
+                let new = crate::view::parse(language, text, Some(old));
+                assert!(new.is_some_and(|new| new.root().end_byte() >= new.root().start_byte()));
+            }
+        }
+    }
 }

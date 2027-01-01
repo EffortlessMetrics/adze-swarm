@@ -320,7 +320,7 @@ impl Walker {
         for (entry, _) in self.wrappers() {
             let symbol = entry.symbol();
             if let Some(place) = supertypes.get_mut(count)
-                && self.language.metadata(symbol).supertype
+                && self.language.symbol_metadata(symbol).supertype
             {
                 *place = symbol;
                 count += 1;
@@ -341,7 +341,7 @@ impl Walker {
                 let alias = children.alias(flags, index);
                 index += u32::from(flags & flag::EXTRA == 0);
                 if alias != 0 {
-                    !is_named || self.language.metadata(alias).named
+                    !is_named || self.language.symbol_metadata(alias).named
                 } else if flags & flag::VISIBLE != 0 {
                     !is_named || flags & flag::NAMED != 0
                 } else if is_named {

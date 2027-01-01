@@ -129,7 +129,7 @@ fn tree(language: Lang) -> TSTree {
                 parse_state: 1,
                 flags: 0,
             };
-            Subtree::new_leaf(nodes, leaf, language.metadata(symbol))
+            Subtree::new_leaf(nodes, leaf, language.symbol_metadata(symbol))
         };
         let (f, one) = (leaf(WORD, 0), leaf(NUMBER, 1));
         let inner = [leaf(WORD, 1), leaf(NUMBER, 1), leaf(NUMBER, 1)];
