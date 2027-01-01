@@ -723,6 +723,7 @@ fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
         "(target) @v",
         "(value/number) @v",
         "(target/name) @v",
+        "(target /name) @v",
         "(entry value: (target/name) @v)",
         "(loop name: (target/name) @v)",
     ];

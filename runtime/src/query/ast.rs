@@ -14,9 +14,9 @@ pub struct Query {
     pub patterns: Vec<Pattern>,
     /// Capture names mapped to indices
     pub capture_names: HashMap<String, u32>,
-    /// Property settings
+    /// Property settings of all patterns, in written order
     pub property_settings: Vec<PropertySetting>,
-    /// Property predicates
+    /// Property predicates of all patterns, in written order
     pub property_predicates: Vec<PropertyPredicate>,
     /// Resolved subtype targets per supertype symbol, from the canonical
     /// schema (node-types `subtypes`). A pattern naming a supertype matches
@@ -203,6 +203,8 @@ pub enum PredicateArg {
 /// Property settings from #set! directives
 #[derive(Debug, Clone)]
 pub struct PropertySetting {
+    /// The number of the pattern that it stands in.
+    pub pattern_index: usize,
     pub key: String,
     pub value: Option<String>,
     pub capture: Option<u32>,
@@ -211,6 +213,8 @@ pub struct PropertySetting {
 /// Property predicates from #is? and #is-not? directives
 #[derive(Debug, Clone)]
 pub struct PropertyPredicate {
+    /// The number of the pattern that it stands in.
+    pub pattern_index: usize,
     pub key: String,
     pub value: Option<String>,
     pub capture: Option<u32>,

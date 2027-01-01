@@ -30,6 +30,8 @@ matches, even for negated predicates.
 
 Property forms such as `#set!`, `#is?`, and `#is-not?` can be parsed, but do not
 supply highlighting, injection, or property-filtering behavior by themselves.
+`HighlightLanguage` in `adze::query` applies those that highlight, injection and
+locals queries use.
 The query compiler rejects unknown predicate names.
 
 ## Try the Example

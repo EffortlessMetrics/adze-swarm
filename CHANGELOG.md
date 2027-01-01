@@ -33,6 +33,14 @@ Changes for the release after 0.10.0.
   caller to apply. `#any-eq?`, `#any-not-eq?`, `#any-match?` and
   `#any-not-match?` are still refused (#876).
 
+- `HighlightLanguage` in `adze::query` colors a document with the
+  `highlights.scm`, `injections.scm` and `locals.scm` of a published grammar, for
+  example the JavaScript in an HTML page or the code blocks of a Markdown file.
+  Local names get the color of their definition. On real files without syntax
+  errors the result equals that of the `tree-sitter-highlight` crate. See
+  [Highlight a document](./docs/reference/query-compatibility.md#highlight-a-document)
+  (#876).
+
 ### Changed
 
 - Error messages name more tokens. The usual patterns for quoted text, numbers
@@ -208,6 +216,10 @@ Changes for the release after 0.10.0.
   checkout. The README also says when another tool fits better, and that
   rust-sitter, which Adze grew out of, is a separate project. `adze-cli` links to
   its command reference, because docs.rs has no page for it (#873).
+- `PropertySetting` and `PropertyPredicate` in `adze::query::ast` have a new
+  field `pattern_index`. Before, a query with several patterns did not tell which
+  one a `#set!` or `#is-not?` belongs to (#876).
+- In checked queries `(ERROR)` no longer matches a missing node (#876).
 
 ### Fixed
 

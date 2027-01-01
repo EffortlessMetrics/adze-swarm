@@ -1,0 +1,53 @@
+schema_version = "2.0"
+id = "adze.slice.876.document-highlights.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "HighlightLanguage colors a document with the highlight, injection and locals queries of a published grammar, including text in other languages, with the meaning that tree-sitter-highlight gives them. Each property setting and property predicate records the pattern it stands in. A checked (ERROR) pattern leaves out missing nodes, a space can stand before the slash in (supertype /kind), and an anchor at the end of a repeated group has no effect."
+non_goals = ["No editor directives such as #offset!, no incremental highlighting, no change to parsing, the source-free Highlighter or support tiers."]
+return_conditions = ["Rerun the comparison with tree-sitter-highlight when the matcher, the field facts or hidden rules change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-document-highlights-v1.toml",
+    "runtime/src/query/document_highlights.rs",
+    "runtime/tests/query_highlights.rs",
+]
+shared_seams = [
+    "runtime/src/query/mod.rs",
+    "runtime/src/pure_parser/extra.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "runtime/src/query/ast.rs",
+    "runtime/src/query/parser.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/tests/query_document.rs",
+    "docs/specs/ADZE-SPEC-0013-query-compatibility.md",
+    "docs/reference/query-compatibility.md",
+    "docs/status/API_STABILITY.md",
+    "docs/reference/known-limitations.md",
+    "docs/explanations/query-predicates.md",
+    "docs/how-to/import-a-tree-sitter-grammar.md",
+    "docs/status/api-snapshot",
+    "book/src/advanced/predicate-evaluation.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "tablegen/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

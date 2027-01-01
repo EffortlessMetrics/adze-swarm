@@ -509,8 +509,9 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_error(self) -> bool {
+        // A missing node carries the error flag too, but it covers no text.
         self.record()
-            .is_some_and(|record| record.flags().is_error())
+            .is_some_and(|record| record.flags().is_error() && !record.flags().is_missing())
     }
 
     fn stands_for(self, supertype: SymbolId) -> Option<bool> {
@@ -525,6 +526,34 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     fn identity(self) -> usize {
         self.id.as_usize()
     }
+}
+
+/// The children of a node as Tree-sitter shows them: without hidden rules, whose
+/// children take their place, hidden tokens and skipped white space.
+#[cfg(feature = "query")]
+pub(super) fn shown_children(document: &AdzeDocument, node: NodeId) -> Vec<NodeId> {
+    let view = |id| FlatView {
+        document,
+        id,
+        field: None,
+        checked: false,
+    };
+    let children = |id| {
+        let node = view(id);
+        (0..node.child_count())
+            .rev()
+            .filter_map(move |index| node.child(index))
+    };
+    let mut pending: Vec<FlatView<'_>> = children(node).collect();
+    let mut shown = Vec::new();
+    while let Some(child) = pending.pop() {
+        if child.is_hidden() {
+            pending.extend(children(child.id));
+        } else if child.is_error() || (child.fits_wildcard() && !child.is_hidden_token()) {
+            shown.push(child.id);
+        }
+    }
+    shown
 }
 
 /// State for matching a pattern
@@ -1432,6 +1461,18 @@ impl<'a> QueryMatcher<'a> {
         root_only: bool,
     ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         self.verify_document_schema(document)?;
+        self.matches_verified(document, root_id, byte_range, root_only)
+    }
+
+    /// Match a document whose schema is known to be the one of this query.
+    #[cfg(feature = "query")]
+    pub(super) fn matches_verified(
+        &self,
+        document: &AdzeDocument,
+        root_id: Option<NodeId>,
+        byte_range: Option<&Range<usize>>,
+        root_only: bool,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         let found = self.document_matches(document, root_id, byte_range, root_only, true);
         match found.stopped_at {
             None => Ok(found.matches),
