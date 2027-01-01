@@ -131,7 +131,7 @@ Try the program with a mistake, such as `{"name" "adze"}`. It prints the
 place and what could stand there:
 
 ```text
-unexpected token "\"", expected one of: : at 1:9 (bytes 8..9)
+unexpected token "\"", expected one of: ":" at 1:9 (bytes 8..9)
 {"name" "adze"}
         ^
 ```

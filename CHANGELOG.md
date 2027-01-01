@@ -23,6 +23,11 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- Error messages name more tokens. The usual patterns for quoted text, numbers
+  with separators, fractions or exponents, and mixed-case names are listed as
+  `string`, `number`, `decimal number` and `identifier` instead of the regular
+  expression. `ParseError::expected` holds the same names. A list that contains
+  `:` is quoted, so it no longer reads `expected one of: : at 1:14` (#875).
 - The crates of this release do not build together with those of 0.10.0. Update
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
