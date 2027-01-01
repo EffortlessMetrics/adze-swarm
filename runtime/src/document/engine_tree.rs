@@ -230,6 +230,21 @@ impl AdzeDocument {
         Some((&engine.tree, &engine.symbols.queries))
     }
 
+    /// The children of a node as Tree-sitter shows them, if the engine made this
+    /// document.
+    #[cfg(feature = "query")]
+    pub(crate) fn engine_children(&self, node: NodeId) -> Option<Vec<NodeId>> {
+        let tree = &self.engine()?.tree;
+        let node = tree.node_at(Shape::Rules, node.as_usize())?;
+        let mut numbers = tree.numbers(Shape::Rules);
+        // The shape still has the tokens without a name that C leaves out.
+        (node
+            .children(Shape::Visible)
+            .filter(|child| child.is_visible()))
+        .map(|child| numbers.of(child).map(NodeId::new))
+        .collect()
+    }
+
     /// Whether queries pass over the nodes of each symbol of the engine.
     #[cfg(feature = "query")]
     pub(crate) fn engine_extras(&self) -> Vec<bool> {

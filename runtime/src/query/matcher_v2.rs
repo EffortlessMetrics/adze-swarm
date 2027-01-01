@@ -557,6 +557,9 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
 /// children take their place, hidden tokens and skipped white space.
 #[cfg(feature = "query")]
 pub(super) fn shown_children(document: &AdzeDocument, node: NodeId) -> Vec<NodeId> {
+    if let Some(children) = document.engine_children(node) {
+        return children;
+    }
     let view = |id| FlatView {
         document,
         id,

@@ -1,10 +1,10 @@
 {
   "limit_percent": 3,
   "instructions": {
-    "conflicts/java": 24810337,
-    "conflicts/python": 31460555,
-    "plain/css": 9548308,
-    "plain/json": 8463440,
-    "plain/lua": 17289474
+    "conflicts/java": 22690530,
+    "conflicts/python": 28357608,
+    "plain/css": 8817902,
+    "plain/json": 7852790,
+    "plain/lua": 16787051
   }
 }
