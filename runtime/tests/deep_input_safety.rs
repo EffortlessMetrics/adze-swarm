@@ -249,6 +249,24 @@ fn test_query_nesting_is_bounded_before_the_stack() {
     });
 }
 
+// Windows gives a program's main thread 1 MiB and debug frames there are larger,
+// so reading a query has to stay well below the 2 MiB of a test thread.
+#[test]
+fn test_reading_every_kind_of_nested_pattern_needs_little_stack() {
+    with_stack(1280, || {
+        let grammar = letters();
+        for (open, close) in [("(a ", ")"), ("(a f: ", ")"), ("[", "]"), ("[f: ", "]")] {
+            let query = |levels| format!("{}(a){}", open.repeat(levels), close.repeat(levels));
+            compile_query(&query(127), &grammar).unwrap();
+            let error = compile_query(&query(128), &grammar).unwrap_err();
+            assert!(error.to_string().contains("128 levels"), "{open}: {error}");
+        }
+        let groups = |levels| format!("(a {}(a) (a){})", "(".repeat(levels), ")".repeat(levels));
+        compile_query(&groups(126), &grammar).unwrap();
+        compile_query(&groups(127), &grammar).unwrap_err();
+    });
+}
+
 #[test]
 fn test_forest_query_nesting_is_bounded_before_the_stack() {
     with_stack(2048, || {
