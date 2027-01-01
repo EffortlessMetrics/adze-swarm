@@ -197,7 +197,7 @@ pub struct TSParser {
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
     /// The furthest place of any version.
-    last_position: u32,
+    pub(crate) last_position: u32,
     /// Hashes of what `check_memory` looked at with this language.
     checked_changes: Box<[u64; 1024]>,
     /// The token with the state that `check_scanner` looked at last.
@@ -3443,7 +3443,6 @@ impl TSParser {
                     } else if allow_node_reuse && self.can_run_flat() {
                         let result = self.run_flat(language);
                         before = self.stack.position(version).bytes;
-                        self.last_position = self.last_position.max(before);
                         result.and_then(|pending| self.process(language, version, pending))
                     } else {
                         self.advance(language, version, allow_node_reuse)

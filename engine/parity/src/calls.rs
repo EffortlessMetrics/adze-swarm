@@ -1,6 +1,6 @@
 // The text of the modules `c` and `engine`. It has the C functions in scope.
 
-use crate::{Answer, Change, Found, Input, Limits, Seen};
+use crate::{Answer, Change, Found, Input, Limits, Seen, Stop};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
@@ -69,6 +69,31 @@ unsafe extern "C" fn read_piece(
     rest.as_ptr().cast()
 }
 
+/// When a parse stops, and where it did.
+struct Stops {
+    stop: Stop,
+    calls: u32,
+    places: Vec<u32>,
+}
+
+/// `TSParseOptions::progress_callback`.
+unsafe extern "C" fn stop(state: *mut TSParseState) -> bool {
+    // SAFETY: the payload is what `Parser::parse_with_stops` gives.
+    let (stops, place) = unsafe {
+        let state = &*state;
+        (&mut *state.payload.cast::<Stops>(), state.current_byte_offset)
+    };
+    stops.calls += 1;
+    let is_here = match stops.stop {
+        Stop::At(call) => stops.calls == call,
+        Stop::Always => true,
+    };
+    if is_here {
+        stops.places.push(place);
+    }
+    is_here
+}
+
 impl Default for Parser {
     fn default() -> Self {
         // SAFETY: the parser is new, and the language is valid.
@@ -87,6 +112,20 @@ impl Parser {
         // SAFETY: the parser is valid.
         unsafe { exact_reuse(parser.0) };
         parser
+    }
+
+    /// A parser for a language that a test makes.
+    ///
+    /// # Safety
+    ///
+    /// It points to a whole `TSLanguage` that lives as long as all trees.
+    pub unsafe fn with_language(language: *const c_void) -> Self {
+        // SAFETY: the parser is new, and the caller vouches for the language.
+        unsafe {
+            let parser = ts_parser_new();
+            assert!(ts_parser_set_language(parser, language.cast()));
+            Self(parser)
+        }
     }
 
     /// Parse the text. An old tree has the edits that lead to this text.
@@ -114,6 +153,42 @@ impl Parser {
         };
         assert!(!tree.is_null());
         Tree(tree)
+    }
+
+    /// Parse the text, and go on after each stop. Returns also the bytes at which
+    /// it stopped.
+    pub fn parse_with_stops(
+        &mut self,
+        text: &[u8],
+        old: Option<&Tree>,
+        stop_when: Stop,
+    ) -> (Tree, Vec<u32>) {
+        let old = old.map_or(null_mut(), |tree| tree.0);
+        let size = text.len();
+        let mut pieces = Pieces { text, size };
+        let mut stops = Stops {
+            stop: stop_when,
+            calls: 0,
+            places: Vec::new(),
+        };
+        let payload = (&raw mut stops).cast();
+        loop {
+            let input = TSInput {
+                payload: (&raw mut pieces).cast(),
+                read: Some(read_piece),
+                encoding: 0,
+                decode: None,
+            };
+            let options = TSParseOptions {
+                payload,
+                progress_callback: Some(stop),
+            };
+            // SAFETY: the parser, the tree, the text and the payload are valid.
+            let tree = unsafe { ts_parser_parse_with_options(self.0, old, input, options) };
+            if !tree.is_null() {
+                return (Tree(tree), stops.places);
+            }
+        }
     }
 
     /// Look only at these bytes of a text with one line. Returns whether the
