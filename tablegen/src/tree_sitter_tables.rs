@@ -187,3 +187,37 @@ impl std::fmt::Display for Diagnostic {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grammar_without_rules_is_an_error() {
+        let error = generate(r#"{"name": "a", "rules": {}}"#, None).unwrap_err();
+        assert_eq!(error.to_string(), "A grammar must have at least one rule.");
+    }
+
+    #[test]
+    fn an_extra_rule_that_can_be_empty_is_an_error() {
+        let grammar = r##"{
+            "name": "a",
+            "rules": {
+                "start": {"type": "STRING", "value": "x"},
+                "comment": {"type": "CHOICE", "members": [
+                    {"type": "SEQ", "members": []},
+                    {"type": "SEQ", "members": [
+                        {"type": "STRING", "value": "#"},
+                        {"type": "STRING", "value": "!"}
+                    ]}
+                ]}
+            },
+            "extras": [{"type": "SYMBOL", "name": "comment"}]
+        }"##;
+        let error = generate(grammar, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The extra rule `comment` matches the empty string, which is not allowed."
+        );
+    }
+}
