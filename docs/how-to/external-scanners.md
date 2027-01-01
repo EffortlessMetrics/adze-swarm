@@ -293,8 +293,9 @@ threads at the same time, each with its own instance:
   A `static` variable that the scanner changes is shared by all parses. That is a
   data race, and it also leaks state from one file into the next.
 - Free in `destroy` everything that the instance owns.
-- `adze::scanner_registry` is shared by the whole program and has one scanner for
-  each grammar name. Register scanners before the first parse, and give two
+- `adze::scanner_registry` is shared by the whole program. It keeps one scanner type
+  or set of callbacks for each grammar name, and each parse creates its own instance
+  from it. Register scanners before the first parse, and give two
   grammars with registered scanners different names.
 
 ## Register a C scanner

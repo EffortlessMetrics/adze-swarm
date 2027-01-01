@@ -9,7 +9,7 @@
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
 use crate::external_scanner::ExternalScannerRuntime;
-use crate::glr_forest::{GLRParserState, GLRStats};
+use crate::glr_forest::GLRStats;
 use crate::lexer::{GrammarLexer, Token as LexerToken};
 use crate::pure_parser::timeout::ParseTimeout;
 use crate::scanner_registry::DynExternalScanner;
@@ -208,7 +208,12 @@ impl<'arena> Tree<'arena> {
 }
 
 fn initial_glr_stats() -> GLRStats {
-    GLRParserState::new().stats
+    // The state that every parse starts from.
+    GLRStats {
+        total_nodes_created: 1,
+        max_active_heads: 1,
+        ..GLRStats::default()
+    }
 }
 
 /// Enhanced parser with external scanner support

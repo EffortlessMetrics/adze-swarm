@@ -205,7 +205,7 @@ fn parse_all(sources: &[String]) -> Vec<AdzeDocument> {
     std::thread::scope(|scope| {
         let workers: Vec<_> = sources
             .iter()
-            .map(|source| scope.spawn(|| grammar::parse_document(source).unwrap()))
+            .map(|source| scope.spawn(move || grammar::parse_document(source).unwrap()))
             .collect();
         workers.into_iter().map(|worker| worker.join().unwrap()).collect()
     })
