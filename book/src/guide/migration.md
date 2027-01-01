@@ -28,11 +28,11 @@ with the [supported operations](https://github.com/EffortlessMetrics/adze-swarm/
 
 ### 1. Update `Cargo.toml`
 
-Use [Set up Adze from a checkout](../getting-started/installation.md)
+Use [Add Adze to a crate](../getting-started/installation.md)
 to add the two dependencies and wire the local `pure-rust` feature to
 `adze/pure-rust`. Keep your other features and dependency settings. Remove
-the old dependencies once their callers have migrated. The development
-checkout uses Rust 1.95.0. Verify the version in your own project.
+the old dependencies once their callers have migrated. Adze
+needs Rust 1.95.0 or newer. Verify the version in your own project.
 
 ### 2. Update `build.rs`
 

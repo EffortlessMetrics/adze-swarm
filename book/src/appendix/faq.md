@@ -96,10 +96,10 @@ generated parser, start with a module-qualified call such as
 ### Build fails with macro errors
 
 Check the [Quick Start setup](../getting-started/quickstart.md#installation).
-The example uses `adze` and the build dependency `adze-tool` from the same
-checkout. It also shows the pure-Rust feature wiring and the `build.rs` call
-that points to the file containing your grammar. A crate beside the checkout
-must select Rust 1.95.0 or newer itself.
+The example uses the same version of `adze` and the build dependency
+`adze-tool`. It also shows the pure-Rust feature wiring and the `build.rs` call
+that points to the file containing your grammar. The crate needs
+Rust 1.95.0 or newer.
 
 ### Grammar has conflicts
 
