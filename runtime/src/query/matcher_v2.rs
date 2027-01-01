@@ -1575,15 +1575,26 @@ impl<'a> QueryMatcher<'a> {
             }
             // A hidden rule is not part of the tree that a query sees. The
             // root always is.
-            if node.identity() == root.identity() || !node.is_hidden() {
-                self.match_pattern_at_node(
-                    pattern_index,
-                    pattern,
-                    node,
-                    options.byte_range,
-                    matches,
-                    limit,
-                );
+            let is_root = node.identity() == root.identity();
+            let siblings = matches!(pattern.root.test, NodeTest::Siblings);
+            if is_root && siblings {
+                // No parent lists the root, so it is a row of its own.
+                let row = Siblings {
+                    owner: node,
+                    sequence: Some(&[node]),
+                };
+                let found = self.row_matches(&pattern.root.children, row, limit);
+                self.record_matches(pattern_index, pattern, node, options, found, matches, limit);
+            }
+            if is_root || !node.is_hidden() {
+                let found = if !siblings {
+                    self.node_matches(&pattern.root, pattern.root.quantifier, node, limit, false)
+                } else if options.root_only {
+                    Vec::new()
+                } else {
+                    self.siblings_matches(&pattern.root, node, limit)
+                };
+                self.record_matches(pattern_index, pattern, node, options, found, matches, limit);
             }
             if !options.root_only {
                 pending.extend((0..node.child_count()).rev().filter_map(|i| node.child(i)));
@@ -1591,26 +1602,23 @@ impl<'a> QueryMatcher<'a> {
         }
     }
 
-    /// Try to match a pattern starting at a specific node.
-    fn match_pattern_at_node<'s, V>(
+    /// Keep the matches at one node that are in range and pass the predicates.
+    #[allow(clippy::too_many_arguments)]
+    fn record_matches<'s, V>(
         &self,
         pattern_index: usize,
         pattern: &Pattern,
         node: V,
-        byte_range: Option<&Range<usize>>,
+        options: MatchOptions<'_>,
+        found: Vec<MatchState<V>>,
         matches: &mut Vec<GenericMatch<V>>,
         limit: &MatchLimit,
     ) where
         V: ViewNode<'s>,
     {
         let mut first = true;
-        let found = if matches!(pattern.root.test, NodeTest::Siblings) {
-            self.siblings_matches(&pattern.root, node, limit)
-        } else {
-            self.node_matches(&pattern.root, pattern.root.quantifier, node, limit, false)
-        };
         for state in found {
-            let in_range = byte_range.is_none_or(|range| {
+            let in_range = options.byte_range.is_none_or(|range| {
                 state.captures.is_empty()
                     || state
                         .captures
@@ -1928,7 +1936,6 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        let patterns = &group.children;
         let Some(fields) = owner.fields_for(group) else {
             return Vec::new();
         };
@@ -1941,15 +1948,46 @@ impl<'a> QueryMatcher<'a> {
             sequence: shown.as_deref().or(parent.sequence),
             ..parent
         };
+        self.row_matches(&group.children, parent, limit)
+    }
+
+    /// The matches of a group at the top of a query in one row of nodes.
+    fn row_matches<'s, V>(
+        &self,
+        patterns: &[PatternChild],
+        parent: Siblings<'_, V>,
+        limit: &MatchLimit,
+    ) -> Vec<MatchState<V>>
+    where
+        V: ViewNode<'s>,
+    {
         let named = named_kinds(patterns);
+        // A match that starts inside a run of the first pattern is part of
+        // one that starts with the run.
+        let run = patterns.first().filter(|first| {
+            let node = match first {
+                PatternChild::Node(node) => node,
+                PatternChild::Field { node, .. } => node.as_ref(),
+                PatternChild::Token(_) | PatternChild::Anchor => return false,
+            };
+            matches!(node.quantifier, Quantifier::Plus | Quantifier::Star)
+        });
+        let mut in_run = false;
         let mut found: Vec<MatchState<V>> = Vec::new();
         let mut held = 0;
         let mut prune_at = FIRST_PRUNE;
         for index in 0..parent.child_count() {
-            let starts = parent.child(index).is_some_and(|child| {
-                !self.passes_over(child, &named) && self.can_start(patterns, child, limit)
-            });
-            if !starts {
+            let Some(child) = parent.child(index) else {
+                continue;
+            };
+            if self.passes_over(child, &named) {
+                continue;
+            }
+            let fits = run.is_some_and(|first| self.fits(first, child, limit));
+            if std::mem::replace(&mut in_run, fits) && fits {
+                continue;
+            }
+            if !fits && !self.can_start(patterns, child, limit) {
                 continue;
             }
             let start = Continuation {
@@ -1983,26 +2021,39 @@ impl<'a> QueryMatcher<'a> {
         V: ViewNode<'s>,
     {
         for pattern in patterns {
-            let (field, node) = match pattern {
-                PatternChild::Anchor => continue,
-                PatternChild::Token(text) => {
-                    return !child.is_hidden_token() && child.is_token(text);
-                }
-                PatternChild::Node(node) => (None, node),
-                PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
-            };
-            if (field.is_none() || field == child.field_name())
-                && !self
-                    .node_matches(node, Quantifier::One, child, limit, true)
-                    .is_empty()
-            {
+            if self.fits(pattern, child, limit) {
                 return true;
             }
-            if !may_be_absent(node) {
+            let absent = match pattern {
+                PatternChild::Anchor => true,
+                PatternChild::Token(_) => false,
+                PatternChild::Node(node) => may_be_absent(node),
+                PatternChild::Field { node, .. } => may_be_absent(node),
+            };
+            if !absent {
                 return false;
             }
         }
         false
+    }
+
+    /// Whether this one part of a list fits `child`.
+    fn fits<'s, V>(&self, pattern: &PatternChild, child: V, limit: &MatchLimit) -> bool
+    where
+        V: ViewNode<'s>,
+    {
+        let (field, node) = match pattern {
+            PatternChild::Anchor => return false,
+            PatternChild::Token(text) => {
+                return !child.is_hidden_token() && child.is_token(text);
+            }
+            PatternChild::Node(node) => (None, node),
+            PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
+        };
+        (field.is_none() || field == child.field_name())
+            && !self
+                .node_matches(node, Quantifier::One, child, limit, true)
+                .is_empty()
     }
 
     /// Whether a list of child patterns passes over this node. A list that
@@ -4035,6 +4086,20 @@ mod tests {
             // Every visit fits in the share that grows with the row.
             assert_eq!(limit.visits_left.get(), VISIT_LIMIT, "{query}");
             assert_eq!(limit.waiting.get(), 0, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_long_run_at_the_top_is_searched_once() {
+        let grammar = letter_grammar();
+        let n = if cfg!(miri) { 50 } else { 12_000 };
+        let source = "a".repeat(n) + "b";
+        let root = letter_row(&source);
+        for (query, captures) in [("(a)+ @x", n), ("((a)* @x . (b) @y)", n + 1)] {
+            let compiled = crate::query::compile_query_validated(query, &grammar).unwrap();
+            let found = QueryMatcher::new(&compiled, &source, &[]).matches(&root);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].captures.len(), captures, "{query}");
         }
     }
 

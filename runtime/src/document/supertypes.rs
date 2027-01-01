@@ -9,11 +9,31 @@ use super::{AdzeDocument, AdzeNode, NodeId};
 use adze_ir::SymbolId;
 use std::collections::{HashMap, HashSet};
 
+/// One form of a rule.
+#[derive(Clone, Debug)]
+pub(super) struct Form {
+    pub(super) parts: Vec<SymbolId>,
+    /// The fields, each with the place of its part.
+    pub(super) fields: Vec<(usize, &'static str)>,
+}
+
+impl Form {
+    /// Whether the part at `place` can have this label. Some parts have their
+    /// field further inside, so only another label speaks against it.
+    fn admits(&self, place: usize, label: Option<&str>) -> bool {
+        let Some(label) = label else {
+            return true;
+        };
+        let mut here = (self.fields.iter()).filter(|(position, _)| *position == place);
+        here.clone().next().is_none() || here.any(|(_, name)| *name == label)
+    }
+}
+
 /// The right-hand sides of each rule that the generated program lists, and what
 /// surrounds each supertype.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SupertypeIndex {
-    rules: HashMap<SymbolId, Vec<Vec<SymbolId>>>,
+    rules: HashMap<SymbolId, Vec<Form>>,
     supertypes: HashMap<SymbolId, Surroundings>,
 }
 
@@ -45,7 +65,7 @@ fn reached(start: SymbolId, next: &HashMap<SymbolId, Vec<SymbolId>>) -> HashSet<
 impl SupertypeIndex {
     pub(super) fn new(
         document: &AdzeDocument,
-        rules: impl Iterator<Item = (SymbolId, Vec<Vec<SymbolId>>)>,
+        rules: impl Iterator<Item = (SymbolId, Vec<Form>)>,
     ) -> Self {
         let language = document.language();
         let rules: HashMap<_, _> = rules.collect();
@@ -56,7 +76,7 @@ impl SupertypeIndex {
                 continue;
             }
             for rule in rules {
-                if let [only] = rule.as_slice() {
+                if let [only] = rule.parts.as_slice() {
                     down.entry(owner).or_default().push(*only);
                     up.entry(*only).or_default().push(owner);
                 }
@@ -90,7 +110,7 @@ impl SupertypeIndex {
                 continue;
             }
             for rule in self.rules.get(&symbol).into_iter().flatten() {
-                match rule.as_slice() {
+                match rule.parts.as_slice() {
                     [only] if *only == actual => return true,
                     [only] => pending.push(*only),
                     _ => {}
@@ -125,15 +145,17 @@ impl SupertypeIndex {
         let place = place?;
         let mut explained = None;
         for rule in rules {
-            let Some(expected) = rule.get(place) else {
+            let Some(expected) = rule.parts.get(place) else {
                 continue;
             };
             let stands =
                 supertype.above.contains(expected) && supertype.below.contains(&node.grammar_id());
             // One rule in which it does is enough.
             if (explained.is_none() || stands)
-                && rule.len() == children.len()
+                && rule.parts.len() == children.len()
+                && rule.admits(place, node.field_name())
                 && rule
+                    .parts
                     .iter()
                     .zip(&children)
                     .all(|(expected, actual)| self.fits(document, *expected, *actual))

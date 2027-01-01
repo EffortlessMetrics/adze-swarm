@@ -8,7 +8,7 @@ module.exports = grammar({
   word: $ => $.name,
   supertypes: $ => [$.value, $.target, $.part],
   rules: {
-    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step, $.unit)),
+    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step, $.unit, $.pick)),
     define: $ => seq('def', field('name', $.name), optional(field('kind', $.name)), ';'),
     entry: $ => choice(
       seq('[', field('name', $.value), ']', '=', field('value', $.value), ';'),
@@ -23,6 +23,11 @@ module.exports = grammar({
     // The fields stand inside a supertype.
     unit: $ => seq('unit', $.part, ';'),
     part: $ => choice(field('size', $.number), field('label', $.name)),
+    // The forms differ only in the field and the supertype behind it.
+    pick: $ => choice(
+      prec(1, seq('pick', field('key', $.name), ';')),
+      seq('pick', field('value', $.value), ';'),
+    ),
     _pair: $ => seq($._sign, $.list),
     _sign: _ => choice('<', '>'),
     list: $ => seq('(', optional(seq($.value, repeat(seq(',', $.value)))), ')'),

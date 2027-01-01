@@ -577,6 +577,31 @@ fn a_query_finds_the_fields_inside_a_supertype() {
     assert!(compile_query_for_document("(unit from: (_) @f)", &document).is_err());
 }
 
+/// The label of a child tells which form of the rule it belongs to.
+#[test]
+fn a_supertype_follows_the_field_of_the_child() {
+    let source = "pick a; pick 1; pick b.c;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(value) @v", "(pick (value) @v)", "(pick key: (_) @k)"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// No node has the root among its children, but the top of a query sees it.
+#[test]
+fn a_group_can_hold_the_root() {
+    for source in ["", "# one\na = b;"] {
+        let document = queried::parse_document(source).unwrap();
+        let patterns = [
+            "(source)+ @s",
+            "((comment)* @c . (source) @s)",
+            "((source) @s . (comment)* @c)",
+            // No text equals one of no values, not even the empty one.
+            "((source) @s (#not-any-of? @s))",
+        ];
+        same_captures(&document, QUERIED, source, &patterns);
+    }
+}
+
 /// Tree-sitter shows no node for a hidden token, so its field selects nothing.
 #[test]
 fn a_field_on_a_hidden_token_selects_nothing() {

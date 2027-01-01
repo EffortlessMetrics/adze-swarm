@@ -123,16 +123,21 @@ impl<'a> QueryParser<'a> {
             subtype_targets: match self.symbols {
                 Symbols::Grammar(grammar) => subtype_targets_for(grammar),
                 #[cfg(feature = "query")]
-                Symbols::Language(language) => language
-                    .symbols()
-                    .iter()
-                    .filter_map(|kind| {
-                        let id = kind.symbol_id();
-                        let mut targets = language.subtypes(id).to_vec();
-                        targets.extend(same_names(language, kind));
-                        (!targets.is_empty()).then_some((id, targets))
-                    })
-                    .collect(),
+                Symbols::Language(language) => {
+                    let named = shown_kinds(language);
+                    let kinds = language.symbols().iter();
+                    kinds
+                        .filter_map(|kind| {
+                            let id = kind.symbol_id();
+                            let mut targets = language.subtypes(id).to_vec();
+                            if kind.is_named() && kind.is_visible() {
+                                let same = named.get(kind.name()).into_iter().flatten();
+                                targets.extend(same.copied().filter(|other| *other != id));
+                            }
+                            (!targets.is_empty()).then_some((id, targets))
+                        })
+                        .collect()
+                }
             },
             // Parsing alone does not bind a schema; `compile_query` records
             // the identity and kind names after this returns.
@@ -626,7 +631,12 @@ impl<'a> QueryParser<'a> {
                 let values: Vec<_> = values.iter().map(|value| regex::escape(value)).collect();
                 Ok(Predicate::NotMatch {
                     capture,
-                    regex: format!("\\A(?:{})\\z", values.join("|")),
+                    // No text equals one of no values.
+                    regex: if values.is_empty() {
+                        r"[^\s\S]".to_owned()
+                    } else {
+                        format!("\\A(?:{})\\z", values.join("|"))
+                    },
                 })
             }
             // Tree-sitter's own library tests these, so ignoring them would
@@ -792,7 +802,7 @@ impl<'a> QueryParser<'a> {
                     .symbols()
                     .iter()
                     .filter(|kind| kind.name() == name && (kind.is_named() || kind.is_supertype()));
-                // A rule and an alias can share a name. `same_names` lists the
+                // A rule and an alias can share a name. `shown_kinds` lists the
                 // others beside the first.
                 candidates.next().map(|kind| kind.symbol_id())
             }
@@ -969,16 +979,16 @@ fn is_identifier_char(ch: char) -> bool {
 
 /// The other named kinds that the tree shows under the name of `kind`.
 #[cfg(feature = "query")]
-fn same_names<'l>(
-    language: &'l crate::document::LanguageMetadata,
-    kind: &'l crate::document::NodeKind,
-) -> impl Iterator<Item = SymbolId> + 'l {
-    let shown = |kind: &crate::document::NodeKind| kind.is_named() && kind.is_visible();
-    let named = language.symbols().iter().filter(move |_| shown(kind));
-    named
-        .filter(move |other| shown(other) && other.name() == kind.name())
-        .map(|other| other.symbol_id())
-        .filter(move |other| *other != kind.symbol_id())
+fn shown_kinds(
+    language: &crate::document::LanguageMetadata,
+) -> std::collections::HashMap<&str, Vec<SymbolId>> {
+    let mut kinds: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+    for kind in language.symbols() {
+        if kind.is_named() && kind.is_visible() {
+            kinds.entry(kind.name()).or_default().push(kind.symbol_id());
+        }
+    }
+    kinds
 }
 
 /// Resolved subtype targets per supertype, from the canonical schema.

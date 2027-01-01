@@ -388,7 +388,15 @@ impl AdzeDocument {
         };
         let ids = |rhs: &[u16]| rhs.iter().map(|&id| adze_ir::SymbolId(id)).collect();
         let rules = program.owners.iter().map(|owner| {
-            let rules = owner.alternatives.iter().map(|rule| ids(rule.rhs));
+            let rules = owner
+                .alternatives
+                .iter()
+                .map(|rule| super::supertypes::Form {
+                    parts: ids(rule.rhs),
+                    fields: (rule.fields.iter())
+                        .map(|field| (field.position, field.name))
+                        .collect(),
+                });
             (adze_ir::SymbolId(owner.owner), rules.collect())
         });
         let index = || super::supertypes::SupertypeIndex::new(self, rules);
