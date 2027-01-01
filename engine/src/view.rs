@@ -6,11 +6,12 @@
 //! place in it, and a [`Cursor`] knows the way there.
 
 use crate::abi::*;
+use crate::generated::GeneratedLanguage;
 use crate::language::Lang;
 use crate::language_api::{field_name, symbol_name};
 use crate::length::Length;
 use crate::parser::{
-    ts_parser_delete, ts_parser_new, ts_parser_parse_string, ts_parser_set_language,
+    TSParser, ts_parser_delete, ts_parser_new, ts_parser_parse_string, ts_parser_set_language,
 };
 use crate::subtree::{Subtree, flag};
 use std::collections::HashMap;
@@ -115,13 +116,33 @@ impl std::fmt::Debug for Tree {
 /// or if the engine does not know the version of the language.
 #[must_use]
 pub fn parse(language: Lang, text: &str, old: Option<&Tree>) -> Option<Tree> {
+    // SAFETY: the parser and the language are valid.
+    let set = |parser: &mut TSParser| unsafe { ts_parser_set_language(parser, language.as_ptr()) };
+    parse_with(set, text, old)
+}
+
+/// The same as [`parse`] for a language that Adze generated, which is faster.
+#[must_use]
+pub fn parse_generated(
+    language: &'static GeneratedLanguage,
+    text: &str,
+    old: Option<&Tree>,
+) -> Option<Tree> {
+    parse_with(|parser| parser.set_generated_language(language), text, old)
+}
+
+fn parse_with(
+    set_language: impl FnOnce(&mut TSParser) -> bool,
+    text: &str,
+    old: Option<&Tree>,
+) -> Option<Tree> {
     let length = u32::try_from(text.len()).ok()?;
     let old = old.map_or(null(), |old| &raw const old.tree);
     // SAFETY: the parser lives until it is deleted here, and the language and
     // the old tree are valid. The text has `length` bytes.
     unsafe {
         let parser = ts_parser_new();
-        let tree = if ts_parser_set_language(parser, language.as_ptr()) {
+        let tree = if set_language(&mut *parser) {
             ts_parser_parse_string(parser, old, text.as_ptr().cast(), length)
         } else {
             std::ptr::null_mut()

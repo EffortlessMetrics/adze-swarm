@@ -27,7 +27,7 @@ pub(super) fn write(origin: &Origin) -> Result<String> {
          #[rustfmt::skip]\n\
          mod {MODULE} {{\n{tables}\n\
          pub static LINK: {SUPPORT}::EngineLink = {SUPPORT}::EngineLink {{\n    \
-         language: language(),\n    names: &[{names}],\n}};\n}}\n"
+         language: &LANGUAGE,\n    names: &[{names}],\n}};\n}}\n"
     ))
 }
 

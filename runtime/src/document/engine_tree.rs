@@ -14,7 +14,8 @@ use super::{
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
 use crate::errors::{ParseError, ParseErrorReason};
-use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSLanguage, TSPoint, TSSymbol};
+use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSPoint, TSSymbol};
+use adze_engine::generated::{GeneratedLanguage, Shared};
 use adze_engine::language::Lang;
 use adze_engine::view::{self, Found, Node, Shape, Tree};
 use adze_ir::SymbolId;
@@ -27,22 +28,18 @@ use std::sync::{Arc, OnceLock};
 pub(crate) const ERROR_ID: SymbolId = SymbolId(SYM_ERROR);
 
 /// What a generated parser says about its engine. Generated code makes this.
-#[derive(Debug)]
 pub struct EngineLink {
     /// The language with Tree-sitter's tables.
-    pub language: *const TSLanguage,
+    pub language: &'static Shared<GeneratedLanguage>,
     /// The symbols that Adze's tables name in another way: the engine's number,
     /// the name there, and whether a visible node of this name is named.
     pub names: &'static [(u16, &'static str, bool)],
 }
 
-// SAFETY: the pointer is to a constant.
-unsafe impl Sync for EngineLink {}
-
 impl EngineLink {
     fn language(&self) -> Lang {
-        // SAFETY: the generator puts a pointer to a constant language here.
-        unsafe { Lang::new(self.language) }
+        // SAFETY: a generated language is valid and lives forever.
+        unsafe { Lang::new(&raw const self.language.0.language) }
     }
 }
 
@@ -316,7 +313,7 @@ impl EngineTree {
         symbols: &'static EngineSymbols,
         old: Option<&Tree>,
     ) -> Option<Self> {
-        let tree = view::parse(symbols.link.language(), text, old)?;
+        let tree = view::parse_generated(&symbols.link.language.0, text, old)?;
         Some(Self {
             tree: Arc::new(tree),
             symbols,
