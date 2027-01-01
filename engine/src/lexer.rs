@@ -493,7 +493,7 @@ impl Lexer {
             // SAFETY: `next_end` is not above the end of the chunk, and `next`
             // is above its start, because the current character is in it.
             let byte = unsafe { self.chunk.with_addr(next).read() };
-            if byte < 0x80 && byte != b'\n' {
+            if byte as i8 > b'\n' as i8 {
                 self.now.at = next;
                 self.data.lookahead = byte.into();
                 if skip {
