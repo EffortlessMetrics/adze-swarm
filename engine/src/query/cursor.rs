@@ -59,7 +59,7 @@ impl State {
     }
 
     fn set(&mut self, flag: u8, on: bool) {
-        self.status = self.status & !flag | flag * u8::from(on);
+        self.status = (self.status & !flag) | (flag * u8::from(on));
     }
 
     fn set_step(&mut self, index: u16, steps: &[Step]) {
@@ -559,7 +559,7 @@ impl TSQueryCursor {
             step: 0,
             pattern: entry.pattern_index,
             status: status::SEEKING_IMMEDIATE_MATCH
-                | status::NEEDS_PARENT * u8::from(step.depth == 1),
+                | (status::NEEDS_PARENT * u8::from(step.depth == 1)),
         };
         state.set_step(entry.step_index, &query.steps);
         self.states.insert(index, state);
@@ -832,11 +832,20 @@ impl TSQueryCursor {
             has_later_sibling: None,
             has_later_named_sibling: None,
         };
-        if info.is_simple && !is_waited_for && !self.is_stale && self.pool.limit == u32::MAX {
+        let mut did_match = false;
+        // The states for simple patterns would come behind all others, and be
+        // finished at once.
+        let is_simple = info.is_simple
+            && self.pool.limit == u32::MAX
+            && (self.states.last()).is_none_or(|state| u32::from(state.start_depth) < self.depth);
+        if is_simple && !is_waited_for && !self.is_stale {
             return self.finish_simple_patterns(query, place, &mut visit);
         }
-        let mut did_match = false;
-        let mut changed = self.add_states(query, place, &mut visit);
+        let mut changed = if is_simple {
+            usize::MAX
+        } else {
+            self.add_states(query, place, &mut visit)
+        };
         if is_waited_for || changed != usize::MAX {
             did_match |=
                 self.advance_states(query, &mut visit, stop_on_definite_step, &mut changed);
@@ -851,6 +860,9 @@ impl TSQueryCursor {
             self.is_stale = false;
         }
         self.update_waiting();
+        if is_simple {
+            did_match |= self.finish_simple_patterns(query, place, &mut visit);
+        }
         did_match
     }
 
@@ -965,8 +977,9 @@ impl TSQueryCursor {
             visit.info.symbol == step.symbol
                 && (!step.has(flag::MISSING) || visit.tree.is_missing())
         };
-        let mut later_can_match = !state.has(status::SEEKING_IMMEDIATE_MATCH)
-            && !(step.has(flag::IMMEDIATE) && is_named && !state.has(status::SKIPPED_QUANTIFIER));
+        let must_be_adjacent =
+            step.has(flag::IMMEDIATE) && is_named && !state.has(status::SKIPPED_QUANTIFIER);
+        let mut later_can_match = !must_be_adjacent && !state.has(status::SEEKING_IMMEDIATE_MATCH);
         if matches && step.has(flag::LAST_CHILD) {
             matches = !visit.has_later_named_sibling(walker);
         }

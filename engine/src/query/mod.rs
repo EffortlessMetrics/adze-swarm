@@ -304,7 +304,7 @@ impl TSQuery {
         for index in 0..self.steps.len() {
             let fallible = self.step_is_fallible(index);
             let flags = &mut self.steps[index].flags;
-            *flags = *flags & !flag::FALLIBLE | flag::FALLIBLE * u16::from(fallible);
+            *flags = (*flags & !flag::FALLIBLE) | (flag::FALLIBLE * u16::from(fallible));
         }
         self.symbols = self.symbol_infos(self.language);
     }

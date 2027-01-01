@@ -368,8 +368,8 @@ impl TSQuery {
                 }
             }
             let flags = &mut self.steps[index].flags;
-            *flags = *flags & !flag::CONTAINS_CAPTURES
-                | flag::CONTAINS_CAPTURES * u16::from(has_captures);
+            *flags = (*flags & !flag::CONTAINS_CAPTURES)
+                | (flag::CONTAINS_CAPTURES * u16::from(has_captures));
             if children.is_empty() {
                 continue;
             }

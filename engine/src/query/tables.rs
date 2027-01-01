@@ -64,10 +64,11 @@ macro_rules! field {
 }
 
 macro_rules! at {
-    ($pointer:expr, $index:expr) => {
+    ($pointer:expr, $index:expr) => {{
+        let (table, index): (*const _, usize) = ($pointer, $index);
         // SAFETY: the table is valid and long enough, see `Lang`.
-        unsafe { $pointer.add($index).read() }
-    };
+        unsafe { table.add(index).read() }
+    }};
 }
 
 /// `ts_language_symbol_count`.

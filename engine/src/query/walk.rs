@@ -43,6 +43,13 @@ impl Entry {
             self.tree().symbol()
         }
     }
+
+    /// Move the position behind a child, to where the next one begins.
+    #[inline]
+    fn go_behind(&mut self, child: Subtree, next: Subtree) {
+        self.position = self.position.plus(child.size()).plus(next.padding());
+        self.structural_index += u32::from(!child.is_extra());
+    }
 }
 
 /// `TreeCursorStep`.
@@ -138,29 +145,32 @@ impl Walker {
         }
     }
 
-    /// Find the next child with anything to see, and go there. `entry` is the
-    /// place to begin.
+    /// From the place of the last entry, find the next child with anything to
+    /// see, and let the entry be that.
     #[inline]
-    fn go_to_child(&mut self, children: Children<'_>, mut entry: Entry, level: usize) -> Move {
-        while let Some(child) = children.trees.get(entry.child_index as usize) {
+    fn find_child(&mut self, children: Children<'_>, mut index: usize) -> Move {
+        let Some(entry) = self.stack.last_mut() else {
+            return Move::None;
+        };
+        while let Some(child) = children.trees.get(index) {
             let flags = child.flags();
             let alias = children.alias(flags, entry.structural_index);
             let is_visible = flags & flag::VISIBLE != 0 || alias != 0;
             if is_visible || child.visible_child_count() > 0 {
-                self.stack.truncate(level);
-                self.stack.push(Entry {
-                    slot: child,
-                    alias,
-                    is_visible,
-                    ..entry
-                });
+                entry.slot = child;
+                entry.child_index = index as u32;
+                entry.alias = alias;
+                entry.is_visible = is_visible;
                 return if is_visible {
                     Move::Visible
                 } else {
                     Move::Hidden
                 };
             }
-            entry = behind(&entry, *child, children.trees);
+            index += 1;
+            if let Some(next) = children.trees.get(index) {
+                entry.go_behind(*child, *next);
+            }
         }
         Move::None
     }
@@ -168,33 +178,49 @@ impl Walker {
     /// `ts_tree_cursor_goto_first_child_internal`.
     #[inline]
     pub fn first_child(&mut self) -> Move {
-        let parent = *self.current();
+        let parent = self.current();
         let tree = parent.tree();
         if tree.child_count() == 0 {
             return Move::None;
         }
         let first = Entry {
-            child_index: 0,
             structural_index: 0,
-            ..parent
+            ..*parent
         };
-        self.go_to_child(self.children(tree), first, self.stack.len())
+        self.stack.push(first);
+        let step = self.find_child(self.children(tree), 0);
+        if step == Move::None {
+            self.stack.pop();
+        }
+        step
     }
 
-    /// `ts_tree_cursor_goto_next_sibling_internal`.
+    /// `ts_tree_cursor_goto_next_sibling_internal`. If there is none, only
+    /// [`Self::parent`] can follow.
     #[inline]
     pub fn next_sibling(&mut self) -> Move {
-        let last = self.stack.len() - 1;
-        for level in (1..=last).rev() {
-            let entry = self.stack[level];
-            if level < last && entry.is_visible {
-                return Move::None;
+        let mut is_first = true;
+        while let [.., parent, entry] = self.stack.as_mut_slice() {
+            if !is_first && entry.is_visible {
+                break;
             }
-            let children = self.children(self.stack[level - 1].tree());
-            let next = behind(&entry, entry.tree(), children.trees);
-            let step = self.go_to_child(children, next, level);
-            if step != Move::None {
-                return step;
+            is_first = false;
+            let parent = parent.tree();
+            let index = entry.child_index as usize + 1;
+            if let Some(next) = parent.children().get(index) {
+                entry.go_behind(entry.tree(), *next);
+                let step = self.find_child(self.children(parent), index);
+                if step != Move::None {
+                    return step;
+                }
+            }
+            // `parent` looks only at the entries before the last one.
+            if let [.., parent, _] = self.stack.as_slice()
+                && !parent.is_visible
+            {
+                self.stack.pop();
+            } else {
+                break;
             }
         }
         Move::None
@@ -325,22 +351,6 @@ impl Walker {
                 }
             })
         })
-    }
-}
-
-/// The place behind a child.
-#[inline]
-fn behind(entry: &Entry, child: Subtree, siblings: &[Subtree]) -> Entry {
-    let child_index = entry.child_index + 1;
-    let mut position = entry.position.plus(child.size());
-    if let Some(next) = siblings.get(child_index as usize) {
-        position = position.plus(next.padding());
-    }
-    Entry {
-        position,
-        child_index,
-        structural_index: entry.structural_index + u32::from(!child.is_extra()),
-        ..*entry
     }
 }
 
