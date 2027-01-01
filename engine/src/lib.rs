@@ -19,6 +19,12 @@
 pub mod abi;
 pub mod alloc_c;
 pub mod arena;
+pub mod changed_ranges;
+pub mod cursor;
 pub mod language;
+pub mod language_api;
 pub mod length;
+pub mod node;
+pub mod sexp;
 pub mod subtree;
+pub mod tree;
