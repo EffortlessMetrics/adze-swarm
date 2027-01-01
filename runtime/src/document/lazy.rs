@@ -54,7 +54,7 @@ impl Deref for Syntax {
 impl std::ops::DerefMut for Syntax {
     fn deref_mut(&mut self) -> &mut SyntaxTree {
         let tree = self.deref().clone();
-        *self = Self::from(tree);
+        *self = tree;
         self.flat.get_mut().expect("the tables were just set")
     }
 }

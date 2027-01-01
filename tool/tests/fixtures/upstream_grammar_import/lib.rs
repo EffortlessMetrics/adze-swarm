@@ -2024,6 +2024,21 @@ fn a_document_after_an_edit_equals_a_fresh_one() {
     );
 }
 
+/// The language knows the kind of each node, `ERROR` too.
+fn assert_named_by_language(tree: Tree) {
+    let language = tree.language();
+    assert_eq!(language.node_kind_for_id(u16::MAX), Some("ERROR"));
+    assert_eq!(language.id_for_node_kind("ERROR", true), u16::MAX);
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        let id = node.kind_id();
+        assert_eq!(language.node_kind_for_id(id), Some(node.kind()));
+        assert_eq!(language.node_kind_is_named(id), node.is_named());
+        assert!(language.node_kind_is_visible(id));
+        pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+}
+
 /// Text with mistakes gives Tree-sitter's tree, with its `ERROR` and `MISSING`
 /// nodes, and a diagnostic for each of them.
 #[test]
@@ -2039,6 +2054,17 @@ fn mistakes_give_the_tree_of_tree_sitter() {
                 assert_ne!(document.outcome(), ParseOutcome::Complete, "{source:?}");
                 assert!(!document.diagnostics().is_empty(), "{source:?}");
                 assert_eq!(document.metadata().error_count, document.diagnostics().len());
+                assert_named_by_language(Tree::from_document(
+                    Arc::new(
+                        Language::from_generated(
+                            $module::GRAMMAR_NAME,
+                            &$module::LANGUAGE_DESCRIPTOR_V2,
+                            &$module::START_IDENTITY,
+                        )
+                        .unwrap(),
+                    ),
+                    &document,
+                ));
                 for diagnostic in document.diagnostics() {
                     let [id] = diagnostic.related_nodes[..] else {
                         panic!("{source:?}: {diagnostic:?}");

@@ -6,6 +6,7 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
+use crate::document::engine_tree::ERROR_ID;
 use crate::document::{AdzeDocument, DocumentPoint, Ids, NodeRef, TreeView};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
@@ -202,6 +203,9 @@ impl Language {
 
     /// Get the node kind name for the given numeric symbol id.
     pub fn node_kind_for_id(&self, id: u16) -> Option<&str> {
+        if id == ERROR_ID.0 {
+            return Some("ERROR");
+        }
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.name.as_str())
     }
@@ -211,6 +215,9 @@ impl Language {
     /// Returns `0` when no matching symbol exists, matching Tree-sitter's
     /// sentinel convention.
     pub fn id_for_node_kind(&self, kind: &str, named: bool) -> u16 {
+        if kind == "ERROR" {
+            return ERROR_ID.0;
+        }
         self.table
             .symbol_metadata
             .iter()
@@ -223,14 +230,14 @@ impl Language {
     pub fn node_kind_is_named(&self, id: u16) -> bool {
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.is_named)
-            .unwrap_or(false)
+            .unwrap_or(id == ERROR_ID.0)
     }
 
     /// Check whether the given node kind id is visible.
     pub fn node_kind_is_visible(&self, id: u16) -> bool {
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.is_visible)
-            .unwrap_or(false)
+            .unwrap_or(id == ERROR_ID.0)
     }
 
     /// Check whether the given node kind id is a supertype.
