@@ -2,7 +2,8 @@
 //!
 //! `engine_language/json.rs` is the output for `tests/grammars/json/grammar.js`,
 //! a copy of the grammar of the `tree-sitter-json` crate. After a change to the
-//! generator, write it again with `ADZE_UPDATE_ENGINE_LANGUAGE=1`.
+//! generator, write it again with `ADZE_UPDATE_ENGINE_LANGUAGE=1` and run `rustfmt`
+//! on it.
 #![cfg(feature = "build_parsers")]
 
 use adze_engine::abi::{LexFn, TSLanguage, TSLexMode, TSLexer, TSLexerMode};
@@ -12,7 +13,6 @@ use adze_tool::pure_rust_builder::build_engine_language;
 use std::ffi::c_void;
 use std::path::Path;
 
-#[rustfmt::skip]
 #[path = "engine_language/json.rs"]
 mod json;
 
@@ -47,9 +47,17 @@ fn the_checked_in_language_is_current() {
     }
     // Do not print both files.
     assert!(
-        source == std::fs::read_to_string(expected).unwrap(),
+        without_layout(&source) == without_layout(&std::fs::read_to_string(expected).unwrap()),
         "the output changed: run this test with ADZE_UPDATE_ENGINE_LANGUAGE=1"
     );
+}
+
+/// The stored file has the layout of `rustfmt`, and the generator's output not.
+fn without_layout(source: &str) -> String {
+    let code: String = source.split_whitespace().collect();
+    code.replace(",]", "]")
+        .replace(",}", "}")
+        .replace(",)", ")")
 }
 
 #[test]

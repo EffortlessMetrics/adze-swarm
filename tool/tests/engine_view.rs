@@ -5,8 +5,10 @@ use adze_engine::abi::{TSInputEdit, TSPoint};
 use adze_engine::generated::Generated;
 use adze_engine::view::{self, Found, Node, Shape, Tree};
 
-#[expect(dead_code, reason = "the other test of this language needs its pointer")]
-#[rustfmt::skip]
+#[expect(
+    dead_code,
+    reason = "the other test of this language needs its pointer"
+)]
 #[path = "engine_language/json.rs"]
 mod json;
 
