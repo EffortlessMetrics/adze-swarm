@@ -134,8 +134,8 @@ Another tool may suit you better:
   [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) runtime and its
   published grammars are the established choice. Adze can
   [import a Tree-sitter grammar](./docs/how-to/import-a-tree-sitter-grammar.md)
-  when you want the parser built by Cargo without C, and returns a syntax tree
-  for it rather than typed values.
+  from Cargo, without Node.js or the `tree-sitter` command. You get a syntax tree
+  for it, not typed values.
 - **Rust older than 1.95.0:** Adze does not build there.
 
 ## Choose an API
