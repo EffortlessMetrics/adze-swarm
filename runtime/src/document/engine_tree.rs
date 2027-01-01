@@ -352,6 +352,7 @@ impl EngineTree {
     /// What a record of the node says, apart from its edges.
     pub(super) fn record(&self, node: Node<'_>, edges: EdgeRange) -> NodeRecord {
         let shown = self.symbols.shown(node);
+        let aliased = node.alias() != 0 || shown.aliased;
         let own = self.symbols.facts(node.symbol());
         NodeRecord {
             visible_id: shown.shown,
@@ -359,7 +360,7 @@ impl EngineTree {
             byte_range: node.start_byte()..node.end_byte(),
             point_range: Self::points(node),
             edge_range: edges,
-            alias_symbol_id: shown.aliased.then_some(shown.shown),
+            alias_symbol_id: aliased.then_some(shown.shown),
             flags: self.flags(node),
         }
     }

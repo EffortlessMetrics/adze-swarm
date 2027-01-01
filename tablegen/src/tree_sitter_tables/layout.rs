@@ -149,6 +149,20 @@ pub struct LanguageTables {
     pub supertype_map_entries: Vec<u16>,
     /// The version of the grammar.
     pub version: (u8, u8, u8),
+    /// Symbols that have the same alias everywhere. The tables above only know
+    /// that name. This is not in Tree-sitter's output.
+    pub renamed: Vec<RenamedSymbol>,
+}
+
+/// What the grammar calls a symbol that no tree shows under that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamedSymbol {
+    /// The number of the symbol.
+    pub number: u16,
+    /// The name of its rule, or its text.
+    pub name: String,
+    /// How its nodes would look without the alias.
+    pub metadata: SymbolMetadata,
 }
 
 /// The C identifier and the number of a symbol or alias.
@@ -338,6 +352,7 @@ impl Layout {
             small_parse_table_map,
             parse_actions,
             symbol_names,
+            renamed: self.renamed(),
             field_names: self.resolve(&self.field_names),
             field_map_slices,
             field_map_entries,
@@ -645,27 +660,11 @@ impl Layout {
     }
 
     fn symbol_names(&self) -> (Vec<String>, Vec<SymbolMetadata>) {
-        let supertypes = &self.grammar.syntax_grammar.supertype_symbols;
         let symbols = self.tables.parse_table.symbols.iter().map(|symbol| {
-            if let Some(alias) = self.grammar.default_aliases.get(symbol) {
-                return (alias.value, visible(alias.is_named));
+            match self.grammar.default_aliases.get(symbol) {
+                Some(alias) => (alias.value, visible(alias.is_named)),
+                None => self.own_name(*symbol),
             }
-            let (name, kind) = self.metadata(*symbol);
-            let metadata = match kind {
-                VariableType::Named => visible(true),
-                VariableType::Anonymous => visible(false),
-                VariableType::Hidden => SymbolMetadata {
-                    visible: false,
-                    named: true,
-                    supertype: supertypes.contains(symbol),
-                },
-                VariableType::Auxiliary => SymbolMetadata {
-                    visible: false,
-                    named: false,
-                    supertype: false,
-                },
-            };
-            (name, metadata)
         });
         let aliases = self
             .unique_aliases
@@ -673,6 +672,43 @@ impl Layout {
             .map(|a| (a.value, visible(a.is_named)));
         let (names, metadata): (Vec<_>, Vec<_>) = symbols.chain(aliases).unzip();
         (self.resolve(&names), metadata)
+    }
+
+    /// The name of a symbol in the grammar.
+    fn own_name(&self, symbol: Symbol) -> (StrId, SymbolMetadata) {
+        let (name, kind) = self.metadata(symbol);
+        let metadata = match kind {
+            VariableType::Named => visible(true),
+            VariableType::Anonymous => visible(false),
+            VariableType::Hidden => SymbolMetadata {
+                visible: false,
+                named: true,
+                supertype: (self.grammar.syntax_grammar.supertype_symbols).contains(&symbol),
+            },
+            VariableType::Auxiliary => SymbolMetadata {
+                visible: false,
+                named: false,
+                supertype: false,
+            },
+        };
+        (name, metadata)
+    }
+
+    fn renamed(&self) -> Vec<RenamedSymbol> {
+        let symbols = self.tables.parse_table.symbols.iter();
+        let mut renamed: Vec<_> = symbols
+            .filter(|symbol| self.grammar.default_aliases.contains_key(symbol))
+            .map(|symbol| {
+                let (name, metadata) = self.own_name(*symbol);
+                RenamedSymbol {
+                    number: self.number(*symbol),
+                    name: self.grammar.str_pool.resolve(name).to_string(),
+                    metadata,
+                }
+            })
+            .collect();
+        renamed.sort_unstable_by_key(|symbol| symbol.number);
+        renamed
     }
 
     /// The names that a rule can have beside its own, for queries.

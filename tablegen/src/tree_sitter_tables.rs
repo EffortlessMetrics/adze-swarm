@@ -39,7 +39,9 @@ mod strpool;
 mod tables;
 
 pub use emit::RustOptions;
-pub use layout::{FieldEntry, LanguageTables, MapSlice, ParseActionEntry, SymbolMetadata};
+pub use layout::{
+    FieldEntry, LanguageTables, MapSlice, ParseActionEntry, RenamedSymbol, SymbolMetadata,
+};
 pub use lexer::{LexRange, LexState, LexStep, LexerTables};
 
 use thiserror::Error;

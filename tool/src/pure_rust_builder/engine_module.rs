@@ -1,7 +1,7 @@
 //! The part of a generated parser that `adze-engine` runs.
 
 use crate::grammar_js::Origin;
-use adze_tablegen::tree_sitter_tables::{LanguageTables, RustOptions, generate};
+use adze_tablegen::tree_sitter_tables::{LanguageTables, RustOptions, SymbolMetadata, generate};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 
@@ -34,14 +34,23 @@ pub(super) fn write(origin: &Origin) -> Result<String> {
 /// The symbols with another name in Adze's tables: their number, that name and
 /// whether its nodes are named.
 fn names(origin: &Origin, tables: &LanguageTables) -> Vec<(usize, String, bool)> {
-    let own = tables.symbol_count as usize;
-    (tables.symbol_names.iter().enumerate().take(own))
-        .filter_map(|(number, rule)| {
-            // TODO(rule names): a symbol with the same alias everywhere.
-            let metadata = tables.symbol_metadata.get(number)?;
-            let pattern = (!metadata.visible).then(|| origin.patterns.get(rule));
-            let name = pattern.flatten()?;
-            Some((number, name.clone(), metadata.named))
+    let pattern = |name: &String, metadata: &SymbolMetadata| {
+        // Patterns have no name to show.
+        let hidden = !metadata.visible && !metadata.named;
+        (origin.patterns.get(name).filter(|_| hidden)).map(|name| (name.clone(), false))
+    };
+    let mut renamed = tables.renamed.iter().peekable();
+    (tables.symbol_names.iter().zip(&tables.symbol_metadata))
+        .enumerate()
+        .take(tables.symbol_count as usize)
+        .filter_map(|(number, (shown, metadata))| {
+            let (name, named) = match renamed.next_if(|symbol| usize::from(symbol.number) == number)
+            {
+                Some(symbol) => pattern(&symbol.name, &symbol.metadata)
+                    .unwrap_or_else(|| (symbol.name.clone(), symbol.metadata.named)),
+                None => pattern(shown, metadata)?,
+            };
+            Some((number, name, named))
         })
         .collect()
 }

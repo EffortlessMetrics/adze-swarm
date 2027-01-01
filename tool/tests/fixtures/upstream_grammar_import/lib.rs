@@ -128,7 +128,8 @@ fn describe(
     )
 }
 
-fn reference(language: LanguageFn, source: &str) -> Vec<String> {
+/// Tree-sitter's own tree, also for text with mistakes.
+fn reference_tree(language: LanguageFn, source: &str) -> (bool, Vec<String>) {
     fn walk(cursor: &mut tree_sitter::TreeCursor<'_>, depth: usize, out: &mut Vec<String>) {
         let node = cursor.node();
         out.push(describe(
@@ -152,16 +153,27 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language.into()).unwrap();
     let tree = parser.parse(source, None).unwrap();
-    assert!(
-        !tree.root_node().has_error(),
-        "{source:?} is not valid input"
-    );
     let mut out = Vec::new();
     walk(&mut tree.walk(), 0, &mut out);
-    out
+    (tree.root_node().has_error(), out)
+}
+
+fn reference(language: LanguageFn, source: &str) -> Vec<String> {
+    let (has_error, tree) = reference_tree(language, source);
+    assert!(!has_error, "{source:?} is not valid input");
+    tree
 }
 
 fn imported(document: &AdzeDocument) -> Vec<String> {
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    imported_tree(document)
+}
+
+fn imported_tree(document: &AdzeDocument) -> Vec<String> {
     fn walk(node: AdzeNode<'_>, depth: usize, field: Option<&str>, out: &mut Vec<String>) {
         // An extra between the parts of a hidden node is not part of its field.
         let field = node.field_name().or(field.filter(|_| !node.is_extra()));
@@ -187,11 +199,6 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
             walk(child, depth, field.filter(|_| !child.is_extra()), out);
         }
     }
-    assert!(
-        document.diagnostics().is_empty(),
-        "{:?}",
-        document.diagnostics()
-    );
     let mut out = Vec::new();
     walk(document.tree().root(), 0, None, &mut out);
     out
@@ -693,8 +700,10 @@ fn an_extra_can_also_be_required() {
         "!# note\n",
         "! # note\n# extra\na # last",
         "( ) # one\n!#two\n#three\n( #four\n )",
+        // Tree-sitter skips the first half of `^^` before it looks for the rest.
+        "^",
     );
-    for bad in ["()", "!", "! a # late", "^"] {
+    for bad in ["()", "!", "! a # late", "^ a"] {
         let document = trivia::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
@@ -1066,8 +1075,8 @@ fn comments_can_have_parts() {
     }
 }
 
-/// Both engines keep the comments around a mistake, with their parts. The
-/// forked grammar repairs with the GLR driver.
+/// A mistake leaves the comments around it with their parts, where Tree-sitter
+/// does not take them for something else.
 #[test]
 fn comments_with_parts_stay_beside_a_mistake() {
     fn comments_in(document: &AdzeDocument) -> Vec<(String, String, usize)> {
@@ -1087,12 +1096,13 @@ fn comments_with_parts_stay_beside_a_mistake() {
         }
         found
     }
-    for source in [
-        "#!x one\na: /* two */ b ? : [[ three ]] c: # four",
-        "a: [=[ one ]=] = b: /* two */ c:",
-        "a: /* one */ ) # two\n b: [[ three ]] c:",
+    for (source, count) in [
+        ("#!x one\na: /* two */ b ? : [[ three ]] c: # four", 4),
+        // The scanner can read the text up to `*/` as the one of a comment.
+        ("a: [=[ one ]=] = b: /* two */ c:", 1),
+        ("a: /* one */ ) # two\n b: [[ three ]] c:", 3),
         // The rest of a comment changes the state of the scanner here.
-        "\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"",
+        ("\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"", 2),
     ] {
         let plain = comments::parse_document(source).unwrap();
         let forked = forked_comments::parse_document(source).unwrap();
@@ -1109,7 +1119,7 @@ fn comments_with_parts_stay_beside_a_mistake() {
         };
         assert_eq!(spans(&plain), spans(&forked), "{source:?}");
         let expected = comments_in(&plain);
-        assert!(expected.len() >= 2, "{source:?}");
+        assert_eq!(expected.len(), count, "{source:?}");
         assert_eq!(comments_in(&forked), expected, "{source:?}");
     }
 }
@@ -1909,4 +1919,148 @@ fn a_separator_of_letters_does_not_split_a_word() {
 #[test]
 fn go_source() {
     same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
+}
+
+/// After an edit, `reparse` keeps what it can, and the document is the one that
+/// a parse from the start gives.
+#[test]
+fn a_document_after_an_edit_equals_a_fresh_one() {
+    use adze::document::{ParseOptions, SourceEdit};
+
+    fn nodes(document: &AdzeDocument) -> Vec<String> {
+        let mut found = vec![format!("{:?}", document.diagnostics())];
+        let mut open = vec![document.tree().root()];
+        while let Some(node) = open.pop() {
+            found.push(format!("{:?} {:?}", node.record(), node.field_name()));
+            open.extend(
+                (0..node.child_count())
+                    .rev()
+                    .filter_map(|index| node.child(index)),
+            );
+        }
+        found
+    }
+    type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+    fn check(parse: Parse, text: &str, typed: &[&str], different: &mut Vec<String>) -> usize {
+        let old = parse(text).unwrap();
+        let mut count = 0;
+        for start in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+            let next = text[start..].chars().next().map_or(0, char::len_utf8);
+            let insert = typed.iter().map(|typed| (start, *typed));
+            for (end, typed) in insert.chain([(start + next, ""), (start + next, typed[0])]) {
+                let new = format!("{}{typed}{}", &text[..start], &text[end..]);
+                let edit = SourceEdit {
+                    start_byte: start,
+                    old_end_byte: end,
+                    new_end_byte: start + typed.len(),
+                };
+                let edited = old.reparse(&new, &[edit], ParseOptions::default()).unwrap();
+                assert!(edited.metadata().incremental_used);
+                count += 1;
+                let (edited, fresh) = (nodes(&edited), nodes(&parse(&new).unwrap()));
+                if edited != fresh {
+                    let line = edited.iter().zip(&fresh).find(|(a, b)| a != b);
+                    different.push(format!("{text:?} -> {new:?}\n  {line:?}"));
+                }
+            }
+        }
+        count
+    }
+    let mut different = Vec::new();
+    let mut count = 0;
+    let json = r#"{"a": [1, -2.5e10, "x é"], "b": {"c": true}} // end"#;
+    for (parse, text, typed) in [
+        (
+            json::parse_document as Parse,
+            json,
+            &["]", "1", "\"", " ", ","][..],
+        ),
+        (
+            calls::parse_document,
+            "def a: b(c) <<x #{f(a) do b end} y>> do d end; e",
+            &["(", "x", " ", "<<", ">>", "}"],
+        ),
+        (
+            comments::parse_document,
+            "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i",
+            &[" ", "=", "]=]", "*/", "/*", "\n", "#", "!"],
+        ),
+        (
+            wrapped::parse_document,
+            "one = a (b c) d; two = e: x; three = f;",
+            &["x", " ", "(z) ", ";"],
+        ),
+        (
+            ties::parse_document,
+            "a * b; c * d;\nx",
+            &["*", ";", " ", "a"],
+        ),
+        (
+            trivia::parse_document,
+            "( ) # one\n!#two\n#three\n( #four\n ) a ~ b ^^ [=a end",
+            &["^", "#", "(", "\n", "a"],
+        ),
+        (stacks::parse_document, "a", &["a", "(", ")", "[", " "]),
+        (
+            stars::parse_document,
+            "*a\t1* b",
+            &["*", "a", "1", " ", "\t"],
+        ),
+        (lists::parse_document, "a, b, c", &["a", ",", " ", ";"]),
+        (shell::parse_document, "a | b c\n", &["a", "|", "\n", " "]),
+        (
+            notes::parse_document,
+            "~x~a 1 ~b~ 2\na\n",
+            &["~", "1", "a", " ", "\n"],
+        ),
+    ] {
+        count += check(parse, text, typed, &mut different);
+    }
+    let differ = different.len();
+    assert!(
+        differ == 0,
+        "{differ} of {count}:\n{}",
+        different.join("\n")
+    );
+}
+
+/// Text with mistakes gives Tree-sitter's tree, with its `ERROR` and `MISSING`
+/// nodes, and a diagnostic for each of them.
+#[test]
+fn mistakes_give_the_tree_of_tree_sitter() {
+    macro_rules! same_mistakes {
+        ($($module:ident, $language:expr, $($source:expr),+;)+) => {
+            $($({
+                let (source, language): (&str, LanguageFn) = ($source, $language);
+                let (has_error, expected) = reference_tree(language, source);
+                assert!(has_error, "{source:?} is valid");
+                let document = $module::parse_document(source).unwrap();
+                assert_eq!(imported_tree(&document), expected, "{source:?}");
+                assert_ne!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+                assert!(!document.diagnostics().is_empty(), "{source:?}");
+                assert_eq!(document.metadata().error_count, document.diagnostics().len());
+                for diagnostic in document.diagnostics() {
+                    let [id] = diagnostic.related_nodes[..] else {
+                        panic!("{source:?}: {diagnostic:?}");
+                    };
+                    let node = document.tree().node(id).unwrap();
+                    assert!(node.is_error() || node.is_missing(), "{source:?}");
+                }
+            })+)+
+        };
+    }
+    unsafe {
+        same_mistakes!(
+            json, tree_sitter_json::LANGUAGE,
+            "[1, 2 3]", "{\"a\": }", "{\"a\" 1, \"b\": [}", "[1", "]", "nul [1]", "[\"a\", é]";
+            calls, LanguageFn::from_raw(tree_sitter_calls),
+            "def a b;", "def a: b", "<<#{f(a) b}>> def a: b;", "def a: f(;";
+            comments, LanguageFn::from_raw(tree_sitter_comments),
+            "a: [=[ one ]=] = b: /* two */ c:", "a /* b */ b:", "( a";
+            trivia, LanguageFn::from_raw(tree_sitter_trivia),
+            "()", "! a", "a ^ b", "[= a";
+            wrapped, LanguageFn::from_raw(tree_sitter_wrapped),
+            "one = a (b c d;", "a = ; b = c;";
+        );
+    }
 }
