@@ -56,6 +56,12 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- Queries with many patterns run faster. A pattern that names the kind or text of
+  its outermost node is tried only on such nodes, and only a pattern such as
+  `(_)` still on every node. The matches and their order are unchanged.
+  On real files in 15 languages, the slowest eight published highlight queries
+  ran 3 to 8 times as fast, and coloring all the files with `HighlightLanguage`
+  took about 10 seconds instead of 18 (#876).
 - Error messages name more tokens. The usual patterns for quoted text, numbers
   with separators, fractions or exponents, and mixed-case names are listed as
   `string`, `number`, `decimal number` and `identifier` instead of the regular

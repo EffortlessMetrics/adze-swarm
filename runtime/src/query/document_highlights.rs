@@ -8,6 +8,7 @@ use super::ast::{
     NodeTest, Pattern, PatternChild, PatternNode, Predicate, PredicateArg, Quantifier, Query,
 };
 use super::matcher_v2::{DocumentQueryCapture, DocumentQueryMatch, QueryMatcher, shown_children};
+use super::predicate_eval::{SharedRegexes, compile_regexes};
 use super::{DocumentQueryError, QuerySchemaError, compile_query_for_document};
 use crate::document::{AdzeDocument, LanguageMetadata, NodeId};
 use crate::errors::ParseError;
@@ -108,11 +109,12 @@ pub struct HighlightLanguage {
     names: HashMap<u32, String>,
 }
 
-/// A query with its [`waiting_captures`].
+/// A query with its [`waiting_captures`] and its compiled regexes.
 #[derive(Debug, Clone)]
 struct LayerQuery {
     query: Query,
     waiting: Vec<Vec<Waiting>>,
+    regexes: SharedRegexes,
 }
 
 impl LayerQuery {
@@ -123,6 +125,7 @@ impl LayerQuery {
         document: &AdzeDocument,
     ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         QueryMatcher::new(&self.query, document.source_text(), &[])
+            .with_regexes(self.regexes.clone())
             .matches_verified(document, None, None, false)
     }
 
@@ -172,6 +175,7 @@ impl HighlightLanguage {
         let compile = |source| {
             compile_query_for_document(source, &document).map(|query| LayerQuery {
                 waiting: waiting_captures(&query, document.language()),
+                regexes: compile_regexes(&query),
                 query,
             })
         };
