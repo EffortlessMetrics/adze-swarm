@@ -88,7 +88,7 @@ See [Limit the time of a parse](api.md#limit-the-time-of-a-parse), also for how 
 stop a parse from another thread. Some things to know:
 
 - A parse can end later than its deadline. With an imported Java, Python or JSON
-  grammar and files of up to 1 MB, half of the parses ended within 20 ms of it.
+  grammar and files of up to 1 MB, half of the parses ended within 25 ms of it.
   The slowest took 0.2 s longer, for a Java file with a mistake at its end.
 - A call of an external scanner is not interrupted.
 - Memory is not limited by this. A parse can use a lot of it in a short time.
