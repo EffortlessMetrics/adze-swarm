@@ -31,7 +31,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
-use crate::external_scanner::generated::{LanguageScanner, StateError};
+use crate::external_scanner::generated::{LanguageScanner, ScannedToken, StateError};
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
@@ -1276,13 +1276,51 @@ impl Parser {
         if token.is_external || token.is_invalid || !behind {
             return token;
         }
-        let found = self.lexer.as_mut().and_then(|lexer| {
-            let source = lexer.input.split_last()?.1;
-            (lexer.external.as_mut())?.scan_later(source, position, state)
-        });
-        found.map_or(token, |found| Token {
-            is_extra: self.is_extra_symbol(language, found.symbol),
-            ..found
+        let later = |external: &mut ExternalState, source: &[u8]| {
+            external.scan_later(source, position, state)
+        };
+        self.scan_external(language, position, later)
+            .unwrap_or(token)
+    }
+
+    /// The token of a `scan`. One that cannot stand ends the parse.
+    fn scan_external(
+        &mut self,
+        language: &TSLanguage,
+        position: usize,
+        scan: impl FnOnce(&mut ExternalState, &[u8]) -> Result<Option<ScannedToken>, InvalidToken>,
+    ) -> Option<Token> {
+        let lexer = self.lexer.as_mut()?;
+        // The parser's sentinel is not part of the scanner's source.
+        let source = lexer.input.split_last()?.1;
+        let external = lexer.external.as_mut()?;
+        let token = match scan(external, source) {
+            Ok(token) => token?,
+            Err(error) => {
+                self.invalid_lexer_result = Some(error);
+                return Some(Token {
+                    is_invalid: true,
+                    ..Token::internal(language.eof_symbol, 0, false)
+                });
+            }
+        };
+        let symbol = external.scanner.column(token.slot);
+        let splits_character = !matches!(lexer.context, LexContext::RawBytes)
+            && [token.start, token.end]
+                .iter()
+                .any(|&at| matches!(source.get(at), Some(0x80..=0xbf)));
+        let is_invalid = token.start < position || token.end > source.len() || splits_character;
+        if is_invalid {
+            self.invalid_lexer_result = Some(InvalidToken::Range);
+        }
+        Some(Token {
+            symbol,
+            length: token.end.saturating_sub(position),
+            padding: token.start.saturating_sub(position),
+            is_extra: !is_invalid && self.is_extra_symbol(language, symbol),
+            is_invalid,
+            is_external: true,
+            settled: usize::MAX,
         })
     }
 
@@ -1323,19 +1361,6 @@ impl Parser {
 
     /// A token of the scanner for the state, or else one of the lexer.
     fn lex_first(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
-        let lexer = match self.lexer.as_mut() {
-            Some(l) => l,
-            None => {
-                debug_assert!(
-                    language.eof_symbol < language.token_count as u16,
-                    "EOF symbol {} must be within token range [0, {})",
-                    language.eof_symbol,
-                    language.token_count
-                );
-                return Token::internal(language.eof_symbol, 0, false);
-            }
-        };
-
         // Get lex state for current parser state with null pointer check
         // SAFETY: `language.lex_modes` is a raw pointer to an array of TSLexState.
         // The null check and bounds check (state < state_count) guard the dereference.
@@ -1352,47 +1377,30 @@ impl Parser {
 
         // The scanner goes first, and the lexer covers what it declines. It
         // also runs at the end of the input, where it can close open blocks.
-        if lex_mode.external_lex_state != 0
-            && let Some(external) = lexer.external.as_mut()
-            && external.declined != Some(position)
-        {
-            // The parser's sentinel is not part of the scanner's source.
-            let source = &lexer.input[..lexer.input.len() - 1];
-            let valid = external
-                .scanner
-                .valid_slots(state, lex_mode.external_lex_state);
-            match external.scan(source, position, &valid) {
-                Ok(None) => {}
-                Ok(Some(token)) => {
-                    let symbol = external.scanner.column(token.slot);
-                    let splits_character = !matches!(lexer.context, LexContext::RawBytes)
-                        && [token.start, token.end]
-                            .iter()
-                            .any(|&at| matches!(source.get(at), Some(0x80..=0xbf)));
-                    let is_invalid =
-                        token.start < position || token.end > source.len() || splits_character;
-                    if is_invalid {
-                        self.invalid_lexer_result = Some(InvalidToken::Range);
-                    }
-                    return Token {
-                        symbol,
-                        length: token.end.saturating_sub(position),
-                        padding: token.start.saturating_sub(position),
-                        is_extra: !is_invalid && self.is_extra_symbol(language, symbol),
-                        is_invalid,
-                        is_external: true,
-                        settled: usize::MAX,
-                    };
+        if lex_mode.external_lex_state != 0 {
+            let first = |external: &mut ExternalState, source: &[u8]| {
+                if external.declined == Some(position) {
+                    return Ok(None);
                 }
-                Err(error) => {
-                    self.invalid_lexer_result = Some(error);
-                    return Token {
-                        is_invalid: true,
-                        ..Token::internal(language.eof_symbol, 0, false)
-                    };
-                }
+                let valid = (external.scanner).valid_slots(state, lex_mode.external_lex_state);
+                external.scan(source, position, &valid)
+            };
+            if let Some(token) = self.scan_external(language, position, first) {
+                return token;
             }
         }
+        let lexer = match self.lexer.as_mut() {
+            Some(l) => l,
+            None => {
+                debug_assert!(
+                    language.eof_symbol < language.token_count as u16,
+                    "EOF symbol {} must be within token range [0, {})",
+                    language.eof_symbol,
+                    language.token_count
+                );
+                return Token::internal(language.eof_symbol, 0, false);
+            }
+        };
 
         // Check for EOF (accounting for sentinel byte)
         if position >= lexer.input.len() - 1 {
@@ -1419,12 +1427,18 @@ impl Parser {
                 lexer.adjacency.mode(lex_mode, position),
             ) else {
                 let invalid = Token::invalid(language.eof_symbol, &source[position..]);
-                let external = lexer.external.as_mut().filter(|_| language.is_imported());
-                let scan = |known: &mut ExternalState| {
-                    let later = known.scan_later(source, position, state);
-                    later.or_else(|| known.scan_any(source, position))
+                let later = |external: &mut ExternalState, source: &[u8]| {
+                    external.scan_later(source, position, state)
                 };
-                let Some(found) = external.and_then(scan) else {
+                if let Some(token) = self.scan_external(language, position, later) {
+                    return token;
+                }
+                let found = self.lexer.as_mut().and_then(|lexer| {
+                    let source = lexer.input.split_last()?.1;
+                    let external = lexer.external.as_mut().filter(|_| language.is_imported());
+                    external?.scan_any(source, position)
+                });
+                let Some(found) = found else {
                     return invalid;
                 };
                 return match self.get_action(language, state, found.symbol) {

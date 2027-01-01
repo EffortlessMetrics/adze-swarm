@@ -1760,6 +1760,14 @@ fn a_scanner_token_behind_an_empty_one_waits_for_it() {
         "END",
         "END\n= note",
     );
+    // The scanner also reads bytes that are no text.
+    let mut parser = adze::pure_parser::Parser::new();
+    parser.set_language(&tails::LANGUAGE).unwrap();
+    for source in [&b"END\n= note\nrest"[..], b"END\n= note\n\xff"] {
+        let parsed = parser.parse_bytes(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.root.unwrap().end_byte, source.len());
+    }
 }
 
 #[test]

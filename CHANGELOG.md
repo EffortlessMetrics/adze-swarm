@@ -74,9 +74,10 @@ Changes for the release after 0.10.0.
   behind it once the lexer has found no text, as Tree-sitter does. In the
   maintained Perl grammar, documentation behind `__END__` is now a `pod` node, and
   all of 1,487 real files have an equal tree (#876).
-- A very long line in an imported grammar no longer takes quadratic time because
-  the external scanner reads to its end again and again. A line of 56 KB in Scala
-  takes 0.2 s instead of 1 s (#876).
+- With `glr`, valid text on a very long line of an imported grammar can take less
+  time. Where nothing in a state fits, but the lexer finds a token of another
+  state, the external scanner no longer reads to the end of the line. A line of
+  56 KB in Scala takes 0.2 s instead of 1 s (#876).
 - The import accepts the published grammar of SystemVerilog. The lexer merges
   equal states before it checks the size of a token, also in patterns with a
   loop. Of 1,970 real files that Tree-sitter accepts, 1,964 have an equal tree

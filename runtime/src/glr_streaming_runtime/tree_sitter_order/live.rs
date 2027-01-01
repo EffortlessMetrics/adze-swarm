@@ -80,14 +80,11 @@ impl Live<'_> {
         at: u32,
         (before, asked): (u32, &[bool]),
     ) -> Option<(NextToken, u32)> {
-        // Most states ask for nothing later, and restoring a scanner is slow.
-        if !asked.contains(&true) {
-            return None;
-        }
         let mut scanner = self.scanner.as_ref()?.borrow_mut();
         let scanner: &mut dyn BranchExternalScanner = &mut *scanner;
         let before = self.states.borrow().get(before as usize)?.clone();
-        if !scanner.restore(&before) {
+        // The lexer reads extras with parts from the restored state.
+        if !scanner.restore(&before) || !asked.contains(&true) {
             return None;
         }
         let mode = states.table.lex_mode(state);
@@ -175,10 +172,7 @@ impl Live<'_> {
     fn later(&self, states: &States<'_>, state: StateId) -> Rc<[bool]> {
         let find = || {
             let mut asked = states.asked_later(state);
-            // A token that only a twin has a use for would end this stack. Most
-            // states have none, and some have hundreds of twins.
-            let twins = (!asked.is_empty()).then(|| states.twins(state));
-            for twin in twins.into_iter().flatten() {
+            for twin in states.twins(state) {
                 let more = states.asked_later(*twin);
                 asked.resize(asked.len().max(more.len()), false);
                 for (asked, more) in asked.iter_mut().zip(more) {
@@ -193,7 +187,7 @@ impl Live<'_> {
     /// Whether the line goes on for more than 2,000 bytes behind `at`.
     fn in_long_line(&self, at: u32) -> bool {
         let rest = self.input.as_bytes().get(at as usize..);
-        let next = rest.and_then(|rest| rest.get(..2_000));
+        let next = rest.and_then(|rest| rest.get(..=2_000));
         next.is_some_and(|next| !next.contains(&b'\n'))
     }
 
@@ -243,7 +237,9 @@ impl Live<'_> {
             let end = u32::from(states.table.eof_symbol.0);
             if lexed.is_none_or(|token| token.kind == end || token.start > at) {
                 let later = self.later(states, state);
-                scanned = self.scan(states, state, at, (first, &later));
+                if !later.is_empty() {
+                    scanned = self.scan(states, state, at, (first, &later));
+                }
             }
             // `ts_parser__lex` in error mode: any token of the scanner, unless
             // the lexer finds one. It takes longer to ask, except where a

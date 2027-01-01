@@ -492,8 +492,13 @@ impl Source for Tokens<'_> {
         if let Some(found) = scan(&asked) {
             return Some(found);
         }
-        // The driver only asks for these where the lexer has found nothing.
-        if let Some(found) = scan(&states.asked_later(state)) {
+        // The scanner gives these only where the lexer finds no text. Another
+        // stack can have asked for them here.
+        let mode = states.table.lex_mode(state);
+        let eof = u32::from(states.table.eof_symbol.0);
+        let mut here = self.at.get(&end).into_iter().flatten();
+        let lexed = here.any(|token| token.symbol != eof && self.readings.has(end, mode, *token));
+        if !lexed && let Some(found) = scan(&states.asked_later(state)) {
             return Some(found);
         }
         // The scanner is known to give nothing to a stack like this one.

@@ -117,25 +117,6 @@ impl ExternalState {
         if !self.scanner.is_unread(source, position..token.end) {
             return None;
         }
-        self.token(source, position, token)
-    }
-
-    /// Scan for the slots in [`ExternalState::later`].
-    pub(super) fn scan_later(
-        &mut self,
-        source: &[u8],
-        position: usize,
-        state: u16,
-    ) -> Option<super::Token> {
-        let later = self.later.get(&state).filter(|later| !later.is_empty())?;
-        if self.declined == Some(position) {
-            return None;
-        }
-        let token = self.scan(source, position, &later.clone()).ok()??;
-        self.token(source, position, token)
-    }
-
-    fn token(&self, source: &[u8], position: usize, token: ScannedToken) -> Option<super::Token> {
         let text = std::str::from_utf8(source).ok()?;
         text.get(token.start..token.end)?;
         Some(super::Token {
@@ -147,6 +128,20 @@ impl ExternalState {
             is_external: true,
             settled: usize::MAX,
         })
+    }
+
+    /// Scan for the slots in [`ExternalState::later`].
+    pub(super) fn scan_later(
+        &mut self,
+        source: &[u8],
+        position: usize,
+        state: u16,
+    ) -> Result<Option<ScannedToken>, InvalidToken> {
+        let later = self.later.get(&state).filter(|later| !later.is_empty());
+        match later.filter(|_| self.declined != Some(position)).cloned() {
+            Some(later) => self.scan(source, position, &later),
+            None => Ok(None),
+        }
     }
 }
 
