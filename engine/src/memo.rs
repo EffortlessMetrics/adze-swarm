@@ -20,6 +20,14 @@ const KEY_WORDS: usize = MAX_KEY / 8;
 const MAX_LEVEL: u64 = 2;
 const MIN_ENTRIES: usize = 1 << 7;
 const MAX_ENTRIES: usize = 1 << 16;
+/// Below this size the table grows as soon as it is full.
+const FREE_ENTRIES: usize = 1 << 11;
+/// A larger table grows if the tree takes so many times as much memory. The new
+/// table is four times as large.
+const TREE_SHARE: usize = 32;
+/// It also grows once if it has had so many times as many entries as it can
+/// hold.
+const ENTRY_USES: usize = 8;
 
 /// What an entry says.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,12 +301,12 @@ impl Memo {
             if length <= 8 {
                 let word = word & u64::MAX >> (64 - length * 8);
                 let header = start.header(length, 0);
-                let entry = self
-                    .entries
-                    .get(self.place(Self::short_hash(header, word)))?;
-                if entry.header != header || entry.text.first() != Some(&word) {
-                    return None;
-                }
+                let slot = self.place(Self::short_hash(header, word));
+                // The text of an entry ends with zeros.
+                let is_it =
+                    |entry: &&Entry| entry.header == header && entry.text.first() == Some(&word);
+                let entry = (self.entries.get(slot).filter(is_it))
+                    .or_else(|| self.entries.get(slot ^ 1).filter(is_it))?;
                 if entry.kind == Kind::Token {
                     return Some(entry);
                 }
@@ -427,8 +435,15 @@ impl Memo {
 
     #[inline]
     fn entry(&self, key: &Key) -> Option<&Entry> {
-        let entry = self.entries.get(self.slot(key))?;
-        (entry.header == key.header && entry.text == key.text).then_some(entry)
+        self.entry_at(self.slot(key), key)
+    }
+
+    /// An entry is in its slot, or in the one next to it if a later one took the
+    /// slot.
+    #[inline]
+    fn entry_at(&self, slot: usize, key: &Key) -> Option<&Entry> {
+        let is_it = |entry: &&Entry| entry.header == key.header && entry.text == key.text;
+        (self.entries.get(slot).filter(is_it)).or_else(|| self.entries.get(slot ^ 1).filter(is_it))
     }
 
     /// The sum of products with random odd numbers. Its high bits depend on all
@@ -471,12 +486,14 @@ impl Memo {
     }
 
     /// Remember what the lexer found. It asked for the first `reach` bytes.
+    /// `tree_bytes` tells how much memory the tree takes so far.
     pub(crate) fn insert(
         &mut self,
         probe: &Probe,
         reach: u32,
         token: Subtree,
         keyword: Option<(Subtree, u16)>,
+        tree_bytes: impl FnOnce() -> usize,
     ) {
         let mut entry = Entry {
             header: probe.key.header,
@@ -494,8 +511,13 @@ impl Memo {
             entry.kind = Kind::Longer;
         }
         self.inserted += 1;
-        if self.inserted > self.entries.len() && self.entries.len() < MAX_ENTRIES {
-            self.grow();
+        let length = self.entries.len();
+        if self.inserted > length && length < MAX_ENTRIES {
+            let is_due = length < FREE_ENTRIES
+                || length == FREE_ENTRIES && self.inserted > length * ENTRY_USES;
+            if is_due || length * size_of::<Entry>() * TREE_SHARE <= tree_bytes() {
+                self.grow();
+            }
         }
         self.put(entry);
     }
@@ -508,7 +530,12 @@ impl Memo {
         };
         let slot = self.slot(&key);
         if let Some(place) = self.entries.get_mut(slot) {
-            *place = entry;
+            let old = std::mem::replace(place, entry);
+            if old.header != 0
+                && let Some(next) = self.entries.get_mut(slot ^ 1)
+            {
+                *next = old;
+            }
         }
     }
 
