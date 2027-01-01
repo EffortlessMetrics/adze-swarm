@@ -224,9 +224,11 @@ If `P` or `H` changes, discard `S` and repeat from item 1.
 
 This method keeps the tested files and both histories. A merge commit is not
 allowed on a branch that requires linear history. The settings files in both
-trees declare `required_linear_history: true`, and public `main` enforced it on
-December 31, 2026. This method also needs that protection lifted for the
-promotion, which step 3 does not cover. Restore it afterwards.
+trees declare `required_linear_history: true`, and public `main` enforced it
+until December 31, 2026. The maintainer then chose this method for 0.10.0 and
+decided to leave the rule off in public, because releases arrive there with full
+history. Don't turn it on again after a promotion. In step 3, read the rules of
+public `main`, and stop if it is on.
 
 1. Create one commit `J` with the candidate's files and both parents. Do this
    **once**. It runs locally and moves no branch. Git stores the time in the
@@ -362,6 +364,11 @@ Read back the public merge result. Set `M` to its full commit SHA, with
 - Immediately after verification, or on any stop after step 3, restore
   `allow_merge_commit=false`, `allow_rebase_merge=false`,
   `allow_squash_merge=true`, and record the restored settings readback.
+- Leave "Require linear history" off if releases use the
+  [join commit](#alternative-a-join-commit-that-keeps-both-histories).
+- Read the rules of public `main` back. "Rust Small Result" must still be a
+  required check. Removing a whole branch rule to change one setting also
+  removes its required checks.
 - The merge-commit window is a candidate-time exception, not a standing
   policy change.
 

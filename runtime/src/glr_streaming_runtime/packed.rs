@@ -279,8 +279,15 @@ impl<'a> RootTrees<'a> {
         let forest = self.forest;
         let of = |id| (forest.view().best_children(id), forest.reduction_rule(id));
         let mut built: Vec<Built> = Vec::new();
+        // Only a node without text can have several parents, and nodes that
+        // share such parts on every level would double the work each time.
+        let mut empty: HashMap<u32, Built> = HashMap::new();
         let mut pending = vec![(self.root, None)];
         while let Some((id, derivation)) = pending.pop() {
+            if let Some(tree) = empty.get(&id) {
+                built.push(tree.clone());
+                continue;
+            }
             let (children, rule) = match derivation {
                 Some(derivation) => derivation,
                 None => {
@@ -295,6 +302,9 @@ impl<'a> RootTrees<'a> {
             };
             let first = built.len().saturating_sub(children.len());
             let tree = self.node(id, children, rule, built.drain(first..))?;
+            if !children.is_empty() && tree.tree.node.byte_range.is_empty() {
+                empty.insert(id, tree.clone());
+            }
             built.push(tree);
         }
         let best = built
@@ -973,5 +983,53 @@ mod tests {
         assert_eq!(only, found(Ambiguities::Summarize));
         // Seven nodes and the comment, with a score of 3 for each rule.
         assert_eq!((only.1.2, only.1.3, only.2), (8, 9, true));
+    }
+
+    #[test]
+    fn parents_share_a_part_without_text() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("shared")
+            .token("x", "x")
+            .token("a", "a")
+            .token("y", "y")
+            .rule("s", vec!["x", "e6", "y"])
+            .rule("e6", vec!["e5", "e5"])
+            .rule("e5", vec!["e4", "e4"])
+            .rule("e4", vec!["e3", "e3"])
+            .rule("e3", vec!["e2", "e2"])
+            .rule("e2", vec!["e1", "e1"])
+            .rule("e1", vec!["a"])
+            .rule("e1", vec![])
+            .start("s")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let symbol = |name: &str| {
+            let mut tokens = table.grammar.tokens.iter();
+            u32::from(tokens.find(|(_, token)| token.name == name).unwrap().0.0)
+        };
+        let forest = adze_glr_core::Driver::new(&table)
+            .parse_tokens([(symbol("x"), 0, 1), (symbol("y"), 1, 2)])
+            .unwrap();
+        assert!(!forest.is_packed());
+        let extras = SkippedExtras::default();
+        let trees = RootTrees::new(
+            &forest,
+            *forest.view().roots().first().unwrap(),
+            crate::pure_parser::work_budget_tests::eof_unwind_language(),
+            &table,
+            &table.grammar,
+            &extras,
+            Ambiguities::Skip,
+        );
+        let trees = trees.unwrap();
+        let (mut pending, mut count) = (vec![&trees.best().unwrap().tree], 0);
+        let mut distinct = HashSet::new();
+        while let Some(tree) = pending.pop() {
+            count += 1;
+            distinct.insert(Arc::as_ptr(tree));
+            pending.extend(tree.children.iter().map(|edge| &edge.subtree));
+        }
+        assert_eq!(count, 66);
+        assert!(distinct.len() < count, "{}", distinct.len());
     }
 }

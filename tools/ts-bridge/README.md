@@ -30,6 +30,7 @@ cargo build --manifest-path tools/ts-bridge/Cargo.toml
 cargo run --manifest-path tools/ts-bridge/Cargo.toml --bin tsb-abi-check
 
 # Optional: link a system libtree-sitter instead of the vendored runtime.
+# pkg-config must find `tree-sitter`, for example from libtree-sitter-dev.
 cargo build --manifest-path tools/ts-bridge/Cargo.toml --no-default-features --features link-system-ts
 ```
 
@@ -121,9 +122,11 @@ each header. An incomplete read fails extraction.
 
 ## Important Notes
 
-- **Incremental parsing**: Not supported in v1 (requires specialized GLR algorithms)
-- **External scanners**: Headers defined but implementation deferred to PR2
-- **Field mappings**: Production IDs map to fields via `field_map_slices` (PR2)
+- **Incremental parsing**: Not supported.
+- **External scanners**: The output counts the external tokens. It holds no
+  scanner, so a grammar that needs one cannot be parsed from the JSON alone.
+- **Field names**: The output holds each rule's production ID, not the names of
+  its fields.
 
 ## Advisory Checklist
 

@@ -90,6 +90,8 @@ fn main() {
     import(Path::new("overlap.js"), &out);
     import(Path::new("helpers.js"), &out);
     import(Path::new("renamed.js"), &out);
+    import(Path::new("queried.js"), &out);
+    import(Path::new("choices.js"), &out);
     import(Path::new("bounds.js"), &out);
     import(Path::new("brackets.js"), &out);
     import(Path::new("joined.js"), &out);
@@ -123,6 +125,8 @@ fn main() {
         ("trivia", "trivia.js"),
         ("helpers", "helpers.js"),
         ("renamed", "renamed.js"),
+        ("queried", "queried.js"),
+        ("choices", "choices.js"),
         ("scanned", "scanned.js"),
         ("wrapped", "wrapped.js"),
         ("readings", "readings/grammar.js"),

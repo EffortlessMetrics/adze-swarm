@@ -389,19 +389,29 @@ counted with `glr` on source packages of a Linux distribution. Few or no files w
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-The import refuses Perl, with an error that names the reason. Perl has tokens
-that can match nothing where its scanner could find a token behind the empty
-one. Tree-sitter's lexer returns the empty token first and asks the scanner
-afterwards. Adze's lexer returns no empty tokens, so it would ask too early.
-Where no scanner token follows, as in Verilog, such a token is accepted, and the
-tokens that Tree-sitter would not read beside it are not read here either.
+Of 102 published grammars that were tried, 101 import. The exception is the older
+of two Perl grammars.
+
+Of the two published Perl grammars, the maintained one is accepted (crate
+`ts-parser-perl` 2.1.4). Its parser accepts all of 1,487 files that Tree-sitter
+accepts, and 963 trees are equal. In the other 524, documentation follows
+`__END__` or `__DATA__`. Tree-sitter has a `pod` node there, and Adze has it in the
+`data_section`, for the reason below. All trees up to that place are equal.
+
+The import refuses the older grammar (crate `tree-sitter-perl` 1.1.2), with an
+error that names the reason. Both have tokens that can match nothing where the
+scanner could find a token behind the empty one. Tree-sitter's lexer returns the
+empty token first and asks the scanner afterwards. Adze's lexer returns no empty
+tokens, so it would ask too early. Where no scanner token follows, as in Verilog,
+such a token is accepted, and the tokens that Tree-sitter would not read beside
+it are not read here either.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A
 grammar written in Rust has to accept the mark itself.
 
-The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
-each.
+The generated parsers of large languages, such as C++ and Perl, are large.
+`rustc` takes 10 to 40 seconds for each on a machine with four cores.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for grammars that combine the features below. Add

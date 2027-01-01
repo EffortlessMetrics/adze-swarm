@@ -47,6 +47,8 @@ imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(reserved, "/grammar_reserved/parser_reserved.rs");
+imported!(queried, "/grammar_queried/parser_queried.rs");
+imported!(choices, "/grammar_choices/parser_choices.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(shell, "/grammar_shell/parser_shell.rs");
@@ -86,6 +88,8 @@ unsafe extern "C" {
     fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
+    fn tree_sitter_queried() -> *const ();
+    fn tree_sitter_choices() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_reserved() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
@@ -233,6 +237,12 @@ macro_rules! same {
             // A limit makes the parser follow every reading at once.
             let every = with_ambiguity_limit(usize::MAX - 1, || $module::parse_document(source));
             let every = every.unwrap();
+            for document in [&document, &every] {
+                if document.outcome() == ParseOutcome::Complete {
+                    assert_eq!(document.validate_fields(), Ok(()), "{source:?}");
+                    assert_eq!(document.validate_children(), Ok(()), "{source:?}");
+                }
+            }
             assert_eq!(imported(&every), expected, "{source:?}");
             assert_eq!(document.ambiguities(), every.ambiguities(), "{source:?}");
             let compatible = Language::from_generated(
@@ -499,6 +509,99 @@ fn a_field_is_found_when_forms_differ_only_in_an_alias() {
         "(pair \"=\" @e . value: (_) @v . \";\")",
     ];
     same_captures(&document, language, source, &patterns);
+}
+
+const QUERIED: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_queried) };
+
+const QUERIED_SOURCE: &str = "# one
+# two
+def a;
+def b c;
+# three
+
+a = 1;
+a = ;
+b = a + 1 - c;
+: 3;
+[a] = b;
+[a.b.c + 2] = (1);
+# four
+$$a.b(1, 2, a, c);
+$f();  $ g(a);
+# five
+def d;
+for a in b;
+for a.b in (1, (2, 3));
+# last
+";
+
+/// The forms of an entry differ in their fields and hold a supertype, so none
+/// of them can be told apart by the kinds of its children alone.
+#[test]
+fn a_field_is_found_where_several_forms_fit_the_children() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    same!(queried, QUERIED, QUERIED_SOURCE);
+    let patterns = [
+        "(entry name: (name) @n)",
+        "(entry name: (_) @n value: (_) @v)",
+        "(entry value: (number) @v)",
+        "(entry name: (name) @n value: (number)? @v)",
+        "(entry name: (name) @n value: (sum left: (_) @l))",
+        "(sum operator: _ @o)",
+        "(sum left: (target) @l)",
+        "(loop name: (name) @n range: (_) @r)",
+        "(call function: (name) @f)",
+        "(call function: (member member: (name) @f))",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+}
+
+/// The schema lists a supertype, and not what else can stand for it.
+#[test]
+fn documents_with_every_form_of_a_supertype_pass_their_checks() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_choices) };
+    let sources = [
+        "[a]",
+        "[_]",
+        "[#!]",
+        "[{a b}]",
+        "[1]",
+        "(_;a)",
+        "(#!;a)",
+        "({a b};c)",
+        "(1;a)",
+        "<#!a>",
+        "a _ 1 #! {a b} [1]",
+    ];
+    for source in sources {
+        same!(choices, language, source);
+    }
+}
+
+/// An error elsewhere does not take the fields away.
+#[test]
+fn fields_are_found_beside_an_error() {
+    let source = "a = b; def c d; ) $f(1);";
+    let document = queried::parse_document(source).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
+    let patterns = [
+        "(entry name: (name) @n value: (name) @v)",
+        "(define name: (_) @n kind: (_) @k)",
+        "(call function: (name) @f)",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// The token has this name everywhere, so no node has an alias of its own.
+#[test]
+fn a_quoted_token_can_be_the_name_of_an_alias() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        "\"$\" @d",
+        "[\"$\" \"=\"] @d",
+        "(call \"$\" @d . function: (_) @f)",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
 #[test]
