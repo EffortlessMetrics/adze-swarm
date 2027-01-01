@@ -91,11 +91,15 @@ impl DecodedLanguage {
             }
             _ => decode(language, identity),
         };
-        let mut decoded = Self::new(language, table);
+        let decoded = Self::new(language, table);
         #[cfg(feature = "glr")]
-        if let Some(readings) = &mut decoded.readings {
-            readings.identity = identity.copied();
-        }
+        let decoded = Self {
+            readings: decoded.readings.map(|readings| Readings {
+                identity: identity.copied(),
+                ..readings
+            }),
+            ..decoded
+        };
         decoded
     }
 

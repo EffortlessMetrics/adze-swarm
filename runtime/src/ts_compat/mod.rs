@@ -6,7 +6,7 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
-use crate::document::{AdzeDocument, DocumentPoint, NodeRecord, NodeRef, TreeView};
+use crate::document::{AdzeDocument, DocumentPoint, Ids, NodeRef, TreeView};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
 use crate::parser_v4::Parser as CoreParser;
@@ -470,9 +470,8 @@ impl<'a> Node<'a> {
         self.view().id(self.place)
     }
 
-    /// What the document records about the node, apart from its edges.
-    fn record(&self) -> Option<std::borrow::Cow<'a, NodeRecord>> {
-        self.view().facts(self.place)
+    fn ids(&self) -> Option<Ids> {
+        self.view().ids(self.place)
     }
 
     fn children(&self) -> impl Iterator<Item = Node<'a>> + use<'a> {
@@ -486,11 +485,7 @@ impl<'a> Node<'a> {
     }
 
     fn document_kind(&self) -> Option<&'a crate::document::NodeKind> {
-        let record = self.record()?;
-        self.tree
-            .document
-            .language()
-            .display_kind(record.grammar_id(), record.alias_symbol_id())
+        self.view().kind(self.place)
     }
 
     fn display_name(&self) -> &'a str {
@@ -506,9 +501,7 @@ impl<'a> Node<'a> {
 
     /// Get this node's kind as a numerical symbol id.
     pub fn kind_id(&self) -> u16 {
-        self.record()
-            .map(|record| record.visible_id().0)
-            .unwrap_or(0)
+        self.ids().map_or(0, |ids| ids.visible.0)
     }
 
     /// Get this node's grammar symbol id, ignoring aliases.
@@ -516,9 +509,7 @@ impl<'a> Node<'a> {
     /// Alias-visible `kind_id()` may differ from this value when production
     /// alias metadata applies.
     pub fn grammar_id(&self) -> u16 {
-        self.record()
-            .map(|record| record.grammar_id().0)
-            .unwrap_or(0)
+        self.ids().map_or(0, |ids| ids.grammar.0)
     }
 
     /// Get this node's grammar symbol name, ignoring aliases.
@@ -608,7 +599,7 @@ impl<'a> Node<'a> {
     /// Check if this node is named after applying alias-visible identity.
     pub fn is_named(&self) -> bool {
         if let Some(kind) = self.document_kind() {
-            let aliased = (self.record()).is_some_and(|node| node.alias_symbol_id().is_some());
+            let aliased = self.ids().is_some_and(|ids| ids.alias.is_some());
             return kind.is_named() || aliased && !kind.is_visible();
         }
         // Older manual trees can have no native kind metadata at all.
@@ -629,10 +620,9 @@ impl<'a> Node<'a> {
 
     /// Check if this node is extra after applying alias-visible identity.
     pub fn is_extra(&self) -> bool {
-        if let Some(record) = self.record()
-            && (record.flags().is_extra() || self.document_kind().is_some())
-        {
-            return record.flags().is_extra();
+        let is_extra = self.view().flags(self.place).is_extra();
+        if is_extra || self.document_kind().is_some() {
+            return is_extra;
         }
         let visible_symbol = self.kind_id();
         self.tree
@@ -942,7 +932,10 @@ mod tests {
         assert_eq!(crate::document::index_build_stats(), before);
         assert!(std::ptr::eq(
             doc.tree().root().record(),
-            &*tree.root_node().record().unwrap()
+            tree.view()
+                .table()
+                .node_record(tree.root_node().id())
+                .unwrap()
         ));
     }
 

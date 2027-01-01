@@ -5,6 +5,7 @@
 
 use super::field_projection::Projection;
 use super::lazy::Syntax;
+use super::place::Ids;
 use super::{
     AdzeDocument, DocumentPoint, DocumentRuntime, DocumentSnapshot, EdgeRange, EdgeRecord, FieldId,
     NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, NodeRef, ParseDiagnostic, ParseMetadata,
@@ -351,17 +352,26 @@ impl EngineTree {
 
     /// What a record of the node says, apart from its edges.
     pub(super) fn record(&self, node: Node<'_>, edges: EdgeRange) -> NodeRecord {
-        let shown = self.symbols.shown(node);
-        let aliased = node.alias() != 0 || shown.aliased;
-        let own = self.symbols.facts(node.symbol());
+        let ids = self.ids(node);
         NodeRecord {
-            visible_id: shown.shown,
-            grammar_id: own.id,
+            visible_id: ids.visible,
+            grammar_id: ids.grammar,
             byte_range: node.start_byte()..node.end_byte(),
             point_range: Self::points(node),
             edge_range: edges,
-            alias_symbol_id: aliased.then_some(shown.shown),
+            alias_symbol_id: ids.alias,
             flags: self.flags(node),
+        }
+    }
+
+    pub(super) fn ids(&self, node: Node<'_>) -> Ids {
+        let own = self.symbols.facts(node.symbol());
+        let shown = self.symbols.shown(node);
+        let aliased = node.alias() != 0 || shown.aliased;
+        Ids {
+            visible: shown.shown,
+            grammar: own.id,
+            alias: aliased.then_some(shown.shown),
         }
     }
 

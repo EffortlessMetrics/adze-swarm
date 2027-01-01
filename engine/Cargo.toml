@@ -6,6 +6,7 @@ rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Fast incremental parsing engine with Tree-sitter's C interface"
 repository = "https://github.com/EffortlessMetrics/adze"
+publish = true
 
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]

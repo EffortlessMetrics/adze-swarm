@@ -50,7 +50,7 @@ struct Stack {
 impl Stack {
     fn top(&self, base: &[Entry<'_>]) -> Option<TSStateId> {
         (self.own.last().copied())
-            .or_else(|| base.get(self.shared.checked_sub(1)?).map(|entry| entry.0))
+            .or_else(|| base.get(self.shared.checked_sub(1)?).map(|entry| entry.state))
     }
 
     fn pop(&mut self, count: usize) {
@@ -60,8 +60,15 @@ impl Stack {
     }
 }
 
-/// A state, and the node whose end led to it.
-type Entry<'t> = (TSStateId, Option<Node<'t>>);
+/// A state on the stack.
+#[derive(Clone, Copy)]
+struct Entry<'t> {
+    state: TSStateId,
+    /// The node whose end led to it.
+    node: Option<Node<'t>>,
+    /// Whether the node goes on with the repetition that led to this state.
+    goes_on: bool,
+}
 
 /// The first state of every language.
 const START: TSStateId = 1;
@@ -88,7 +95,11 @@ impl Tree {
     pub fn mistakes(&self) -> Vec<Mistake<'_>> {
         let language = self.language();
         let mut found = Vec::new();
-        let mut stack: Vec<Entry<'_>> = vec![(START, None)];
+        let mut stack = vec![Entry {
+            state: START,
+            node: None,
+            goes_on: false,
+        }];
         let root = self.root();
         if root.is_error() {
             found.push(describe(language, &mut stack, root));
@@ -142,9 +153,25 @@ impl Tree {
 
 /// The state behind a node.
 fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
-    if let Some(&(state, _)) = stack.last() {
-        stack.push((language.next_state(state, node.symbol()), Some(node)));
+    let Some(top) = stack.last_mut() else {
+        return;
+    };
+    let symbol = node.symbol();
+    // The parser joins two parts of a repetition at once. In the tree they can
+    // be anywhere, since a repetition is balanced in the end.
+    let is_repetition =
+        u32::from(symbol) >= language.token_count() && !language.metadata(symbol).visible;
+    if is_repetition && top.node.is_some_and(|before| before.symbol() == symbol) {
+        top.node = Some(node);
+        top.goes_on = true;
+        return;
     }
+    let state = language.next_state(top.state, symbol);
+    stack.push(Entry {
+        state,
+        node: Some(node),
+        goes_on: false,
+    });
 }
 
 /// Take back what the parser did with the tokens in front only because it had
@@ -152,14 +179,23 @@ fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
 fn reopen<'t>(language: Lang, stack: &mut Vec<Entry<'t>>) -> Vec<Entry<'t>> {
     let mut height = stack.len();
     let mut gone = Vec::new();
-    while let Some(&(state, Some(node))) = stack.last() {
+    while let Some(&top) = stack.last()
+        && let Some(node) = top.node
+    {
         if node.is_token() && u32::from(node.symbol()) < language.token_count() {
             break;
         }
         stack.pop();
         if stack.len() < height {
             height = stack.len();
-            gone.push((state, Some(node)));
+            gone.push(top);
+        }
+        if top.goes_on {
+            stack.push(Entry {
+                node: None,
+                goes_on: false,
+                ..top
+            });
         }
         for child in Level::new(node, 0).filter(|child| !child.is_extra()) {
             push(language, stack, child);

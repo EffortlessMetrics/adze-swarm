@@ -4,13 +4,13 @@
 //! callers that ask for a [`NodeId`] or a record.
 
 use super::{
-    AdzeDocument, EdgeRange, EdgeRecord, EngineTree, FieldId, NodeFlags, NodeId, NodeRecord,
+    AdzeDocument, EdgeRecord, EngineTree, FieldId, NodeFlags, NodeId, NodeKind, NodeRecord,
     PointRange, SyntaxTree,
 };
 #[cfg(feature = "ts-compat")]
 use adze_engine::view::Cursor;
 use adze_engine::view::{Children, Node, Shape};
-use std::borrow::Cow;
+use adze_ir::SymbolId;
 use std::ops::Range;
 
 /// A node of the selected tree.
@@ -19,6 +19,24 @@ pub(crate) enum NodeRef<'doc> {
     /// A row of the tables.
     Row(NodeId),
     Engine(Node<'doc>),
+}
+
+/// The numbers of a node, as its record has them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ids {
+    pub(crate) visible: SymbolId,
+    pub(crate) grammar: SymbolId,
+    pub(crate) alias: Option<SymbolId>,
+}
+
+impl Ids {
+    pub(crate) fn of(record: &NodeRecord) -> Self {
+        Self {
+            visible: record.visible_id,
+            grammar: record.grammar_id,
+            alias: record.alias_symbol_id,
+        }
+    }
 }
 
 /// A node with its place in its parent.
@@ -168,14 +186,17 @@ impl<'doc> TreeView<'doc> {
         id
     }
 
-    /// What the record of a node says, apart from its edges.
-    pub(crate) fn facts(self, place: NodeRef<'doc>) -> Option<Cow<'doc, NodeRecord>> {
+    pub(crate) fn ids(self, place: NodeRef<'doc>) -> Option<Ids> {
         match (place, self.document.engine()) {
-            (NodeRef::Engine(node), Some(engine)) => {
-                Some(Cow::Owned(engine.record(node, EdgeRange::new(0, 0))))
-            }
-            (place, _) => self.table().node_record(self.id(place)).map(Cow::Borrowed),
+            (NodeRef::Engine(node), Some(engine)) => Some(engine.ids(node)),
+            (place, _) => self.table().node_record(self.id(place)).map(Ids::of),
         }
+    }
+
+    /// The name and the facts that callers see.
+    pub(crate) fn kind(self, place: NodeRef<'doc>) -> Option<&'doc NodeKind> {
+        let ids = self.ids(place)?;
+        (self.document.language()).display_kind(ids.grammar, ids.alias)
     }
 
     pub(crate) fn byte_range(self, place: NodeRef<'doc>) -> Range<usize> {

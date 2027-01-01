@@ -39,7 +39,7 @@ use json_projection::{
 };
 use lazy::{Diagnostics, Syntax};
 use node_diagnostics::NodeDiagnostics;
-pub(crate) use place::{EdgeRef, NodeRef, TreeView};
+pub(crate) use place::{EdgeRef, Ids, NodeRef, TreeView};
 pub(crate) use reparse::DocumentParser;
 pub use reparse::{ParseOptions, SourceEdit};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime, SharedLanguageMetadata};
@@ -2361,8 +2361,8 @@ impl<'doc> AdzeNode<'doc> {
         }
     }
 
-    fn facts(&self) -> std::borrow::Cow<'doc, NodeRecord> {
-        (self.view().facts(self.place)).unwrap_or_else(|| std::borrow::Cow::Borrowed(self.record()))
+    fn ids(&self) -> Ids {
+        (self.view().ids(self.place)).unwrap_or_else(|| Ids::of(self.record()))
     }
 
     /// Return this node's document-local id.
@@ -2405,15 +2405,13 @@ impl<'doc> AdzeNode<'doc> {
     /// identity so compatibility projections can expose Tree-sitter-style
     /// aliases without losing the original grammar symbol.
     pub fn identity(&self) -> NodeIdentity<'doc> {
-        let record = self.facts();
-        let grammar_kind = self.document.language().symbol(record.grammar_id());
+        let ids = self.ids();
+        let grammar_kind = self.document.language().symbol(ids.grammar);
         let grammar_name = grammar_kind.map(NodeKind::name);
         let grammar_is_named = grammar_kind.map(NodeKind::is_named).unwrap_or(false);
-        let alias_kind = record
-            .alias_symbol_id()
-            .and_then(|alias_symbol_id| self.document.language().symbol(alias_symbol_id));
+        let alias_kind = (ids.alias).and_then(|alias| self.document.language().symbol(alias));
         let visible_kind = alias_kind.or(grammar_kind);
-        let visible_id = record.visible_id();
+        let visible_id = ids.visible;
         let visible_name = visible_kind.map(NodeKind::name);
         // An alias names a node even under the name of a hidden rule.
         let visible_is_named = visible_kind
@@ -2422,10 +2420,10 @@ impl<'doc> AdzeNode<'doc> {
 
         NodeIdentity {
             visible_id,
-            grammar_id: record.grammar_id(),
+            grammar_id: ids.grammar,
             visible_name,
             grammar_name,
-            alias_symbol_id: record.alias_symbol_id(),
+            alias_symbol_id: ids.alias,
             visible_is_named,
             grammar_is_named,
         }
@@ -2433,7 +2431,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's display kind name, when known.
     pub fn kind_name(&self) -> Option<&'doc str> {
-        self.identity().visible_name()
+        self.view().kind(self.place).map(NodeKind::name)
     }
 
     /// Return this node's grammar symbol name, ignoring aliases.
@@ -2443,17 +2441,17 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's visible kind id.
     pub fn kind_id(&self) -> SymbolId {
-        self.facts().visible_id()
+        self.ids().visible
     }
 
     /// Return this node's grammar symbol id, ignoring aliases.
     pub fn grammar_id(&self) -> SymbolId {
-        self.facts().grammar_id()
+        self.ids().grammar
     }
 
     /// Return the node's grammar symbol id.
     pub fn symbol_id(&self) -> SymbolId {
-        self.facts().grammar_id()
+        self.ids().grammar
     }
 
     /// Return the start byte for this node.
