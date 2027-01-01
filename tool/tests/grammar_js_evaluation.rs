@@ -693,7 +693,7 @@ fn an_import_reports_what_it_cannot_represent() {
         (
             "externals: $ => [$.end],",
             "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')), $.end), end: $ => '!'",
-            "Adze would ask the scanner too early",
+            "Adze would read some of them too early",
         ),
         (
             "externals: $ => [$.end],",
