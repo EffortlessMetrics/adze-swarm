@@ -6,8 +6,9 @@ tables, takes the same steps and has the same C functions as Tree-sitter
 0.27.3, but keeps its data in another way to be faster.
 
 The crate is **experimental**. It is part of the
-[adze](https://github.com/EffortlessMetrics/adze) workspace, and no other crate
-there uses it yet. Use it only if you can check the results for your grammar.
+[adze](https://github.com/EffortlessMetrics/adze) workspace, where the parsers
+that `adze-tool` builds from a `grammar.js` or `grammar.json` run on it. Use it
+directly only if you can check the results for your grammar.
 
 ## Use it in place of the C library
 
@@ -65,6 +66,11 @@ There is no safe interface yet.
 - `ts_parser_print_dot_graphs` closes the file and writes no graphs.
 - The functions of `ts_set_allocator` are used only for memory that the caller
   or a scanner frees. All other memory comes from Rust's allocator.
+- After an edit you get the tree that C gives for the new text alone, parse
+  states included. C's own tree after an edit can differ from that, for instance
+  behind a mistake. To get that one, call `ts_parser_set_exact_reuse(parser,
+  true)` before the first parse; in Rust it is also the method
+  `TSParser::set_exact_reuse`. It takes longer in long lists.
 - A tree shares its memory with the trees that come from it by edits. The memory
   is freed when the last of them is deleted.
 
@@ -72,15 +78,16 @@ There is no safe interface yet.
 
 `engine/parity` in the repository runs the same calls with this crate and with
 Tree-sitter's C library 0.27.3, and compares every node, changed range and
-match. It covers the JSON grammar: whole and broken texts, chains of edits,
-UTF-16, input in pieces, included ranges, and valid and broken queries.
+match. It covers the JSON grammar: whole and broken texts, chains of edits in
+both ways of reuse, UTF-16, input in pieces, included ranges, and valid and broken queries.
 
 ```sh
 cargo test --locked --manifest-path engine/parity/Cargo.toml
 ```
 
 JSON has no scanner of its own, no keywords and no ambiguity, so this says
-little about grammars that do.
+little about grammars that do. For a few of those, the import tests of
+`adze-tool` compare the trees of generated parsers with Tree-sitter 0.25.
 
 ## License
 

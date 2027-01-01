@@ -54,6 +54,16 @@ pub mod flag {
     pub const UNBALANCED: u16 = 1 << 12;
     /// The children are others than those that the facts are about.
     pub const STALE: u16 = 1 << 13;
+    /// A part of a repetition that is fragile for no other reason. Its parse
+    /// state is there, which C does not keep.
+    pub const LIST: u16 = 1 << 14;
+    /// The parser shifted its first token while there were other versions, or
+    /// had just been, so
+    /// what is fragile in it depends on the text before it.
+    ///
+    /// For a token: the lexer passed over an empty token of the external scanner
+    /// before it. Whether it does so depends on the mistakes before the token.
+    pub const RIVAL: u16 = 1 << 15;
 }
 use flag::*;
 
@@ -168,7 +178,7 @@ impl ScannerState {
             data.as_mut_ptr()
         } else {
             let block = arena.alloc(bytes.len().div_ceil(8));
-            data[0] = block as u64;
+            data = [block as u64, 0];
             block
         };
         // SAFETY: the target has room for the bytes and is not part of them.
@@ -188,7 +198,8 @@ impl ScannerState {
         let start = if length <= SHORT_STATE {
             self.data.as_ptr().cast::<u8>()
         } else {
-            self.data[0] as *const u8
+            let [block, _] = self.data;
+            block as *const u8
         };
         // SAFETY: `new` put `length` bytes there.
         unsafe { std::slice::from_raw_parts(start, length) }
@@ -199,7 +210,7 @@ impl ScannerState {
     fn repeat_depth(&self) -> u32 {
         let mut depth = [0; 4];
         if let 17..=24 = self.length {
-            for (target, byte) in depth.iter_mut().zip(&self.bytes()[16..]) {
+            for (target, byte) in depth.iter_mut().zip(self.bytes().iter().skip(16)) {
                 *target = *byte;
             }
         }
@@ -212,8 +223,9 @@ impl ScannerState {
     pub unsafe fn free(self, arena: &mut Arena) {
         let length = self.length as usize;
         if length > SHORT_STATE {
+            let [block, _] = self.data;
             // SAFETY: `new` made a block of this size.
-            unsafe { arena.free(self.data[0] as *mut u64, length.div_ceil(8)) };
+            unsafe { arena.free(block as *mut u64, length.div_ceil(8)) };
         }
     }
 }
@@ -333,10 +345,68 @@ impl Subtree {
     #[must_use]
     pub fn parse_state(self) -> TSStateId {
         if self.is_inline() {
-            (self.0 >> 16) as u16
+            return (self.0 >> 16) as u16;
+        }
+        let header = self.header();
+        if header.flags & LIST != 0 {
+            STATE_NONE
+        } else {
+            header.parse_state
+        }
+    }
+
+    /// The parse state before a node, also if it is a part of a repetition.
+    #[inline]
+    pub(crate) fn list_state(self) -> TSStateId {
+        if self.is_inline() {
+            self.parse_state()
         } else {
             self.header().parse_state
         }
+    }
+
+    /// The same tree, but its first token has this parse state.
+    pub(crate) fn with_leaf_state(mut self, state: TSStateId, arena: &mut Arena) -> Self {
+        if self.leaf_parse_state() == state {
+            return self;
+        }
+        let mut place = &raw mut self;
+        // SAFETY: `make_mut` gives the only reference to each node on the way,
+        // and a node that it copies keeps its children.
+        unsafe {
+            loop {
+                let tree = (*place).make_mut(arena);
+                *place = tree;
+                if tree.is_inline() {
+                    (*place).0 = tree.0 & !(0xffff << 16) | u64::from(state) << 16;
+                    break;
+                }
+                let header = tree.header_mut();
+                if header.child_count == 0 {
+                    header.parse_state = state;
+                    break;
+                }
+                header.detail.parent.first_leaf_state = state;
+                let Some(first) = tree.children_mut().first_mut() else {
+                    break;
+                };
+                place = first;
+            }
+        }
+        self
+    }
+
+    /// See [`flag::RIVAL`].
+    #[inline]
+    pub(crate) fn is_rival(self) -> bool {
+        !self.is_inline() && self.header().flags & RIVAL != 0
+    }
+
+    /// Whether this is a part of a repetition that is fragile for no other
+    /// reason.
+    #[inline]
+    pub(crate) fn is_list(self) -> bool {
+        !self.is_inline() && self.header().flags & LIST != 0
     }
 
     /// `ts_subtree_padding`.
@@ -682,8 +752,11 @@ impl Subtree {
     #[must_use]
     pub fn scanner_state_eq(self, other: Self) -> bool {
         self == other || {
-            let bytes = |tree: Self| tree.scanner_state().map_or(&[][..], ScannerState::bytes);
-            is_same_state(bytes(self), bytes(other))
+            let bytes = |tree: Self| tree.scanner_state().map(ScannerState::bytes);
+            is_same_state(
+                bytes(self).unwrap_or_default(),
+                bytes(other).unwrap_or_default(),
+            )
         }
     }
 
@@ -723,7 +796,7 @@ impl Subtree {
         flags |= (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= EXTRA * u16::from(leaf.symbol == SYM_END);
         if leaf.symbol < 256
-            && flags & (EXTERNAL_TOKENS | MISSING) == 0
+            && flags & (EXTERNAL_TOKENS | MISSING | RIVAL) == 0
             && Self::can_inline(leaf.padding, leaf.size, leaf.lookahead_bytes)
         {
             return Self::inline(flags, &leaf);
@@ -767,6 +840,33 @@ impl Subtree {
             return Some(self);
         }
         (lookahead < 16).then_some(Self(self.0 ^ (mine ^ lookahead) << 44))
+    }
+
+    /// This node, which ends at `end`, with a lookahead that goes to `reach` at
+    /// least. Takes over a reference, and returns one.
+    pub(crate) fn reaching(self, reach: u32, end: u32, arena: &mut Arena) -> Self {
+        let lookahead_bytes = reach.saturating_sub(end);
+        if self.is_null() || lookahead_bytes <= self.lookahead_bytes() {
+            return self;
+        }
+        if self.is_inline() {
+            if lookahead_bytes < 16 {
+                return Self(self.0 & !(0xf << 44) | u64::from(lookahead_bytes) << 44);
+            }
+            let leaf = Leaf {
+                symbol: self.symbol(),
+                padding: self.padding(),
+                size: self.size(),
+                lookahead_bytes,
+                parse_state: self.parse_state(),
+                flags: 0,
+            };
+            return Self::new_heap_leaf(arena, self.flags(), &leaf);
+        }
+        let tree = self.make_mut(arena);
+        // SAFETY: `make_mut` gives the only reference, and the lock is held.
+        unsafe { tree.header_mut() }.lookahead_bytes = lookahead_bytes;
+        tree
     }
 
     /// An inline token like another one.
@@ -1190,7 +1290,10 @@ impl Subtree {
             }
             if symbol == SYM_ERROR {
                 flags |= FRAGILE_LEFT | FRAGILE_RIGHT;
-                header.parse_state = STATE_NONE;
+                // See `list_state`.
+                if flags & LIST == 0 {
+                    header.parse_state = STATE_NONE;
+                }
             }
             structural_index += usize::from(child_flags & EXTRA == 0);
         }

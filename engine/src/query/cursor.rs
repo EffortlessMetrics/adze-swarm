@@ -175,6 +175,40 @@ impl Waiting {
     }
 }
 
+/// How a pattern treats the nodes of some kinds. Tree-sitter has only the first
+/// way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Passing {
+    /// Like all others.
+    #[default]
+    Never,
+    /// As if they were not among the children of a node.
+    Children,
+    /// The same, and no match begins with one.
+    Always,
+}
+
+/// The nodes that some patterns pass over.
+#[derive(Default)]
+pub(crate) struct Passed {
+    /// By symbol.
+    pub(crate) kinds: Vec<bool>,
+    /// By pattern.
+    pub(crate) patterns: Vec<Passing>,
+}
+
+impl Passed {
+    /// Whether a pattern passes over a node that one of its steps of this depth
+    /// would look at.
+    fn is_over(&self, pattern: u16, depth: u16) -> bool {
+        match self.patterns.get(usize::from(pattern)) {
+            Some(Passing::Always) => true,
+            Some(Passing::Children) => depth > 0,
+            Some(Passing::Never) | None => false,
+        }
+    }
+}
+
 /// `TSQueryCursor`.
 pub struct TSQueryCursor {
     query: *const TSQuery,
@@ -199,6 +233,7 @@ pub struct TSQueryCursor {
     pool: CapturePool,
     depth: u32,
     max_start_depth: u32,
+    pub(crate) passed: Passed,
     included_range: TSRange,
     containing_range: TSRange,
     /// Whether both ranges are [`WHOLE`] and no position in the tree can
@@ -279,6 +314,8 @@ struct Visit {
     node: TSNode,
     tree: Subtree,
     is_error: bool,
+    /// Whether some patterns pass over the node.
+    is_passed: bool,
     field: Option<(TSFieldId, bool)>,
     supertypes: Option<([TSSymbol; 8], usize)>,
     has_later_sibling: Option<bool>,
@@ -346,6 +383,7 @@ impl TSQueryCursor {
             },
             depth: 0,
             max_start_depth: u32::MAX,
+            passed: Passed::default(),
             included_range: WHOLE,
             containing_range: WHOLE,
             is_unlimited: true,
@@ -857,6 +895,7 @@ impl TSQueryCursor {
             node: self.walker.node(),
             tree,
             is_error: info.symbol == SYM_ERROR,
+            is_passed: (self.passed.kinds.get(usize::from(symbol))).is_some_and(|passed| *passed),
             field: None,
             supertypes: None,
             has_later_sibling: None,
@@ -979,6 +1018,7 @@ impl TSQueryCursor {
                 place.parent_in_included_range && !self.parent_is_error()
             };
             if is_in_range
+                && !(visit.is_passed && self.passed.is_over(entry.pattern_index, step.depth))
                 && (step.field == 0 || step.field == visit.field(&self.walker))
                 && (step.supertype == 0
                     || !is_wildcard
@@ -1070,6 +1110,10 @@ impl TSQueryCursor {
                 continue;
             }
             let step = *state.step(query);
+            if visit.is_passed && self.passed.is_over(state.pattern, step.depth) {
+                index += 1;
+                continue;
+            }
             let (matches, later_can_match) = self.check_step(query, &state, &step, visit);
             if !matches {
                 if later_can_match {
@@ -1315,6 +1359,20 @@ impl TSQueryCursor {
 
     /// Give the next match.
     fn next_match(&mut self) -> Option<TSQueryMatch> {
+        let state = self.next_finished()?;
+        Some(self.take_match(state))
+    }
+
+    /// [`Self::next_match`] for a caller in this crate: the number of the
+    /// pattern and all captures, also if there are more than the public type
+    /// can count.
+    pub(crate) fn next_captures(&mut self) -> Option<(u16, &[TSQueryCapture])> {
+        let state = self.next_finished()?;
+        Some((state.pattern, self.pool.get(state.captures)))
+    }
+
+    /// Take the next finished state. Its captures stay until the next call.
+    fn next_finished(&mut self) -> Option<State> {
         if self.first_finished == self.finished.len() {
             self.finished.clear();
             self.first_finished = 0;
@@ -1330,14 +1388,13 @@ impl TSQueryCursor {
             self.first_finished
         };
         let state = *self.finished.get(index)?;
-        let result = self.take_match(state);
         self.pool.release(state.captures);
         if self.heap_size > 0 {
             self.remove_from_heap(index);
         } else {
             self.first_finished += 1;
         }
-        Some(result)
+        Some(state)
     }
 
     /// The match of a state. It gets an id if it has none.

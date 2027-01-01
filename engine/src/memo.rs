@@ -75,8 +75,8 @@ pub(crate) struct Memo {
     newline_states: Vec<bool>,
 }
 
-const FACTORS: [u64; KEY_WORDS] = [
-    0x9e37_79b9_7f4a_7c15,
+const FIRST_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+const OTHER_FACTORS: [u64; KEY_WORDS - 1] = [
     0xbf58_476d_1ce4_e5b9,
     0x94d0_49bb_1331_11eb,
     0xd6e8_feb8_6659_fd93,
@@ -104,17 +104,24 @@ const SPACE: u8 = 2;
 /// character.
 static CLASSES: [u8; 256] = {
     let mut classes = [OTHER; 256];
-    let mut byte = 0;
-    while byte < 128 {
-        if byte <= b' ' as usize {
-            classes[byte] = SPACE;
-        } else if (byte as u8).is_ascii_alphanumeric() || byte == b'_' as usize {
-            classes[byte] = WORD;
+    let mut rest = classes.as_mut_slice();
+    let mut byte = 0u8;
+    while let Some((class, others)) = rest.split_first_mut() {
+        if byte <= b' ' {
+            *class = SPACE;
+        } else if byte.is_ascii_alphanumeric() || byte == b'_' {
+            *class = WORD;
         }
-        byte += 1;
+        byte = byte.wrapping_add(1);
+        rest = others;
     }
     classes
 };
+
+#[inline]
+fn class_of(byte: u8) -> u8 {
+    CLASSES.get(usize::from(byte)).copied().unwrap_or(OTHER)
+}
 
 /// The high bit of each letter, digit and `_`.
 #[inline]
@@ -153,14 +160,21 @@ unsafe fn load(text: *const u8, index: usize) -> u64 {
 /// Masks for a key of each length.
 static MASKS: [[u64; KEY_WORDS]; MAX_KEY + 1] = {
     let mut masks = [[0; KEY_WORDS]; MAX_KEY + 1];
+    let mut rest = masks.as_mut_slice();
     let mut length = 0;
-    while length <= MAX_KEY {
-        let mut index = 0;
-        while index < length {
-            masks[length][index / 8] |= 0xff << (index % 8 * 8);
-            index += 1;
+    while let Some((key, others)) = rest.split_first_mut() {
+        let mut words = key.as_mut_slice();
+        let mut left: usize = length;
+        while let Some((word, other_words)) = words.split_first_mut() {
+            *word = match left {
+                0..8 => (1 << (left * 8)) - 1,
+                _ => u64::MAX,
+            };
+            left = left.saturating_sub(8);
+            words = other_words;
         }
         length += 1;
+        rest = others;
     }
     masks
 };
@@ -226,10 +240,11 @@ impl Start {
                 _ => run_length(self.text, string_bytes).max(1),
             }
         };
-        let masks = MASKS.get(length)?;
-        // SAFETY: see above.
-        let text =
-            std::array::from_fn(|index| unsafe { load(self.text, index * 8) & masks[index] });
+        let mut text = *MASKS.get(length)?;
+        for (index, word) in text.iter_mut().enumerate() {
+            // SAFETY: see above.
+            *word &= unsafe { load(self.text, index * 8) };
+        }
         Some(Key {
             header: self.header(length, level),
             text,
@@ -281,7 +296,7 @@ impl Memo {
                 let entry = self
                     .entries
                     .get(self.place(Self::short_hash(header, word)))?;
-                if entry.header != header || entry.text[0] != word {
+                if entry.header != header || entry.text.first() != Some(&word) {
                     return None;
                 }
                 if entry.kind == Kind::Token {
@@ -353,11 +368,11 @@ impl Memo {
     unsafe fn start(&self, text: *const u8, lex_state: u16, external: u16) -> Option<Start> {
         // SAFETY: see above.
         let first = unsafe { text.read() };
-        let class = CLASSES[usize::from(first)];
+        let class = class_of(first);
         let (mut space, mut code, mut is_word) = (0, 0, class == WORD);
         if class == SPACE {
             // SAFETY: see above.
-            let second = CLASSES[usize::from(unsafe { text.add(1).read() })];
+            let second = class_of(unsafe { text.add(1).read() });
             if first == b' ' && second != SPACE {
                 (space, code, is_word) = (1, 1, second == WORD);
             } else {
@@ -406,7 +421,7 @@ impl Memo {
             code |= (space - newlines) as u64;
         }
         let next = byte(space);
-        let class = CLASSES[usize::from(next)];
+        let class = class_of(next);
         (class != SPACE || next == b'\n').then_some((space, code, class == WORD))
     }
 
@@ -420,8 +435,9 @@ impl Memo {
     /// bits of the key.
     #[inline]
     fn slot(&self, key: &Key) -> usize {
-        let mut sum = Self::short_hash(key.header, key.text[0]);
-        for (word, factor) in key.text[1..].iter().zip(&FACTORS[1..]) {
+        let [first, others @ ..] = &key.text;
+        let mut sum = Self::short_hash(key.header, *first);
+        for (word, factor) in others.iter().zip(&OTHER_FACTORS) {
             sum = sum.wrapping_add(word.wrapping_mul(*factor));
         }
         self.place(sum)
@@ -430,7 +446,7 @@ impl Memo {
     /// The same for a key of one word.
     #[inline]
     fn short_hash(header: u64, word: u64) -> u64 {
-        (header.wrapping_mul(0xa076_1d64_78bd_642f)).wrapping_add(word.wrapping_mul(FACTORS[0]))
+        (header.wrapping_mul(0xa076_1d64_78bd_642f)).wrapping_add(word.wrapping_mul(FIRST_FACTOR))
     }
 
     #[inline]
@@ -449,7 +465,9 @@ impl Memo {
         if self.newline_states.len() <= index {
             self.newline_states.resize(index + 1, false);
         }
-        self.newline_states[index] = true;
+        if let Some(flag) = self.newline_states.get_mut(index) {
+            *flag = true;
+        }
     }
 
     /// Remember what the lexer found. It asked for the first `reach` bytes.

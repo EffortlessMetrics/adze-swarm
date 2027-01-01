@@ -68,7 +68,9 @@ on edit:
   replace source and document
 ```
 
-`reparse` parses the whole new source today, so it saves no time yet. The
+With a grammar from Rust types, `reparse` parses the whole new source today and
+saves no time yet. With an imported grammar it keeps what the edits leave as it
+is. The
 [working example](../explanations/incremental-parsing-theory.md#document-snapshots)
 shows the edit type and `changed_ranges`.
 

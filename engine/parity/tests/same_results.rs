@@ -97,9 +97,42 @@ fn broken_texts_have_the_same_tree() {
     }
 }
 
+/// With `ts_parser_set_exact_reuse`, a tree after an edit is the one that C
+/// makes from the same edited tree.
 #[test]
 fn edited_texts_have_the_same_tree() {
-    let mut both = Both::default();
+    let mut both = Both {
+        c: c::Parser::default(),
+        engine: engine::Parser::with_exact_reuse(),
+    };
+    edit_texts(&mut both, |both, text, old, new| {
+        compare(old, text);
+        let theirs = both.c.parse(text, Input::Whole, Some(&old.0));
+        assert_eq!(
+            old.0.changed_ranges(&theirs),
+            old.1.changed_ranges(&new),
+            "{}",
+            String::from_utf8_lossy(text),
+        );
+        (theirs, new)
+    });
+}
+
+/// By default it is the one that C makes from the new text alone. The edited
+/// tree before that can call more nodes changed than C does, because here each
+/// token knows how far its lexer looked.
+#[test]
+fn edited_texts_have_the_tree_of_a_fresh_parse() {
+    edit_texts(&mut Both::default(), |both, text, _, new| {
+        (both.c.parse(text, Input::Whole, None), new)
+    });
+}
+
+/// Edit some texts a few times. `pair` puts C's tree beside each new tree.
+fn edit_texts(
+    both: &mut Both,
+    pair: impl Fn(&mut Both, &[u8], &(c::Tree, engine::Tree), engine::Tree) -> (c::Tree, engine::Tree),
+) {
     for seed in 0..600 {
         let mut random = Random::new(1_000_000 + seed);
         let mut text = small_text(&mut random, 0);
@@ -110,18 +143,13 @@ fn edited_texts_have_the_same_tree() {
                 old.0.edit(&change);
                 old.1.edit(&change);
             }
-            compare(&old, &text);
-            let new = (
-                both.c.parse(&text, Input::Whole, Some(&old.0)),
-                both.engine.parse(&text, Input::Whole, Some(&old.1)),
-            );
+            let new = both.engine.parse(&text, Input::Whole, Some(&old.1));
+            let new = pair(both, &text, &old, new);
             compare(&new, &text);
-            assert_eq!(
-                old.0.changed_ranges(&new.0),
-                old.1.changed_ranges(&new.1),
-                "{}",
-                String::from_utf8_lossy(&text),
-            );
+            assert_eq!(new.0.expression(), new.1.expression());
+            if seed % 10 == 0 {
+                assert_eq!(new.0.neighbours(), new.1.neighbours());
+            }
             old = new;
         }
     }

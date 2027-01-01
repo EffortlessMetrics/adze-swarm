@@ -38,9 +38,11 @@ owner, a place in the release graph and a tier from the start.
   the workspace has an older one. The comparison with the C library is
   therefore in `engine/parity`, outside the workspace.
 - `AdzeDocument` stays the one parse result of Adze
-  ([ADZE-ADR-0001](ADZE-ADR-0001-adze-document-one-parse-truth.md)). Nothing
-  generated uses this engine yet. That step needs its own slice and tests.
-- If the generated parsers do not move to this engine, remove the package.
+  ([ADZE-ADR-0001](ADZE-ADR-0001-adze-document-one-parse-truth.md)). It
+  keeps the tree of this engine for imported grammars, and the slice
+  `adze.slice.876.imported-grammars-on-the-engine.v1` owns that step. Grammars
+  from Rust types stay on the other engines.
+- If the parsers of imported grammars leave this engine, remove the package.
 
 ## Rejected alternatives
 

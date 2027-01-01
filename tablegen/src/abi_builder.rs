@@ -60,6 +60,7 @@ pub struct AbiLanguageBuilder<'a> {
     /// The hidden rules behind `repeat`, for an imported grammar.
     repetitions: Option<&'a std::collections::BTreeSet<adze_ir::SymbolId>>,
     follows_steps: bool,
+    engine: Option<TokenStream>,
 }
 
 /// The scanner behind a grammar's external tokens.
@@ -95,6 +96,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             reserved: None,
             repetitions: None,
             follows_steps: false,
+            engine: None,
         }
     }
 
@@ -143,6 +145,15 @@ impl<'a> AbiLanguageBuilder<'a> {
         rules: &'a std::collections::BTreeSet<adze_ir::SymbolId>,
     ) -> Self {
         self.repetitions = Some(rules);
+        self
+    }
+
+    /// Parse with `adze-engine`. The expression is a pointer to the engine's own
+    /// language for such a grammar. The tables here then only serve searches for
+    /// other readings of a text.
+    #[doc(hidden)]
+    pub fn with_engine(mut self, language: TokenStream) -> Self {
+        self.engine = Some(language);
         self
     }
 
@@ -295,7 +306,12 @@ impl<'a> AbiLanguageBuilder<'a> {
         })?;
 
         // Generate all static data with deterministic ordering.
-        let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
+        let (symbol_names, mut symbol_name_ptrs) = self.generate_symbol_names();
+        // Behind the last name. `ENGINE` in the first rule says so.
+        symbol_name_ptrs.extend(
+            (self.engine.iter()).map(|engine| quote! { SyncPtr::new(#engine.cast::<u8>()) }),
+        );
+        let engine_ptr_count = self.engine.as_ref().map(|_| quote! { + 1 });
         let (field_names, field_name_ptrs) = self.generate_field_names();
         let symbol_metadata = self.generate_symbol_metadata()?;
         let native = self.generate_parse_actions(!export_symbol)?;
@@ -352,7 +368,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             #(#symbol_names)*
 
             // Symbol name pointers array
-            const SYMBOL_NAME_PTRS_LEN: usize = #symbol_count as usize;
+            const SYMBOL_NAME_PTRS_LEN: usize = #symbol_count as usize #engine_ptr_count;
             static SYMBOL_NAME_PTRS: [SyncPtr; SYMBOL_NAME_PTRS_LEN] = [
                 #(#symbol_name_ptrs),*
             ];

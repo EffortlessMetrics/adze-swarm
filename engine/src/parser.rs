@@ -3,17 +3,19 @@
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
 use crate::changed_ranges::{included_range_differences, ranges_intersect};
-use crate::flat::{Action, action_of, new_parent};
+use crate::flat::{Action, Fragile, action_of, new_parent};
+use crate::generated::{GeneratedLanguage, LexTable};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
 use crate::memo::{self, Memo, Probe};
 use crate::reuse::ReusableNode;
-use crate::stack::{ERROR_STATE, Entry, Stack, Version};
+use crate::stack::{ERROR_STATE, Entry, Slice, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::sync::Arc;
 
 const MAX_VERSION_COUNT: usize = 6;
@@ -80,6 +82,17 @@ pub(crate) struct Pending {
     pub(crate) did_reuse: bool,
     /// The actions for the lookahead.
     pub(crate) entry: TableEntry,
+    /// Where to read the lookahead, if that is not the state on the stack.
+    pub(crate) lex_state: Option<TSStateId>,
+}
+
+/// Where a parse after an edit was when the caller stopped it.
+struct Paused {
+    version: Version,
+    allow_node_reuse: bool,
+    /// The position of the version before the step.
+    before: u32,
+    pending: Pending,
 }
 
 /// The mode without the external scanner.
@@ -98,6 +111,42 @@ enum Reduced {
     Merged,
     /// Nothing, because there are several ways down the stack.
     NotLinear,
+}
+
+/// Deeper parts of a repetition are taken apart, so that many edits cannot
+/// make one ever deeper.
+const MAX_LIST_DEPTH: u32 = 48;
+
+/// A node on the right edge of a node from the old tree.
+#[derive(Clone, Copy)]
+struct EdgeNode {
+    tree: Subtree,
+    /// The state behind its last child, where the parser reduces it.
+    end_state: TSStateId,
+    /// Whether it joins two stretches of a repetition.
+    is_join: bool,
+}
+
+/// What [`TSParser::settle_top`] did.
+enum Settled {
+    Unchanged,
+    /// The parts of the node are on the stack.
+    Parts,
+    /// The version is at an earlier place.
+    WentBack,
+}
+
+/// What is before a node: a symbol, and the state before that.
+type Before = (TSSymbol, TSStateId);
+
+/// The state of a version, and the one in which to read its next token.
+struct States {
+    state: TSStateId,
+    lex_state: TSStateId,
+    /// That token, if it had to be read to compare it with one of the old tree.
+    /// Nobody may read it twice: some external scanners keep more in mind than
+    /// they save.
+    token: Subtree,
 }
 
 /// A parse stopped before its end, because the caller wants that or because
@@ -129,8 +178,43 @@ pub struct TSParser {
     /// Whether `memo` can be used for this text.
     can_remember: bool,
     pub(crate) reusable_node: ReusableNode,
+    /// Whether stretches of repetitions are taken over as a whole. C does not,
+    /// because it calls all repetitions fragile: one edit in a list makes it
+    /// shift every element behind it again.
+    is_list_on: bool,
+    /// Scratch space for [`Self::settle_top`].
+    edge: Vec<EdgeNode>,
+    parts: Vec<Entry>,
+    /// See [`ts_parser_set_exact_reuse`].
+    exact_reuse: bool,
+    /// Whether the external scanner ran after it read the state of a token.
+    did_scan: bool,
+    /// The lexer and the one for keywords as tables, if the language has them.
+    lex_tables: (Option<&'static LexTable>, Option<&'static LexTable>),
+
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
+    /// The furthest place of any version.
+    last_position: u32,
+    /// Hashes of the changes of the scanner that `check_memory` looked at during
+    /// this parse. A later one can take the place of an earlier one.
+    checked_changes: [u64; 64],
+
+    /// Whether the way back in the old tree was not found. Then the tree is made
+    /// again from the start.
+    is_lost: bool,
+    /// The end of the text that the versions looked at while there were several.
+    fork_reach: u32,
+    /// The lowest place to which a reduction went down the stack while there are
+    /// several versions.
+    fork_low: u32,
+    /// What the parser was about to do when the caller stopped it.
+    pub(crate) stopped_at: Option<Pending>,
+    paused: Option<Paused>,
+    /// Whether this is a parse after an edit in the default way.
+    is_after_edit: bool,
+    /// See [`TSTree::is_from_start`].
+    is_from_start: bool,
     scanner_buffer: Box<[u8; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]>,
     accept_count: usize,
     operation_count: u32,
@@ -184,6 +268,114 @@ fn compare(left: Subtree, right: Subtree) -> std::cmp::Ordering {
         }
         let children = left.children().iter().zip(right.children());
         pending.extend(children.rev().map(|(&left, &right)| (left, right)));
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// An element of a repetition.
+struct Element {
+    tree: Subtree,
+    state: TSStateId,
+    /// The extras before it.
+    extras: Vec<Subtree>,
+}
+
+/// A node with the shape that it has in a parse from the start, before
+/// `ts_parser__balance_subtree`. Parts of the old tree have another one.
+#[derive(Clone)]
+enum Shape {
+    /// A node, and the state in which it begins.
+    Node(Subtree, TSStateId),
+    /// The first elements of a repetition with this symbol, at least two. Each
+    /// but the first one was joined with all before it.
+    Stretch(TSSymbol, Rc<Vec<Element>>, usize),
+}
+
+impl Shape {
+    /// If this is a repetition, take it as one.
+    fn unfold(self, language: &Tables) -> Self {
+        let Self::Node(root, state) = self else {
+            return self;
+        };
+        if !is_join(language, root, state) {
+            return self;
+        }
+        let mut elements = Vec::new();
+        let mut extras = Vec::new();
+        let mut pending = vec![(root, state)];
+        while let Some((tree, state)) = pending.pop() {
+            if tree.is_extra() {
+                extras.push(tree);
+            } else if is_join(language, tree, state) {
+                let parts: Vec<_> = with_states(language, tree, state).collect();
+                pending.extend(parts.into_iter().rev());
+            } else {
+                let extras = std::mem::take(&mut extras);
+                elements.push(Element {
+                    tree,
+                    state,
+                    extras,
+                });
+            }
+        }
+        let count = elements.len();
+        Self::Stretch(root.symbol(), Rc::new(elements), count)
+    }
+
+    /// The symbol, and the number of children.
+    fn key(&self) -> (TSSymbol, usize) {
+        match self {
+            Self::Node(tree, _) => (tree.symbol(), tree.child_count() as usize),
+            Self::Stretch(symbol, elements, count) => {
+                let last = elements.get(count - 1);
+                (*symbol, 2 + last.map_or(0, |last| last.extras.len()))
+            }
+        }
+    }
+
+    fn children(&self, language: &Tables) -> Vec<Self> {
+        match self {
+            Self::Node(tree, state) => with_states(language, *tree, *state)
+                .map(|(child, state)| Self::Node(child, state))
+                .collect(),
+            Self::Stretch(symbol, elements, count) => {
+                let before = match elements.first() {
+                    Some(first) if *count == 2 => Self::Node(first.tree, first.state),
+                    _ => Self::Stretch(*symbol, elements.clone(), count - 1),
+                };
+                let mut children = vec![before];
+                if let Some(last) = elements.get(count - 1) {
+                    children.extend(last.extras.iter().map(|&tree| Self::Node(tree, last.state)));
+                    children.push(Self::Node(last.tree, last.state));
+                }
+                children
+            }
+        }
+    }
+}
+
+/// [`compare`] for nodes that begin in this state and can have parts of the old
+/// tree in them.
+fn compare_shapes(
+    language: &Tables,
+    state: TSStateId,
+    left: Subtree,
+    right: Subtree,
+) -> std::cmp::Ordering {
+    let mut pending = vec![(Shape::Node(left, state), Shape::Node(right, state))];
+    while let Some((left, right)) = pending.pop() {
+        if let (Shape::Node(left, _), Shape::Node(right, _)) = (&left, &right)
+            && left == right
+        {
+            continue;
+        }
+        let (left, right) = (left.unfold(language), right.unfold(language));
+        let order = left.key().cmp(&right.key());
+        if order.is_ne() {
+            return order;
+        }
+        let children = (left.children(language).into_iter()).zip(right.children(language));
+        pending.extend(children.rev());
     }
     std::cmp::Ordering::Equal
 }
@@ -255,6 +447,40 @@ fn new_error_node(
 }
 
 impl TSParser {
+    /// The same as [`ts_parser_set_language`] for a language that Adze
+    /// generated. The parser then runs the lexer from its tables, which is
+    /// faster than a call for each character.
+    pub fn set_generated_language(&mut self, language: &'static GeneratedLanguage) -> bool {
+        // SAFETY: the parser is valid, and the language lives forever.
+        let did_set = unsafe { ts_parser_set_language(self, &language.language) };
+        if did_set {
+            self.lex_tables = (Some(language.lexer), language.keyword_lexer);
+        }
+        did_set
+    }
+
+    /// Choose how a parse after an edit uses the old tree. Set it before the
+    /// first parse, for it also decides what a token is said to depend on.
+    ///
+    /// By default the new tree is in all respects, parse states included, the
+    /// one that C gives for a parse of the new text from the start. So
+    /// `ts_tree_get_changed_ranges` gives the ranges that C finds between two
+    /// trees that were both parsed from the start, and a few more where C does
+    /// not see that a visible node came or went. Long lists are taken over in
+    /// whole stretches, which makes it fast.
+    ///
+    /// With `true` the parser takes the same steps as C and gives the tree that
+    /// C gives after the edit. That takes longer the longer a list is. Some
+    /// nodes then have the parse state of another place, and rarely, for
+    /// instance after mistakes in the text, the nodes themselves are not those
+    /// of a parse from the start.
+    pub fn set_exact_reuse(&mut self, exact: bool) {
+        self.exact_reuse = exact;
+        self.lexer.has_whole_lookahead = !exact;
+        // Its tokens tell how far they looked ahead.
+        self.memo.clear();
+    }
+
     /// `ts_parser_new`.
     fn new() -> Self {
         Self {
@@ -269,7 +495,24 @@ impl TSParser {
             memo: Memo::new(),
             can_remember: false,
             reusable_node: ReusableNode::default(),
+            is_list_on: false,
+            edge: Vec::new(),
+            parts: Vec::new(),
+            exact_reuse: false,
+            did_scan: false,
+            lex_tables: (None, None),
+
             scanner: None,
+            last_position: 0,
+            checked_changes: [0; 64],
+
+            is_lost: false,
+            fork_reach: 0,
+            fork_low: u32::MAX,
+            stopped_at: None,
+            paused: None,
+            is_after_edit: false,
+            is_from_start: true,
             scanner_buffer: Box::new([0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]),
             accept_count: 0,
             operation_count: 0,
@@ -352,7 +595,15 @@ impl TSParser {
     ) -> Subtree {
         let mut did_descend = false;
         let mut tree = self.reusable_node.tree();
-        while !tree.is_null() && tree.child_count() > 0 && tree.parse_state() != state {
+        let is_list_on = self.is_list_on;
+        let state_of = |tree: Subtree| {
+            if is_list_on {
+                tree.list_state()
+            } else {
+                tree.parse_state()
+            }
+        };
+        while !tree.is_null() && tree.child_count() > 0 && state_of(tree) != state {
             log!(
                 self,
                 "state_mismatch sym:{}",
@@ -365,10 +616,20 @@ impl TSParser {
         if !did_descend {
             return lookahead;
         }
+        self.replace_lookahead(lookahead, tree)
+    }
+
+    /// Use the first part of the lookahead in its place.
+    fn replace_lookahead(&mut self, lookahead: Subtree, part: Subtree) -> Subtree {
         let arena = self.lexer.hold.get();
-        tree.retain(arena);
+        part.retain(arena);
+        let part = if self.exact_reuse || part.is_null() {
+            part
+        } else {
+            part.with_leaf_state(lookahead.leaf_parse_state(), arena)
+        };
         lookahead.release(arena);
-        tree
+        part
     }
 
     /// `ts_parser__version_status`.
@@ -457,6 +718,92 @@ impl TSParser {
         let (data, length) = bytes.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         // SAFETY: the bytes come from `serialize` of the same scanner.
         unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+        self.did_scan = false;
+        if !self.exact_reuse && !self.has_pure_scanner() {
+            self.check_scanner(language, token);
+            // That of XML drops what it saves.
+            // SAFETY: as above.
+            unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+        }
+    }
+
+    /// See whether the scanner knows more than it has read from this token. For
+    /// instance, that of Bash finds the heredocs again that it had before.
+    fn check_scanner(&mut self, language: &Tables, token: Subtree) {
+        let length = self.serialize_scanner(language);
+        let saved = token.scanner_state().map(ScannerState::bytes);
+        if saved.is_some() && saved == self.scanner_buffer.get(..length) {
+            return;
+        }
+        // Not each scanner saves the same again. What does a new one do?
+        let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+        let Some(other) = with_new_scanner(language, token, &mut buffer, |_| true) else {
+            return;
+        };
+        if buffer.get(..other) != self.scanner_buffer.get(..length) {
+            self.lexer.hold.get().has_forgetful_scanner = true;
+        }
+    }
+
+    /// See whether the scanner found the token that it just read only because
+    /// it remembers what it did not save. That of OCaml does so for the names
+    /// of quoted strings. A new scanner has to find the same one.
+    #[cold]
+    fn check_memory(
+        &mut self,
+        language: &Tables,
+        mode: TSLexerMode,
+        last: Subtree,
+        place: (Length, Option<u32>),
+        length: usize,
+    ) {
+        let Some(scan) = language.external_scanner().scan else {
+            return;
+        };
+        if self.exact_reuse
+            || self.has_pure_scanner()
+            || self.lexer.hold.get().has_forgetful_scanner
+        {
+            return;
+        }
+        // The same change again tells nothing new.
+        let old = last.scanner_state().map(ScannerState::bytes);
+        let new = self.scanner_buffer.get(..length);
+        let bytes = old.into_iter().chain(new).flatten();
+        let first = u64::from(self.lexer.data.result_symbol) << 32 | length as u64;
+        let hash = bytes.fold(first, |hash, &byte| {
+            (hash ^ u64::from(byte))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(29)
+        });
+        if let Some(entry) = self.checked_changes.get_mut(hash as usize % 64)
+            && std::mem::replace(entry, hash) == hash
+        {
+            return;
+        }
+        let lexer = &mut self.lexer;
+        let (start, end) = (lexer.token_start(), lexer.token_end());
+        let (symbol, did_get_column) = (lexer.data.result_symbol, lexer.did_get_column);
+        let logger = lexer.logger;
+        lexer.logger.log = None;
+        lexer.reset(place.0);
+        lexer.set_column(place.1);
+        lexer.start();
+        let valid = language.enabled_external_tokens(mode.external_lex_state);
+        let mut buffer = [0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+        let other = with_new_scanner(language, last, &mut buffer, |payload| {
+            // SAFETY: as in `scan`.
+            unsafe { scan(payload, (&raw mut *lexer).cast(), valid) }
+        });
+        lexer.finish(0);
+        let is_same = lexer.data.result_symbol == symbol && lexer.token_end().bytes == end.bytes;
+        let other = other.and_then(|other| buffer.get(..other));
+        if !is_same || other != self.scanner_buffer.get(..length) {
+            lexer.hold.get().has_forgetful_scanner = true;
+        }
+        lexer.set_token(start, end, symbol);
+        lexer.did_get_column = did_get_column;
+        lexer.logger = logger;
     }
 
     /// `ts_parser__external_scanner_scan`.
@@ -464,6 +811,7 @@ impl TSParser {
         let Some(scan) = language.external_scanner().scan else {
             return false;
         };
+        self.did_scan = true;
         let valid = language.enabled_external_tokens(external_lex_state);
         let payload = self.scanner_payload();
         let lexer = (&raw mut self.lexer).cast::<TSLexer>();
@@ -534,6 +882,8 @@ impl TSParser {
         let mut error_mode = parse_state == ERROR_STATE;
         let mut skipped: Option<(Length, Length, i32)> = None;
         let mut called_get_column = false;
+        // Over an empty token of the external scanner.
+        let mut did_pass = false;
         let mut lookahead_end = 0;
         // Length of the state of the scanner, and whether it changed.
         let mut external: Option<(usize, bool)> = None;
@@ -568,8 +918,8 @@ impl TSParser {
                 if found {
                     let length = self.serialize_scanner(language);
                     let old = external_token.scanner_state().map(ScannerState::bytes);
-                    let changed =
-                        !is_same_state(old.unwrap_or_default(), &self.scanner_buffer[..length]);
+                    let new = self.scanner_buffer.get(..length);
+                    let changed = !is_same_state(old.unwrap_or_default(), new.unwrap_or_default());
                     // An empty token that changes nothing would come again and
                     // again.
                     if self.lexer.token_end().bytes <= position.bytes && !changed {
@@ -587,16 +937,21 @@ impl TSParser {
                                 symbol_name(language, symbol)
                             );
                             found = false;
+                            did_pass = true;
                             // Another parse state could take it.
                             probe = None;
                         }
                     }
                     if found {
+                        if changed && old.is_some_and(|old| !old.is_empty()) {
+                            let place = (position, column);
+                            self.check_memory(language, mode, external_token, place, length);
+                        }
                         external = Some((length, changed));
                         break;
                     }
                 }
-                if !error_mode && !called_get_column && !has_pure_scanner {
+                if !error_mode && !called_get_column && !has_pure_scanner && !did_pass {
                     let mode = lex_only(mode);
                     if let Some(token) =
                         (self.remembered(language, parse_state, mode, position.bytes))
@@ -617,7 +972,7 @@ impl TSParser {
                 position.extent.column
             );
             self.lexer.start();
-            let found = self.call_lexer(language.lex_fn(), mode.lex_state);
+            let found = self.call_lexer(language.lex_fn(), self.lex_tables.0, mode.lex_state);
             own_end = self
                 .lexer
                 .finish(if has_pure_scanner { lookahead_end } else { 0 });
@@ -664,7 +1019,8 @@ impl TSParser {
                 parse_state,
                 start_position,
                 lookahead_end,
-                called_get_column,
+                (flag::DEPENDS_ON_COLUMN * u16::from(called_get_column))
+                    | (flag::RIVAL * u16::from(did_pass)),
                 external,
             );
             if let (Some(probe), false) = (probe, error_mode || called_get_column)
@@ -691,7 +1047,17 @@ impl TSParser {
         result
     }
 
-    fn call_lexer(&mut self, function: Option<LexFn>, state: u16) -> bool {
+    fn call_lexer(
+        &mut self,
+        function: Option<LexFn>,
+        table: Option<&LexTable>,
+        state: u16,
+    ) -> bool {
+        if let Some(table) = table
+            && self.lexer.logger.log.is_none()
+        {
+            return self.lexer.run(table, state);
+        }
         let Some(function) = function else {
             return false;
         };
@@ -799,19 +1165,19 @@ impl TSParser {
         parse_state: TSStateId,
         start_position: Length,
         lookahead_end: u32,
-        depends_on_column: bool,
+        flags: u16,
         external: Option<(usize, bool)>,
     ) -> Subtree {
         let (start, end) = (self.lexer.token_start(), self.lexer.token_end());
         let mut symbol = self.lexer.data.result_symbol;
-        let mut flags = flag::DEPENDS_ON_COLUMN * u16::from(depends_on_column);
+        let mut flags = flags;
         if external.is_some() {
             symbol = self.external_symbol(language);
             flags |= flag::EXTERNAL_TOKENS;
         } else if symbol == language.keyword_capture_token() && symbol != 0 {
             self.lexer.reset(start);
             self.lexer.start();
-            if self.call_lexer(language.keyword_lex_fn(), 0) {
+            if self.call_lexer(language.keyword_lex_fn(), self.lex_tables.1, 0) {
                 flags |= flag::KEYWORD;
                 let keyword = self.lexer.data.result_symbol;
                 if self.lexer.token_end().bytes == end.bytes
@@ -833,7 +1199,8 @@ impl TSParser {
         let arena = self.lexer.hold.get();
         let result = Subtree::new_leaf(arena, leaf, language.metadata(symbol));
         if let Some((length, changed)) = external {
-            let scanner = ScannerState::new(arena, &self.scanner_buffer[..length]);
+            let bytes = self.scanner_buffer.get(..length);
+            let scanner = ScannerState::new(arena, bytes.unwrap_or_default());
             // SAFETY: a token of the scanner is never inline. This one is new.
             unsafe {
                 result.header_mut().detail = Detail { scanner };
@@ -891,12 +1258,372 @@ impl TSParser {
         ranges_intersect(&self.included_range_differences, first, start, end)
     }
 
+    /// Whether the nodes in this one can be others in a parse from the start,
+    /// though the text is the same.
+    fn is_fragile(&self, tree: Subtree) -> bool {
+        // C also asks this of the first and the last child. But if there was only
+        // one version before this node, and only one thing to do at its end, all
+        // that happened between depends on its own text. What the token behind it
+        // had to do with that is the matter of `settle_top`.
+        if self.exact_reuse || tree.child_count() == 0 {
+            tree.is_fragile()
+        } else {
+            tree.parse_state() == STATE_NONE || tree.is_rival()
+        }
+    }
+
+    /// Whether to take over the next node of the old tree, a part of a
+    /// repetition, as a whole.
+    fn can_reuse_list(language: &Tables, tree: Subtree) -> bool {
+        !tree.has_changes()
+            && !tree.is_rival()
+            && tree.error_cost() == 0
+            && tree.repeat_depth() <= MAX_LIST_DEPTH
+            && !Self::is_empty_rule(language, tree.leaf_symbol())
+    }
+
+    /// Whether the first token of a node from the old tree is the one that a
+    /// parse from the start has at this place, which it reads in `state`. Returns
+    /// the parse state that the token has then.
+    ///
+    /// C takes over more tokens, and so its trees can differ from a parse from
+    /// the start, for the state can also decide where white space belongs.
+    fn fresh_first_token(
+        &mut self,
+        language: &Tables,
+        version: Version,
+        states: &mut States,
+        tree: Subtree,
+    ) -> Option<TSStateId> {
+        let state = states.lex_state;
+        let position = self.stack.position(version).bytes;
+        let last_external_token = self.stack.last_external_token(version);
+        let leaf = first_leaf(tree);
+        // Another version may have read it already.
+        let mut token = self.cached_token(
+            language,
+            state,
+            position,
+            last_external_token,
+            &mut NO_ENTRY.clone(),
+        );
+        if token.is_null() {
+            let symbol = tree.leaf_symbol();
+            let is_word = symbol == language.keyword_capture_token();
+            let mode = language.lex_mode(state);
+            if mode.lex_state == NO_LEX_STATE {
+                return None;
+            }
+            // Just after a mistake, the lexer passes over empty tokens of the
+            // external scanner.
+            let arena = self.lexer.hold.get();
+            let has_same_past = if leaf.total_bytes() > 0 {
+                !leaf.is_rival()
+            } else {
+                self.stack.has_advanced_since_error(version, arena) && !has_passed_over(tree)
+            };
+            // The same token can change the state of the scanner at one place only.
+            let has_same_past = has_same_past
+                && (leaf.scanner_state().is_none()
+                    || leaf.has_scanner_state_change()
+                        != leaf.scanner_state_eq(last_external_token));
+            if !has_same_past && (leaf == tree || leaf.total_bytes() == 0) {
+                return None;
+            }
+            // A keyword that could not be one at its place became a word.
+            let is_same = if !has_same_past {
+                false
+            } else if tree.leaf_parse_state() == state {
+                !is_word || !leaf.is_keyword()
+            } else {
+                !is_word
+                    && language.lex_mode(tree.leaf_parse_state()) == mode
+                    && language.table_entry(state, symbol).count > 0
+            };
+            if is_same {
+                // Another version may find it there.
+                let arena = self.lexer.hold.get();
+                leaf.retain(arena);
+                let token = leaf.with_leaf_state(state, arena);
+                self.set_cached_token(position, last_external_token, token);
+                token.release(self.lexer.hold.get());
+                return Some(state);
+            }
+            if leaf == tree {
+                return None;
+            }
+            token = self.lex(language, version, state);
+            if token.is_null() {
+                return None;
+            }
+            self.set_cached_token(position, last_external_token, token);
+        }
+        let facts = |tree: Subtree| {
+            (
+                tree.symbol(),
+                tree.padding(),
+                tree.size(),
+                tree.is_keyword(),
+                // What a later edit changes.
+                tree.lookahead_bytes(),
+                tree.depends_on_column(),
+                tree.has_scanner_state_change(),
+            )
+        };
+        let is_same = facts(token) == facts(leaf)
+            && token.scanner_state_eq(leaf)
+            && !token.is_error()
+            && (!token.is_rival() || leaf.is_rival());
+        if is_same {
+            let token_state = token.parse_state();
+            token.release(self.lexer.hold.get());
+            return Some(token_state);
+        }
+        states.token = token;
+        None
+    }
+
+    /// Use the first token of a node from the old tree in its place.
+    fn only_first_leaf(&mut self, lookahead: Subtree) -> Subtree {
+        while self.reusable_node.tree().child_count() > 0 {
+            self.reusable_node.descend();
+        }
+        let leaf = self.reusable_node.tree();
+        self.replace_lookahead(lookahead, leaf)
+    }
+
+    /// After a node from the old tree, look what the next token has to do with
+    /// it. A parse from the start would have the last tokens of the node on the
+    /// stack now, and go up its right edge with one reduction after the other. If
+    /// the token leads to something else at one of these nodes, put the parts of
+    /// that node on the stack in its place.
+    ///
+    /// But a node there can come from several ways to the same place, or from a
+    /// time with several versions. Its parts do not tell what else there was. Then
+    /// go back to a place where there was only one way.
+    ///
+    /// C takes the node apart only when there is nothing to do for the token.
+    fn settle_top(&mut self, language: &Tables, version: Version, token: TSSymbol) -> Settled {
+        let arena = self.lexer.hold.get();
+        let Some(mut below) = (self.stack).linear_entries(version, 1, &mut self.entries, arena)
+        else {
+            return Settled::Unchanged;
+        };
+        let Some(node) = self.entries.first().map(|entry| entry.tree) else {
+            return Settled::Unchanged;
+        };
+        let state = self.stack.place(below).1;
+        let before = self.stack.before_node(below);
+        let Some(leaf_state) = right_edge(language, state, before, node, &mut self.edge) else {
+            return Settled::Unchanged;
+        };
+
+        let simple = |state| action_of(language.table_entry(state, token).as_slice());
+        if let (Action::Shift { is_extra: true, .. }, Action::Shift { is_extra: true, .. }) =
+            (simple(leaf_state), simple(self.stack.state(version)))
+        {
+            // The token behind that one decides.
+            return Settled::Unchanged;
+        }
+        let is_same = |number: usize, node: &EdgeNode| match simple(node.end_state) {
+            Action::Reduce { action, fragile } => {
+                // The last reduction of a repetition is of another kind, which an
+                // alias can make visible.
+                let is_inner = (number.checked_sub(1))
+                    .and_then(|parent| self.edge.get(parent))
+                    .is_some_and(|parent| parent.is_join);
+                let is_list = fragile == Fragile::Repetition;
+                (is_inner || !node.is_join || node.tree.is_list() == is_list)
+                    && is_reduction_to(node.tree, action, fragile)
+            }
+            _ => false,
+        };
+        let last = (self.edge.iter().enumerate())
+            .rev()
+            .find_map(|(number, node)| (!is_same(number, node)).then_some(number));
+        let Some(last) = last else {
+            self.stack.set_lex_state(version, None);
+            return Settled::Unchanged;
+        };
+        let mut way_back = way_back(self.edge.get(..=last).unwrap_or_default());
+        // A stretch of a repetition joins the one before it.
+        if (self.edge.first()).is_some_and(|node| node.is_join)
+            && is_stretch(language, before, node.symbol())
+        {
+            let other = (self.stack).linear_entries(version, 2, &mut self.entries, arena);
+            if let Some(other) = other {
+                below = other;
+            } else {
+                // There are several ways to that one.
+                (self.stack).linear_entries(version, 1, &mut self.entries, arena);
+                way_back = Some((0, 0));
+            }
+        }
+        self.stack.take_entries(version, &self.entries, arena);
+        let mut parts = std::mem::take(&mut self.parts);
+        let index = (self.entries.iter().rposition(|entry| !entry.is_extra)).unwrap_or(0);
+        parts.extend(self.entries.iter().take(index));
+        let (level_count, part_count) = way_back.unwrap_or((last + 1, usize::MAX));
+        for (number, level) in self.edge.iter().take(level_count).enumerate() {
+            let children = level.tree.children();
+            let end = if number + 1 == level_count {
+                part_count
+            } else {
+                children.len() - 1
+            };
+            for (place, &child) in children.iter().take(end).enumerate() {
+                child.retain(arena);
+                let (position, state) = (parts.last())
+                    .map_or_else(|| self.stack.place(below), |part| (part.end, part.state));
+                let is_extra = child.is_extra();
+                let mut part = Entry {
+                    tree: child,
+                    end: position.plus(child.total_size()),
+                    state,
+                    is_extra,
+                    is_pending: false,
+                    // For a token inside nobody knows any more.
+                    is_rival: if child.child_count() > 0 {
+                        child.is_rival()
+                    } else {
+                        place > 0 || level.tree.is_rival()
+                    },
+                };
+                if !is_extra {
+                    part.state = language.next_state(state, child.symbol());
+                }
+                parts.push(part);
+                if place > 0 || !level.is_join {
+                    continue;
+                }
+                let first = (parts.split_last())
+                    .and_then(|(_, others)| others.iter().rposition(|part| !part.is_extra));
+                if let Some(first) = first
+                    && let Some((others, stretch)) = parts.split_at_checked(first)
+                    && let Some(left) = stretch.first()
+                {
+                    let start = (others.last())
+                        .map_or_else(|| self.stack.place(below), |part| (part.end, part.state));
+                    let symbol = level.tree.symbol();
+                    if !is_stretch(language, (left.tree.symbol(), start.1), symbol) {
+                        continue;
+                    }
+                    let action = ReduceAction {
+                        kind: ACTION_REDUCE,
+                        child_count: 2,
+                        symbol,
+                        dynamic_precedence: 0,
+                        production_id: level.tree.production_id(),
+                    };
+                    let repetition = Fragile::Repetition;
+                    let joined =
+                        new_parent(language, arena, action, stretch, start, repetition, false);
+                    parts.truncate(first);
+                    parts.push(joined);
+                }
+            }
+        }
+        log!(
+            self,
+            "breakdown_top_of_stack tree:{}",
+            symbol_name(language, node.symbol())
+        );
+        let arena = self.lexer.hold.get();
+        let target = way_back.and_then(|(parents, place)| {
+            let parent = parents.checked_sub(1).map(|parent| self.edge.get(parent));
+            parent.map_or(Some(node), |parent| {
+                parent?.tree.children().get(place).copied()
+            })
+        });
+        let extras = self.entries.iter().skip(index + 1);
+        if target.is_some() {
+            extras.for_each(|extra| extra.tree.release(arena));
+        } else {
+            let state = parts.last().map_or(state, |part| part.state);
+            parts.extend(extras.map(|&extra| Entry { state, ..extra }));
+        }
+        self.stack.put_node(version, below, &parts, version, arena);
+        parts.clear();
+        self.parts = parts;
+        if let Some(target) = target {
+            self.go_back(version, target);
+        }
+        node.release(self.lexer.hold.get());
+        if target.is_some() {
+            Settled::WentBack
+        } else {
+            Settled::Parts
+        }
+    }
+
+    /// The only version ends where this node from the old tree begins now. Read
+    /// the tokens of the node again.
+    fn go_back(&mut self, version: Version, target: Subtree) {
+        let position = self.stack.position(version).bytes;
+        self.reusable_node.reset(self.old_tree);
+        self.is_lost |= !self.reusable_node.go_to(target, position);
+        let arena = self.lexer.hold.get();
+        let token = self.reusable_node.last_external_token;
+        self.stack.set_last_external_token(version, token, arena);
+        self.last_position = position;
+        let ranges = &self.included_range_differences;
+        self.included_range_difference_index = ranges
+            .iter()
+            .take_while(|range| range.end_byte <= position)
+            .count();
+        // The first token is read in the state that it had.
+        (self.stack).set_lex_state(version, Some(target.leaf_parse_state()));
+    }
+
+    /// Whether what comes next depends on a node from the old tree.
+    pub(crate) fn has_old_node_on_top(&self) -> bool {
+        self.stack.lex_state(0).is_some()
+    }
+
+    /// The state in which a parse from the start reads the token behind this
+    /// node, which is the next one to shift, if that is not the state of the
+    /// version.
+    fn lex_state_after(
+        &mut self,
+        language: &Tables,
+        version: Version,
+        tree: Subtree,
+        is_extra: bool,
+        did_reuse: bool,
+    ) -> Option<TSStateId> {
+        let lex_state = if self.exact_reuse {
+            None
+        } else if is_extra {
+            // The state stays as it was.
+            self.stack.lex_state(version)
+        } else if did_reuse && tree.child_count() > 0 {
+            {
+                let (state, before) = (self.stack.state(version), self.stack.before_top(version));
+                right_edge(language, state, before, tree, &mut self.edge)
+            }
+        } else {
+            None
+        };
+        lex_state.filter(|&state| language.lex_mode(state).lex_state != NO_LEX_STATE)
+    }
+
+    /// Whether the text has another start than that of the old tree. At the start
+    /// the lexer passes over a byte order mark, but elsewhere that is a part of a
+    /// token.
+    fn has_new_start(&self) -> bool {
+        let mut tree = self.old_tree;
+        while let Some(&child) = (!tree.is_null()).then(|| tree.children().first()).flatten() {
+            tree = child;
+        }
+        !tree.is_null() && tree.has_changes()
+    }
+
     /// `ts_parser__reuse_node`.
     fn reuse_node(
         &mut self,
         language: &Tables,
         version: Version,
-        state: &mut TSStateId,
+        states: &mut States,
         position: u32,
         last_external_token: Subtree,
         entry: &mut TableEntry,
@@ -938,16 +1665,23 @@ impl TSParser {
             } else {
                 end_byte_offset.wrapping_add(tree.lookahead_bytes())
             };
-            let reason = if tree.has_changes() {
+            let is_list = self.is_list_on && tree.is_list() && Self::can_reuse_list(language, tree);
+            let reason = if is_list {
+                ""
+            } else if tree.has_changes() {
                 "has_changes"
             } else if tree.is_error() {
                 "is_error"
             } else if tree.is_missing() {
                 "is_missing"
-            } else if tree.is_fragile() {
+            } else if self.is_fragile(tree) {
                 "is_fragile"
             } else if self.has_range_difference(byte_offset, range_end) {
                 "contains_different_included_range"
+            } else if tree.error_cost() > 0 && !self.exact_reuse {
+                "has_mistakes"
+            } else if byte_offset == 0 && !self.exact_reuse && self.has_new_start() {
+                "is_first_now"
             } else {
                 ""
             };
@@ -957,9 +1691,10 @@ impl TSParser {
                 if !did_descend {
                     self.reusable_node.advance();
                 }
-                if !did_descend || tree.is_extra() {
+                if self.exact_reuse && (!did_descend || tree.is_extra()) {
                     self.breakdown_top_of_stack(language, version);
-                    *state = self.stack.state(version);
+                    states.state = self.stack.state(version);
+                    states.lex_state = states.state;
                 }
                 continue;
             }
@@ -971,31 +1706,51 @@ impl TSParser {
                 self.reusable_node.advance();
                 continue;
             }
-            *entry = language.table_entry(*state, leaf_symbol);
-            if !Self::can_reuse_first_leaf(language, *state, tree, *entry) {
+            *entry = language.table_entry(states.state, leaf_symbol);
+            let leaf_state = if self.exact_reuse {
+                Self::can_reuse_first_leaf(language, states.state, tree, *entry).then_some(0)
+            } else {
+                self.fresh_first_token(language, version, states, tree)
+            };
+            let Some(leaf_state) = leaf_state else {
                 log!(
                     self,
                     "cant_reuse_node symbol:{}, first_leaf_symbol:{}",
                     name(),
                     symbol_name(language, leaf_symbol)
                 );
-                if tree.is_extra() {
+                if self.exact_reuse && tree.is_extra() {
                     // A parse from the start reads this extra before it reduces
                     // the node before it.
                     self.breakdown_top_of_stack(language, version);
-                    *state = self.stack.state(version);
+                    states.state = self.stack.state(version);
+                    states.lex_state = states.state;
                 }
                 self.reusable_node.advance_past_leaf();
                 return Subtree::NULL;
+            };
+            if self.did_scan && !self.exact_reuse {
+                // A parse from the start would begin to read this node now.
+                self.deserialize_scanner(language, last_external_token);
             }
             log!(self, "reuse_node symbol:{}", name());
             tree.retain(self.lexer.hold.get());
-            return tree;
+            if self.exact_reuse {
+                return tree;
+            }
+            return tree.with_leaf_state(leaf_state, self.lexer.hold.get());
         }
     }
 
     /// `ts_parser__select_tree`: whether the right one is better.
-    fn select_tree(&mut self, language: &Tables, left: Subtree, right: Subtree) -> bool {
+    /// Both begin in this state.
+    fn select_tree(
+        &mut self,
+        language: &Tables,
+        state: TSStateId,
+        left: Subtree,
+        right: Subtree,
+    ) -> bool {
         if left.is_null() {
             return true;
         }
@@ -1040,7 +1795,12 @@ impl TSParser {
         if costs.0 > 0 {
             return true;
         }
-        let (message, best, other) = match compare(left, right) {
+        let order = if self.is_after_edit {
+            compare_shapes(language, state, left, right)
+        } else {
+            compare(left, right)
+        };
+        let (message, best, other) = match order {
             std::cmp::Ordering::Less => ("existing_earlier", left, right),
             std::cmp::Ordering::Equal => ("existing", left, right),
             std::cmp::Ordering::Greater => ("new_earlier", right, left),
@@ -1055,10 +1815,16 @@ impl TSParser {
     }
 
     /// `ts_parser__select_children`.
-    fn select_children(&mut self, language: &Tables, left: Subtree, children: &[Subtree]) -> bool {
+    fn select_children(
+        &mut self,
+        language: &Tables,
+        state: TSStateId,
+        left: Subtree,
+        children: &[Subtree],
+    ) -> bool {
         let arena = self.lexer.hold.get();
         let scratch = Subtree::new_node(arena, left.symbol(), children, 0, language.lang());
-        let result = self.select_tree(language, left, scratch);
+        let result = self.select_tree(language, state, left, scratch);
         // SAFETY: the node is new and nobody has it. It did not take over the
         // references to its children.
         unsafe { scratch.free_alone(self.lexer.hold.get()) };
@@ -1068,13 +1834,25 @@ impl TSParser {
     /// `ts_parser__shift`. Takes over the reference to the lookahead.
     fn shift(&mut self, version: Version, state: TSStateId, lookahead: Subtree, is_extra: bool) {
         let is_leaf = lookahead.child_count() == 0;
+        let position = self.stack.position(version).bytes;
+        let is_rival = self.stack.version_count() > 1 || self.is_behind(position);
         let mut tree = lookahead;
         let arena = self.lexer.hold.get();
         if is_leaf && is_extra != tree.is_extra() {
             // SAFETY: `make_mut` gives the only reference.
             tree = unsafe { tree.make_mut(arena).with_flag(flag::EXTRA, is_extra) };
         }
+        if is_rival && !is_leaf && !tree.is_rival() {
+            // SAFETY: `make_mut` gives the only reference.
+            unsafe {
+                tree = tree.make_mut(arena);
+                tree.header_mut().flags |= flag::RIVAL;
+            }
+        }
         self.stack.push(version, tree, !is_leaf, state);
+        if is_rival || !is_leaf && tree.is_rival() {
+            self.stack.mark_rival(version);
+        }
         if tree.has_external_tokens() {
             (self.stack).set_last_external_token(version, tree.last_external_token(), arena);
         }
@@ -1096,7 +1874,7 @@ impl TSParser {
         language: &Tables,
         version: Version,
         action: ReduceAction,
-        is_fragile: bool,
+        fragile: Fragile,
         lookahead: Subtree,
         is_only_action: bool,
     ) -> Reduced {
@@ -1104,9 +1882,17 @@ impl TSParser {
         let count = action.child_count.into();
         let has_competitors = self.stack.version_count() > 1 || !self.finished_tree.is_null();
         let entries = &mut self.entries;
+        let fragile = if has_competitors {
+            Fragile::Yes
+        } else {
+            fragile
+        };
         let Some(below) = (self.stack).linear_entries(version, count, entries, arena) else {
             return Reduced::NotLinear;
         };
+        if has_competitors || !is_only_action {
+            self.fork_low = self.fork_low.min(self.stack.place(below).0.bytes);
+        }
         let new_version = if is_only_action {
             self.stack.take_entries(version, entries, arena);
             version
@@ -1119,23 +1905,22 @@ impl TSParser {
             language,
             arena,
             action,
-            &entries[..end],
+            entries.get(..end).unwrap_or_default(),
             self.stack.place(below),
-            is_fragile || has_competitors,
+            fragile,
             lookahead.is_null(),
         );
         let next_state = parent.state;
         // Extras on top stay on the stack.
         let first = end.saturating_sub(1);
-        if end == 0 {
-            entries.insert(0, parent);
-        } else {
-            entries[first] = parent;
+        match entries.get_mut(first) {
+            Some(last) if end > 0 => *last = parent,
+            _ => entries.insert(0, parent),
         }
-        for extra in &mut entries[first + 1..] {
+        for extra in entries.iter_mut().skip(first + 1) {
             extra.state = next_state;
         }
-        let entries = &entries[first..];
+        let entries = entries.get(first..).unwrap_or_default();
         if !(self.stack).put_node(new_version, below, entries, version, arena) {
             return Reduced::Done(new_version, next_state);
         }
@@ -1160,42 +1945,45 @@ impl TSParser {
         let mut removed_version_count = 0;
         let halted_version_count = self.stack.halted_version_count();
         let mut index = 0;
-        while index < slice_count {
+        while let Some(slice) = slices.get_mut(index) {
             let arena = self.lexer.hold.get();
-            let original_version = slices[index].version;
+            let original_version = slice.version;
             let slice_version = original_version - removed_version_count;
-            let is_same_version = |slices: &[crate::stack::Slice], index: usize| {
-                (slices.get(index)).is_some_and(|slice| slice.version == original_version)
-            };
+            let is_same = |slice: &&mut Slice| slice.version == original_version;
             let limit = MAX_VERSION_COUNT + MAX_VERSION_COUNT_OVERFLOW + halted_version_count;
             if slice_version > limit {
                 self.stack.remove_version(slice_version, arena);
-                release_all(&mut slices[index].subtrees, arena);
+                release_all(&mut slice.subtrees, arena);
                 removed_version_count += 1;
                 index += 1;
                 while index < slice_count {
                     log!(self, "aborting reduce with too many versions");
-                    if !is_same_version(&slices, index) {
+                    let Some(slice) = slices.get_mut(index).filter(is_same) else {
                         break;
-                    }
-                    release_all(&mut slices[index].subtrees, self.lexer.hold.get());
+                    };
+                    release_all(&mut slice.subtrees, self.lexer.hold.get());
                     index += 1;
                 }
                 continue;
             }
             // Extras on top stay on the stack.
-            let children = &mut slices[index].subtrees;
+            let children = &mut slice.subtrees;
             remove_trailing_extras(children, &mut self.trailing_extras);
             let (symbol, production) = (action.symbol, action.production_id);
             let mut parent =
                 Subtree::new_node(arena, symbol, children, production, language.lang());
+            // Before a token nobody knows, but another version is likely.
+            let is_rival = has_competitors
+                || (children.first())
+                    .is_some_and(|child| child.child_count() == 0 || child.is_rival());
             index += 1;
+            let state = self.stack.state(slice_version);
             // Several ways can lead to the same node. Keep the best one.
-            while is_same_version(&slices, index) {
-                let children = &mut slices[index].subtrees;
+            while let Some(slice) = slices.get_mut(index).filter(is_same) {
+                let children = &mut slice.subtrees;
                 index += 1;
                 remove_trailing_extras(children, &mut self.trailing_extras2);
-                let is_better = self.select_children(language, parent, children);
+                let is_better = self.select_children(language, state, parent, children);
                 let arena = self.lexer.hold.get();
                 if is_better {
                     release_all(&mut self.trailing_extras, arena);
@@ -1208,7 +1996,10 @@ impl TSParser {
                     release_all(children, arena);
                 }
             }
-            let state = self.stack.state(slice_version);
+            if has_competitors || action.is_fragile {
+                let position = self.stack.position(slice_version).bytes;
+                self.fork_low = self.fork_low.min(position);
+            }
             let next_state = language.goto_state(state, symbol);
             // SAFETY: the node is new, and the lock is held.
             let header = unsafe { parent.header_mut() };
@@ -1221,12 +2012,16 @@ impl TSParser {
             } else {
                 header.parse_state = state;
             }
+            header.flags |= u16::from(is_rival) * flag::RIVAL;
             if header.child_count > 0 {
                 // SAFETY: a node with children has this part.
                 let parent = unsafe { &mut header.detail.parent };
                 parent.dynamic_precedence += action.dynamic_precedence;
             }
             self.stack.push(slice_version, parent, false, next_state);
+            if is_rival {
+                self.stack.mark_rival(slice_version);
+            }
             for &extra in &self.trailing_extras {
                 self.stack.push(slice_version, extra, false, next_state);
             }
@@ -1249,12 +2044,12 @@ impl TSParser {
         let mut slices = self.stack.pop_all(version, self.lexer.hold.get());
         for slice in &mut slices {
             let trees = &mut slice.subtrees;
-            let Some(index) = trees.iter().rposition(|tree| !tree.is_extra()) else {
+            let last = (trees.iter().copied().enumerate()).rfind(|(_, tree)| !tree.is_extra());
+            let Some((index, tree)) = last else {
                 release_all(trees, self.lexer.hold.get());
                 continue;
             };
             let arena = self.lexer.hold.get();
-            let tree = trees[index];
             for child in tree.children() {
                 child.retain(arena);
             }
@@ -1269,7 +2064,7 @@ impl TSParser {
             self.accept_count += 1;
             if self.finished_tree.is_null() {
                 self.finished_tree = root;
-            } else if self.select_tree(language, self.finished_tree, root) {
+            } else if self.select_tree(language, 1, self.finished_tree, root) {
                 self.finished_tree.release(self.lexer.hold.get());
                 self.finished_tree = root;
             } else {
@@ -1644,6 +2439,7 @@ impl TSParser {
             };
             let missing = Subtree::new_leaf(arena, leaf, language.metadata(symbol));
             self.stack.push(new_version, missing, false, next_state);
+            self.stack.mark_rival(new_version);
             if self.do_all_potential_reductions(language, new_version, lookahead.leaf_symbol()) {
                 log!(
                     self,
@@ -1682,6 +2478,14 @@ impl TSParser {
         Ok(())
     }
 
+    /// Whether another version, which is gone, was further than this. Then a
+    /// version goes on alone up to that place before others have their turn, so
+    /// what becomes of several versions depends on the text before.
+    #[inline]
+    pub(crate) fn is_behind(&self, position: u32) -> bool {
+        position < self.last_position
+    }
+
     /// `ts_parser__advance`.
     fn advance(
         &mut self,
@@ -1689,31 +2493,53 @@ impl TSParser {
         version: Version,
         allow_node_reuse: bool,
     ) -> Result<(), Stopped> {
-        let mut state = self.stack.state(version);
+        let state = self.stack.state(version);
         let position = self.stack.position(version).bytes;
         let last_external_token = self.stack.last_external_token(version);
         let mut entry = NO_ENTRY;
         let mut lookahead = Subtree::NULL;
-        if allow_node_reuse {
+        let mut states = States {
+            state,
+            lex_state: self.stack.lex_state(version).unwrap_or(state),
+            token: Subtree::NULL,
+        };
+        if allow_node_reuse && (self.exact_reuse || !self.is_behind(position)) {
             lookahead = self.reuse_node(
                 language,
                 version,
-                &mut state,
+                &mut states,
                 position,
                 last_external_token,
                 &mut entry,
             );
         }
+        let States {
+            state,
+            lex_state,
+            token,
+        } = states;
         let did_reuse = !lookahead.is_null();
-        if !did_reuse {
-            lookahead =
-                self.cached_token(language, state, position, last_external_token, &mut entry);
+        if !token.is_null() {
+            lookahead = token;
+            entry = language.table_entry(state, token.symbol());
+        } else if !did_reuse {
+            lookahead = self.cached_token(
+                language,
+                lex_state,
+                position,
+                last_external_token,
+                &mut entry,
+            );
+            if lex_state != state && !lookahead.is_null() {
+                entry = language.table_entry(state, lookahead.symbol());
+            }
         }
         let pending = Pending {
             lookahead,
             needs_lex: lookahead.is_null(),
             did_reuse,
             entry,
+            lex_state: Some(lex_state),
         };
         self.process(language, version, pending)
     }
@@ -1731,6 +2557,7 @@ impl TSParser {
             mut needs_lex,
             did_reuse,
             mut entry,
+            mut lex_state,
         } = pending;
         let mut state = self.stack.state(version);
         let position = self.stack.position(version).bytes;
@@ -1738,7 +2565,7 @@ impl TSParser {
         loop {
             if needs_lex {
                 needs_lex = false;
-                lookahead = self.lex(language, version, state);
+                lookahead = self.lex(language, version, lex_state.take().unwrap_or(state));
                 let mut symbol = SYM_END;
                 // At the end of an extra rule there is no lookahead, and the
                 // action is that of the end of the text.
@@ -1749,14 +2576,45 @@ impl TSParser {
                 entry = language.table_entry(state, symbol);
             }
             if let Err(stopped) = self.check_progress(Some(position), 1) {
-                lookahead.release(self.lexer.hold.get());
+                self.stopped_at = Some(Pending {
+                    lookahead,
+                    needs_lex: false,
+                    did_reuse,
+                    entry,
+                    lex_state: None,
+                });
                 return Err(stopped);
             }
-            if let Action::Reduce { action, is_fragile } = action_of(entry.as_slice())
+            if !self.exact_reuse && !lookahead.is_null() {
+                if self.stack.version_count() > 1 {
+                    let end = position.wrapping_add(lookahead.total_bytes());
+                    let reach = end.saturating_add(lookahead.lookahead_bytes());
+                    self.fork_reach = self.fork_reach.max(reach);
+                }
+                if self.stack.lex_state(version).is_some() {
+                    match self.settle_top(language, version, lookahead.leaf_symbol()) {
+                        Settled::Unchanged => {}
+                        Settled::Parts => {
+                            state = self.stack.state(version);
+                            entry = language.table_entry(state, lookahead.leaf_symbol());
+                        }
+                        Settled::WentBack => {
+                            lookahead.release(self.lexer.hold.get());
+                            return Ok(());
+                        }
+                    }
+                }
+                if lookahead.child_count() > 0
+                    && (!is_simple(entry) || self.stack.version_count() > 1)
+                {
+                    lookahead = self.only_first_leaf(lookahead);
+                }
+            }
+            if let Action::Reduce { action, fragile } = action_of(entry.as_slice())
                 && self.can_reduce_linearly()
             {
                 let reduced =
-                    self.reduce_linear(language, version, action, is_fragile, lookahead, true);
+                    self.reduce_linear(language, version, action, fragile, lookahead, true);
                 match reduced {
                     Reduced::Done(_, next_state) => {
                         state = next_state;
@@ -1774,6 +2632,14 @@ impl TSParser {
                     }
                     Reduced::NotLinear => {}
                 }
+            }
+            // Other versions, now or after a mistake, find the token there in a
+            // parse from the start.
+            if did_reuse
+                && !self.exact_reuse
+                && !matches!(action_of(entry.as_slice()), Action::Shift { .. })
+            {
+                self.set_cached_token(position, last_external_token, first_leaf(lookahead));
             }
             let mut did_reduce = false;
             let mut last_reduction_version = None;
@@ -1793,11 +2659,21 @@ impl TSParser {
                             log!(self, "shift state:{}", { shift.state });
                             shift.state
                         };
+                        let mut is_extra = shift.extra;
                         if lookahead.child_count() > 0 {
-                            lookahead = self.breakdown_lookahead(language, lookahead, state);
+                            let extra_state = (lookahead.is_extra() && !self.exact_reuse)
+                                .then(|| self.stack.lex_state(version));
+                            let node_state = extra_state.flatten().unwrap_or(state);
+                            lookahead = self.breakdown_lookahead(language, lookahead, node_state);
                             next_state = language.next_state(state, lookahead.symbol());
+                            is_extra |= lookahead.child_count() > 0 && lookahead.is_extra();
                         }
-                        self.shift(version, next_state, lookahead, shift.extra);
+
+                        let lex_state =
+                            self.lex_state_after(language, version, lookahead, is_extra, did_reuse);
+                        self.shift(version, next_state, lookahead, is_extra);
+                        self.stack.set_lex_state(version, lex_state);
+
                         if did_reuse {
                             self.reusable_node.advance();
                         }
@@ -1821,11 +2697,13 @@ impl TSParser {
                             end_of_non_terminal_extra: lookahead.is_null(),
                         };
                         did_reduce = true;
-                        let is_fragile = reduction.is_fragile;
+                        let fragile = if reduction.is_fragile {
+                            Fragile::Yes
+                        } else {
+                            Fragile::No
+                        };
                         let reduced = if self.can_reduce_linearly() {
-                            self.reduce_linear(
-                                language, version, reduce, is_fragile, lookahead, false,
-                            )
+                            self.reduce_linear(language, version, reduce, fragile, lookahead, false)
                         } else {
                             Reduced::NotLinear
                         };
@@ -1871,6 +2749,15 @@ impl TSParser {
                 self.stack.halt(version);
                 return Ok(());
             }
+            // Go on with the first element, as C.
+            if did_reuse && lookahead.is_list() {
+                let mut tree = lookahead;
+                while tree.is_list() && self.reusable_node.descend() {
+                    tree = self.reusable_node.tree();
+                }
+                lookahead = self.replace_lookahead(lookahead, tree);
+                continue;
+            }
             if let Some(word_entry) = self.keyword_as_word(language, state, &mut lookahead) {
                 entry = word_entry;
                 continue;
@@ -1880,7 +2767,7 @@ impl TSParser {
                 return Ok(());
             }
             // A node from the old tree may be on top that is not right here.
-            if self.breakdown_top_of_stack(language, version) {
+            if self.exact_reuse && self.breakdown_top_of_stack(language, version) {
                 state = self.stack.state(version);
                 lookahead.release(self.lexer.hold.get());
                 needs_lex = true;
@@ -1906,13 +2793,10 @@ impl TSParser {
         lookahead: &mut Subtree,
     ) -> Option<TableEntry> {
         let word = language.keyword_capture_token();
-        let mut leaf = *lookahead;
-        if leaf.is_null() {
+        if lookahead.is_null() {
             return None;
         }
-        while let Some(&child) = leaf.children().first() {
-            leaf = child;
-        }
+        let leaf = first_leaf(*lookahead);
         if !leaf.is_keyword()
             || leaf.symbol() == word
             || language.is_reserved_word(state, leaf.symbol())
@@ -2023,6 +2907,9 @@ impl TSParser {
     fn balance(&mut self, language: &Tables) -> Result<(), Stopped> {
         // The caller of the callback can count the steps, so go everywhere then.
         let must_count = self.options.progress_callback.is_some();
+        // Where whole stretches came from the old tree, the left side can be
+        // shorter than its depth. C would take the elements apart then.
+        let only_lists = !self.exact_reuse && !self.old_tree.is_null();
         // After a stop, go on where it was.
         if !self.canceled_balancing {
             self.balance_stack.clear();
@@ -2037,7 +2924,7 @@ impl TSParser {
                 let mut count = first.saturating_sub(last) / 2;
                 while count > 0 {
                     self.lexer.hold.get();
-                    compress(tree, count);
+                    compress(tree, count, language, only_lists);
                     let result = self.check_progress(None, (count >> 4).max(1));
                     count /= 2;
                     if count == 0 || result.is_err() {
@@ -2071,16 +2958,69 @@ impl TSParser {
             || self.stack.node_count_since_error(0) != 0
     }
 
+    /// Keep what is needed to go on after a stop.
+    ///
+    /// C begins with the first version again, and may read the token again in
+    /// another state. That can change the tree if the text has mistakes. A parse
+    /// from the start does the same here, and the tree remembers it. After an
+    /// edit the parser goes on where it was.
+    fn keep_place(
+        &mut self,
+        language: &Tables,
+        version: Version,
+        allow_node_reuse: bool,
+        before: u32,
+    ) {
+        let Some(mut pending) = self.stopped_at.take() else {
+            return;
+        };
+        if self.is_after_edit {
+            self.paused = Some(Paused {
+                version,
+                allow_node_reuse,
+                before,
+                pending,
+            });
+            return;
+        }
+        let position = self.stack.position(version).bytes;
+        let token = self.cached_token(
+            language,
+            self.stack.state(version),
+            position,
+            self.stack.last_external_token(version),
+            &mut pending.entry,
+        );
+        self.is_from_start &= self.stack.version_count() == 1
+            && !self.is_behind(position)
+            && token == pending.lookahead;
+        let arena = self.lexer.hold.get();
+        token.release(arena);
+        pending.lookahead.release(arena);
+    }
+
+    fn forget_place(&mut self) {
+        if let Some(paused) = self.paused.take() {
+            paused.pending.lookahead.release(self.lexer.hold.get());
+        }
+    }
+
     /// `ts_parser_reset`.
     fn reset(&mut self) {
         self.destroy_scanner();
         self.reusable_node.clear();
+        self.is_list_on = false;
         self.lexer.reset(Length::ZERO);
         let arena = self.lexer.hold.get();
         self.stack.clear(arena);
         std::mem::take(&mut self.old_tree).release(arena);
         std::mem::take(&mut self.finished_tree).release(arena);
         self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
+        self.forget_place();
+        self.is_lost = false;
+        self.fork_reach = 0;
+        self.fork_low = u32::MAX;
+        self.checked_changes = [0; 64];
         self.balance_stack.clear();
         self.accept_count = 0;
         self.has_error = false;
@@ -2102,29 +3042,43 @@ impl TSParser {
             return None;
         }
         self.lexer.set_input(input);
-        self.included_range_differences.clear();
-        self.included_range_difference_index = 0;
         self.operation_count = 0;
         if self.has_outstanding_parse() {
+            if !self.is_after_edit {
+                // C forgets them too.
+                self.included_range_differences.clear();
+                self.included_range_difference_index = 0;
+            }
             log!(self, "resume_parsing");
         } else {
+            self.forget_place();
+            self.included_range_differences.clear();
+            self.included_range_difference_index = 0;
+            self.is_after_edit = old_tree.is_some() && !self.exact_reuse;
+            self.is_from_start = old_tree.is_none() || !self.exact_reuse;
             self.begin(language, old_tree);
         }
-        let result = self.run(language);
+        let mut result = self.run(language);
+        if result.is_ok() && !self.old_tree.is_null() && self.must_start_again() {
+            self.start_again(language, input);
+            result = self.run(language);
+        }
         self.lexer.clear_input();
         self.lexer.hold.unlock();
         let Ok(()) = result else {
             return None;
         };
         log!(self, "done");
-        let tree = Box::new(TSTree {
-            root: std::mem::take(&mut self.finished_tree),
-            language: language.as_ptr(),
-            included_ranges: self.lexer.ranges.clone(),
-            arena: self.lexer.hold.shared().clone(),
-        });
+        let mut tree = TSTree::new(
+            std::mem::take(&mut self.finished_tree),
+            language.lang(),
+            self.lexer.ranges.clone(),
+            self.lexer.hold.shared().clone(),
+        );
+        tree.is_from_start = self.is_from_start;
+        tree.is_exact = self.exact_reuse;
         self.reset();
-        Some(tree)
+        Some(Box::new(tree))
     }
 
     fn begin(&mut self, language: &Tables, old_tree: Option<&TSTree>) {
@@ -2140,30 +3094,62 @@ impl TSParser {
         std::mem::take(&mut self.old_tree).release(arena);
         self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
         self.lexer.hold.replace(old_tree.arena.clone());
+        if self.must_start_again() || !self.exact_reuse && !old_tree.is_from_start {
+            self.lexer.hold.replace(SharedArena::default());
+            self.reusable_node.clear();
+            log!(self, "new_parse");
+            return;
+        }
         old_tree.root.retain(self.lexer.hold.get());
         self.old_tree = old_tree.root;
         self.included_range_differences =
             included_range_differences(&old_tree.included_ranges, &self.lexer.ranges);
         self.reusable_node.reset(old_tree.root);
+        // A logger gets to see what C does.
+        self.is_list_on = !self.exact_reuse
+            && self.included_range_differences.is_empty()
+            && self.lexer.logger.log.is_none();
         log!(self, "parse_after_edit");
         if self.lexer.logger.log.is_some() {
-            for index in 0..self.included_range_differences.len() {
-                let range = self.included_range_differences[index];
+            for range in self.included_range_differences.clone() {
                 let (start, end) = (range.start_byte, range.end_byte);
                 log!(self, "different_included_range {start} - {end}");
             }
         }
     }
 
+    /// Whether the old tree does not tell what the scanner would do.
+    fn must_start_again(&mut self) -> bool {
+        !self.exact_reuse && (self.is_lost || self.lexer.hold.get().has_forgetful_scanner)
+    }
+
+    /// Drop the new tree, and parse without the old one.
+    fn start_again(&mut self, language: &Tables, input: TSInput) {
+        let options = std::mem::replace(&mut self.options, NO_OPTIONS);
+        let payload = self.parse_state.payload;
+        self.reset();
+        self.options = options;
+        self.parse_state.payload = payload;
+        self.included_range_differences.clear();
+        self.lexer.set_input(input);
+        self.begin(language, None);
+    }
+
     /// The main loop of `ts_parser_parse`.
     fn run(&mut self, language: &Tables) -> Result<(), Stopped> {
         self.can_remember = self.lexer.is_plain();
         let mut position = 0;
-        let mut last_position = 0;
+        let mut paused = self.paused.take();
+        if paused.is_none() {
+            self.last_position = 0;
+        }
+        let mut version = paused.as_ref().map_or(0, |paused| paused.version);
         while !self.canceled_balancing {
-            let mut version = 0;
             while version < self.stack.version_count() {
-                let allow_node_reuse = self.stack.version_count() == 1;
+                let allow_node_reuse = (paused.as_ref())
+                    .map_or(self.stack.version_count() == 1, |paused| {
+                        paused.allow_node_reuse
+                    });
                 while self.stack.is_active(version) {
                     log!(
                         self,
@@ -2174,28 +3160,45 @@ impl TSParser {
                         self.stack.position(version).extent.column
                     );
                     let mut before = self.stack.position(version).bytes;
-                    if allow_node_reuse && self.can_run_flat() {
-                        let pending = self.run_flat(language)?;
+                    let result = if let Some(paused) = paused.take() {
+                        before = paused.before;
+                        self.process(language, version, paused.pending)
+                    } else if allow_node_reuse && self.can_run_flat() {
+                        let result = self.run_flat(language);
                         before = self.stack.position(version).bytes;
-                        last_position = last_position.max(before);
-                        self.process(language, version, pending)?;
+                        self.last_position = self.last_position.max(before);
+                        result.and_then(|pending| self.process(language, version, pending))
                     } else {
-                        self.advance(language, version, allow_node_reuse)?;
+                        self.advance(language, version, allow_node_reuse)
+                    };
+                    if result.is_err() {
+                        self.keep_place(language, version, allow_node_reuse, before);
+                        return result;
                     }
                     // Stop this version when it is further than any other, and
                     // those after the first also when they moved as far.
                     position = self.stack.position(version).bytes;
-                    if position > last_position
-                        || version > 0 && position == last_position && position > before
+                    if position > self.last_position
+                        || version > 0 && position == self.last_position && position > before
                     {
-                        last_position = position;
+                        self.last_position = position;
                         break;
                     }
                 }
                 version += 1;
             }
+            version = 0;
             let version_count = self.stack.version_count();
             let min_error_cost = self.condense_stack(language);
+            if self.fork_reach > 0 && self.stack.version_count() == 1 {
+                let arena = self.lexer.hold.get();
+                self.stack.extend_lookahead(self.fork_reach, arena);
+                self.fork_reach = 0;
+            }
+            if self.fork_low != u32::MAX && self.stack.version_count() == 1 {
+                self.stack.mark_rivals(self.fork_low);
+                self.fork_low = u32::MAX;
+            }
             // No version can beat the tree that is there. Without the stack
             // nobody else refers to its nodes, so they can be balanced.
             if !self.finished_tree.is_null() && self.finished_tree.error_cost() < min_error_cost {
@@ -2241,31 +3244,70 @@ fn escape(name: &str) -> String {
 }
 
 /// `ts_subtree_compress`: make a list that leans to the left less deep.
-fn compress(tree: Subtree, count: u32) {
+fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
     let symbol = tree.symbol();
     let can_change = |tree: Subtree| {
-        tree.child_count() >= 2 && tree.has_one_reference() && tree.symbol() == symbol
+        tree.child_count() >= 2
+            && tree.has_one_reference()
+            && tree.symbol() == symbol
+            && (!only_lists
+                || (tree.children().first()).is_some_and(|child| child.symbol() == symbol))
     };
     let mut tree = tree;
     for _ in 0..count {
         if !can_change(tree) {
             break;
         }
-        let child = tree.children()[0];
-        if !can_change(child) {
+        let first_child = |tree: Subtree| {
+            let child = tree.children().first().copied();
+            child.filter(|child| can_change(*child))
+        };
+        let Some(child) = first_child(tree) else {
             break;
-        }
-        let grandchild = child.children()[0];
-        if !can_change(grandchild) {
+        };
+        let Some(grandchild) = first_child(child) else {
             break;
-        }
+        };
+        // `child` begins after the first part of `grandchild` then.
+        let state = match grandchild.children().last() {
+            _ if !child.is_list() || !grandchild.is_list() => STATE_NONE,
+            Some(part) if part.child_count() > 0 => part.list_state(),
+            _ => language.next_state(grandchild.list_state(), symbol),
+        };
+        let is_rival = (grandchild.children().last())
+            .is_none_or(|part| part.child_count() == 0 || part.is_rival());
         // SAFETY: each of the nodes has one reference, from the node above it,
         // and the caller has the lock. The borrows do not overlap.
         unsafe {
-            tree.children_mut()[0] = grandchild;
-            if let Some(last) = grandchild.children_mut().last_mut() {
-                child.children_mut()[0] = *last;
+            if let Some(first) = tree.children_mut().first_mut()
+                && let Some(middle) = child.children_mut().first_mut()
+                && let Some(last) = grandchild.children_mut().last_mut()
+            {
+                *first = grandchild;
+                *middle = *last;
                 *last = child;
+            }
+        }
+        // SAFETY: as above.
+        unsafe {
+            if state != STATE_NONE {
+                let header = child.header_mut();
+                header.parse_state = state;
+                header.flags &= !flag::RIVAL;
+                header.flags |= u16::from(is_rival) * flag::RIVAL;
+            } else {
+                // Others keep their state, as in C, although this one begins at
+                // another place now.
+                if !child.is_list() {
+                    child.header_mut().flags |= flag::RIVAL;
+                }
+                for changed in [child, grandchild]
+                    .into_iter()
+                    .filter(|node| node.is_list())
+                {
+                    changed.header_mut().flags &= !flag::LIST;
+                    changed.header_mut().parse_state = STATE_NONE;
+                }
             }
         }
         for changed in [tree, child, grandchild] {
@@ -2273,6 +3315,189 @@ fn compress(tree: Subtree, count: u32) {
             unsafe { changed.header_mut() }.flags |= flag::STALE;
         }
         tree = grandchild;
+    }
+}
+
+/// The first token of a node.
+fn first_leaf(tree: Subtree) -> Subtree {
+    let mut leaf = tree;
+    while let Some(&child) = leaf.children().first() {
+        leaf = child;
+    }
+    leaf
+}
+
+/// Whether the lexer passed over an empty token before one of the first tokens of
+/// the node, up to the first one that is not empty.
+fn has_passed_over(tree: Subtree) -> bool {
+    let mut rest = vec![std::slice::from_ref(&tree)];
+    while let Some(trees) = rest.pop() {
+        let Some((first, others)) = trees.split_first() else {
+            continue;
+        };
+        rest.push(others);
+        if first.child_count() > 0 {
+            rest.push(first.children());
+        } else if first.is_rival() || first.total_bytes() > 0 {
+            return first.is_rival();
+        }
+    }
+    false
+}
+
+/// Whether there is only one thing to do for a node from the old tree: what its
+/// first token leads to.
+fn is_simple(entry: TableEntry) -> bool {
+    match action_of(entry.as_slice()) {
+        Action::Shift { is_extra, .. } => !is_extra,
+        Action::Reduce { .. } => true,
+        Action::Other => false,
+    }
+}
+
+/// Whether a node, which begins in a state, is a stretch of a repetition. That
+/// can be a single element: the tables leave out the rule that makes a
+/// repetition from that, so it leads to the same state.
+fn is_stretch(language: &Tables, (symbol, state): Before, repetition: TSSymbol) -> bool {
+    symbol == repetition || {
+        let next_state = language.next_state(state, repetition);
+        symbol != 0 && next_state != 0 && language.next_state(state, symbol) == next_state
+    }
+}
+
+/// The children of a node that begins in this state, with the states in which
+/// they begin.
+fn with_states(
+    language: &Tables,
+    tree: Subtree,
+    state: TSStateId,
+) -> impl DoubleEndedIterator<Item = (Subtree, TSStateId)> {
+    let mut state = state;
+    let children = tree.children().iter().map(|&child| {
+        let before = state;
+        if !child.is_extra() {
+            state = language.next_state(state, child.symbol());
+        }
+        (child, before)
+    });
+    children.collect::<Vec<_>>().into_iter()
+}
+
+/// Whether a node that begins in this state joins two stretches of a repetition,
+/// and was made when there was only one version. Several versions can join their
+/// stretches in another order than from left to right.
+fn is_join(language: &Tables, tree: Subtree, state: TSStateId) -> bool {
+    let is_sure = tree.is_list() || tree.parse_state() != STATE_NONE;
+    if !is_sure || tree.is_visible() || tree.child_count() < 2 {
+        return false;
+    }
+    let symbol = tree.symbol();
+    let mut parts = with_states(language, tree, state).filter(|(child, _)| !child.is_extra());
+    let mut is_part = || {
+        (parts.next())
+            .is_some_and(|(child, state)| is_stretch(language, (child.symbol(), state), symbol))
+    };
+    is_part() && is_part() && parts.next().is_none()
+}
+
+/// Whether a reduction makes this node from its children.
+fn is_reduction_to(tree: Subtree, action: ReduceAction, fragile: Fragile) -> bool {
+    let children = tree.children();
+    let count = children.iter().filter(|child| !child.is_extra()).count();
+    if action.symbol != tree.symbol()
+        || usize::from(action.child_count) != count
+        || action.production_id != tree.production_id()
+        || fragile != Fragile::No && tree.is_visible()
+    {
+        return false;
+    }
+    let inside = (children.iter()).fold(0i32, |sum, child| {
+        sum.wrapping_add(child.dynamic_precedence())
+    });
+    inside.wrapping_add(action.dynamic_precedence.into()) == tree.dynamic_precedence()
+}
+
+/// Where to go back to if some of these nodes, each the last child of the one
+/// before, do not come from a single way: to a node that began when there was
+/// only one. It is that child of the last one of so many of the nodes, or the
+/// first of the nodes if that number is zero.
+fn way_back(edge: &[EdgeNode]) -> Option<(usize, usize)> {
+    let is_good = |tree: &Subtree| !tree.is_rival() && tree.total_bytes() > 0;
+    let unsure = (edge.iter())
+        .position(|node| node.tree.parse_state() == STATE_NONE && !node.tree.is_list())?;
+    let (parents, rest) = edge.split_at_checked(unsure)?;
+    let mut inner = rest.first()?.tree;
+    for (number, parent) in parents.iter().enumerate().rev() {
+        let (_, others) = parent.tree.children().split_last()?;
+        if is_good(&inner) {
+            return Some((number + 1, others.len()));
+        }
+        let place = (others.iter())
+            .rposition(|child| child.child_count() > 0 && !child.is_extra() && is_good(child));
+        if let Some(place) = place {
+            return Some((number + 1, place));
+        }
+        inner = parent.tree;
+    }
+    Some((0, 0))
+}
+
+/// The nodes on the right edge of a node that the parser puts into a stack in
+/// `state`, and the state behind the last token. `before` is the symbol of the
+/// node before it.
+fn right_edge(
+    language: &Tables,
+    state: TSStateId,
+    before: Before,
+    tree: Subtree,
+    edge: &mut Vec<EdgeNode>,
+) -> Option<TSStateId> {
+    edge.clear();
+    let (mut tree, mut state, mut before) = (tree, state, before);
+    loop {
+        let symbol = tree.symbol();
+        let (mut first, mut child_before, mut last) = ((0, 0), (0, 0), (0, 0));
+        let (mut count, mut last_child, mut end_state) = (0, Subtree::NULL, state);
+        for &child in tree.children() {
+            if child.is_extra() {
+                continue;
+            }
+            if child.is_error() || child.symbol() == SYM_ERROR_REPEAT {
+                return None;
+            }
+            child_before = last;
+            last = (child.symbol(), end_state);
+            if count == 0 {
+                first = last;
+            }
+            count += 1;
+            end_state = language.next_state(end_state, child.symbol());
+            last_child = child;
+        }
+        if last_child.is_null() {
+            return None;
+        }
+        let is_join = count == 2
+            && is_stretch(language, first, symbol)
+            && is_stretch(language, last, symbol)
+            && !tree.is_visible();
+        let mut child_state = last.1;
+        if is_join && is_stretch(language, before, symbol) {
+            // The parser joins an element with those before it at once, so all
+            // but the very first one begin in the same state.
+            child_before = before;
+            child_state = state;
+            end_state = language.next_state(state, symbol);
+        }
+        edge.push(EdgeNode {
+            tree,
+            end_state,
+            is_join,
+        });
+        if last_child.child_count() == 0 {
+            return Some(end_state);
+        }
+        (tree, state, before) = (last_child, child_state, child_before);
     }
 }
 
@@ -2323,6 +3548,17 @@ pub unsafe extern "C" fn ts_parser_delete(self_: *mut TSParser) {
     }
 }
 
+/// Not in Tree-sitter: see [`TSParser::set_exact_reuse`].
+///
+/// # Safety
+///
+/// The parser is valid.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_parser_set_exact_reuse(self_: *mut TSParser, exact: bool) {
+    // SAFETY: see above.
+    unsafe { &mut *self_ }.set_exact_reuse(exact);
+}
+
 /// `ts_parser_language`.
 ///
 /// # Safety
@@ -2348,6 +3584,7 @@ pub unsafe extern "C" fn ts_parser_set_language(
     // SAFETY: see above.
     let parser = unsafe { &mut *self_ };
     parser.reset();
+    parser.lex_tables = (None, None);
     let old_language = parser.language.take();
     if language.is_null() {
         parser.memo.clear();
@@ -2591,4 +3828,32 @@ pub unsafe extern "C" fn ts_parser_parse_string_encoding(
     };
     // SAFETY: see above. The payload lives until the end of the call.
     unsafe { ts_parser_parse(self_, old_tree, input) }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Have a new scanner that knows what was saved with this token do something.
+/// Returns the length of what it saves then. `None` if the scanner cannot save
+/// or if `action` returns false.
+fn with_new_scanner(
+    language: &Tables,
+    token: Subtree,
+    buffer: &mut [u8; TREE_SITTER_SERIALIZATION_BUFFER_SIZE],
+    action: impl FnOnce(*mut c_void) -> bool,
+) -> Option<usize> {
+    let functions = language.external_scanner();
+    let (create, destroy) = (functions.create?, functions.destroy?);
+    let (serialize, deserialize) = (functions.serialize?, functions.deserialize?);
+    let saved = token.scanner_state().map(ScannerState::bytes);
+    let (data, size) = saved.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
+    // SAFETY: the scanner is new, the bytes come from `serialize`, and the
+    // buffer has the size that the interface promises.
+    unsafe {
+        let scanner = create();
+        deserialize(scanner, data.cast(), size as u32);
+        let length = action(scanner).then(|| serialize(scanner, buffer.as_mut_ptr().cast()));
+        destroy(scanner);
+        length.map(|length| length as usize)
+    }
 }

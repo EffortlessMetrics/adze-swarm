@@ -1,0 +1,78 @@
+schema_version = "2.0"
+id = "adze.slice.876.imported-grammars-on-the-engine.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "Parsers from grammar.js and grammar.json run on adze-engine with the tables that Tree-sitter would generate. The document keeps the tree of the engine, reads it directly and builds node and edge records on first use. Text with mistakes gives the ERROR and MISSING nodes of Tree-sitter, with one typed diagnostic for each of them. A reparse after an edit reuses that tree and equals a parse of the new text. The engine's query code finds the matches of patterns that it reads as Adze does, with the same result as on the records."
+non_goals = ["No change for grammars from Rust annotations, no stable reuse or performance claim and no support tier change."]
+return_conditions = ["Rerun the imported grammar comparison, the compatibility differential, the document invariants and the reparse tests when the engine, its view or the generated module changes."]
+owned_seams = [
+    "engine/src/view.rs",
+    "engine/src/view/mistakes.rs",
+    "engine/src/view/search.rs",
+    "runtime/src/__private/tree_engine.rs",
+    "runtime/src/document/engine_tree.rs",
+    "runtime/src/document/lazy.rs",
+    "runtime/src/document/place.rs",
+    "runtime/src/document/source_text.rs",
+    "runtime/src/query/engine_search.rs",
+    "tablegen/src/tree_sitter_tables.rs",
+    "tablegen/src/tree_sitter_tables",
+    "tool/src/grammar_js/flatten.rs",
+    "tool/src/pure_rust_builder/engine_module.rs",
+    "tool/tests/engine_language.rs",
+    "tool/tests/engine_view.rs",
+]
+shared_seams = [
+    ".github/workflows/instruction-counts.yml",
+    "benchmarks/README.md",
+    "benchmarks/instructions/expected.json",
+    "book/src/microcrates.md",
+    "docs/explanations/architecture.md",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/SUPPORT_TIERS.md",
+    "engine/src/query",
+    "runtime/src/__private.rs",
+    "runtime/src/__private/decoded_language.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/reparse.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/src/query/predicate_eval.rs",
+    "runtime/src/ts_compat/mod.rs",
+    "runtime/src/ts_compat/tree_cursor_nav.rs",
+    "scripts/count-parse-instructions.py",
+    "tablegen/src/abi_builder.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/upstream_grammar_import.rs",
+]
+forbidden_seams = [
+    "macro/src",
+    "glr-core/src",
+    "ir/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

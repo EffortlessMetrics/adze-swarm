@@ -11,6 +11,16 @@ use crate::stack::{ERROR_STATE, Entry};
 use crate::subtree::{Rule, STATE_NONE, Subtree, flag};
 use crate::tables::Tables;
 
+/// Whether another action was possible for the same lookahead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fragile {
+    No,
+    /// Only to make a repetition deeper on the right side, which the parser
+    /// never does.
+    Repetition,
+    Yes,
+}
+
 /// The only thing to do for a lookahead.
 pub(crate) enum Action {
     Shift {
@@ -19,7 +29,7 @@ pub(crate) enum Action {
     },
     Reduce {
         action: ReduceAction,
-        is_fragile: bool,
+        fragile: Fragile,
     },
     /// Something else, or several things.
     Other,
@@ -34,7 +44,7 @@ pub(crate) fn action_of(actions: &[TSParseAction]) -> Action {
             if action.kind == ACTION_REDUCE {
                 return Action::Reduce {
                     action: action.reduce,
-                    is_fragile: false,
+                    fragile: Fragile::No,
                 };
             }
             if action.kind == ACTION_SHIFT && !action.shift.repetition {
@@ -57,7 +67,13 @@ pub(crate) fn action_of(actions: &[TSParseAction]) -> Action {
                 },
                 ACTION_REDUCE => Action::Reduce {
                     action: action.reduce,
-                    is_fragile: actions.len() > 1,
+                    // All others are such repetitions, or there is no only
+                    // thing to do.
+                    fragile: if actions.len() > 1 {
+                        Fragile::Repetition
+                    } else {
+                        Fragile::No
+                    },
                 },
                 _ => return Action::Other,
             }
@@ -79,7 +95,7 @@ pub(crate) fn new_parent(
     action: ReduceAction,
     children: &[Entry],
     below: (Length, TSStateId),
-    is_fragile: bool,
+    fragile: Fragile,
     end_of_non_terminal_extra: bool,
 ) -> Entry {
     let (position, state) = below;
@@ -104,10 +120,16 @@ pub(crate) fn new_parent(
         header.flags |= flag::EXTRA;
     }
     header.parse_state = state;
-    if is_fragile {
+    if fragile != Fragile::No {
         header.flags |= flag::FRAGILE_LEFT | flag::FRAGILE_RIGHT;
-        header.parse_state = STATE_NONE;
+        if fragile == Fragile::Repetition && header.flags & flag::VISIBLE == 0 {
+            header.flags |= flag::LIST;
+        } else {
+            header.parse_state = STATE_NONE;
+        }
     }
+    let is_rival = children.first().is_some_and(|child| child.is_rival);
+    header.flags |= u16::from(is_rival) * flag::RIVAL;
     if action.dynamic_precedence != 0 && header.child_count > 0 {
         // SAFETY: a node with children has this part.
         let parent = unsafe { &mut header.detail.parent };
@@ -119,6 +141,7 @@ pub(crate) fn new_parent(
         state: next_state,
         is_extra,
         is_pending: false,
+        is_rival,
     }
 }
 
@@ -127,6 +150,7 @@ impl TSParser {
     pub(crate) fn can_run_flat(&mut self) -> bool {
         self.stack.is_single()
             && self.finished_tree.is_null()
+            && !self.has_old_node_on_top()
             && self.reusable_node.tree().is_null()
             && self.lexer.logger.log.is_none()
             && self.stack.state(0) != ERROR_STATE
@@ -149,10 +173,8 @@ impl TSParser {
         let must_count = self.options.progress_callback.is_some();
         let has_pure_scanner = self.has_pure_scanner();
         loop {
-            let (position, mut state) = match self.stack.flat.last() {
-                Some(top) => (top.end, top.state),
-                None => unreachable!("the first entry stays"),
-            };
+            let top = self.stack.flat.at(self.stack.flat.len() - 1);
+            let (position, mut state) = (top.end, top.state);
             let last_external_token = self.stack.last_external_token(0);
             let mut lookahead = Subtree::NULL;
             let mut did_lex = true;
@@ -193,15 +215,21 @@ impl TSParser {
                         lookahead,
                         needs_lex: false,
                         did_reuse: false,
+                        lex_state: None,
                         entry,
                     });
                 }
                 if must_count && let Err(stopped) = self.check_progress(Some(position.bytes), 1) {
-                    // The next call goes on with this token.
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);
                     }
-                    lookahead.release(self.lexer.hold.get());
+                    self.stopped_at = Some(Pending {
+                        lookahead,
+                        needs_lex: false,
+                        did_reuse: false,
+                        lex_state: None,
+                        entry,
+                    });
                     return Err(stopped);
                 }
                 match next {
@@ -216,8 +244,8 @@ impl TSParser {
                         self.shift_flat(state, lookahead, is_extra, position);
                         break;
                     }
-                    Action::Reduce { action, is_fragile } => {
-                        state = self.reduce_flat(language, action, is_fragile, lookahead.is_null());
+                    Action::Reduce { action, fragile } => {
+                        state = self.reduce_flat(language, action, fragile, lookahead.is_null());
                         if lookahead.is_null() {
                             break;
                         }
@@ -245,12 +273,14 @@ impl TSParser {
         if tree.has_external_tokens() {
             (self.stack).set_last_external_token(0, tree, self.lexer.hold.get());
         }
+        let is_rival = self.is_behind(position.bytes);
         self.stack.flat.push(Entry {
             tree,
             end: position.plus(tree.total_size()),
             state,
             is_extra,
             is_pending: false,
+            is_rival,
         });
     }
 
@@ -259,7 +289,7 @@ impl TSParser {
         &mut self,
         language: &Tables,
         action: ReduceAction,
-        is_fragile: bool,
+        fragile: Fragile,
         end_of_non_terminal_extra: bool,
     ) -> TSStateId {
         let arena = self.lexer.hold.get();
@@ -268,32 +298,36 @@ impl TSParser {
         // Extras do not count as children, and those on top stay there.
         let mut start = length;
         let mut left = action.child_count;
-        while left > 0 {
+        for entry in flat.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            left -= u8::from(!entry.is_extra);
             start -= 1;
-            left -= u8::from(!flat[start].is_extra);
-        }
-        let mut end = length;
-        while end > start && flat[end - 1].is_extra {
-            end -= 1;
         }
         self.stack.lowest = self.stack.lowest.min(start);
-        let (below, state) = (flat[start - 1].end, flat[start - 1].state);
+        let (others, children) = flat.split_at_checked(start).unwrap_or_default();
+        let extras = children.iter().rev().take_while(|entry| entry.is_extra);
+        let count = children.len() - extras.count();
+        let (below, state) = (others.last()).map_or((Length::ZERO, 1), |top| (top.end, top.state));
         let parent = new_parent(
             language,
             arena,
             action,
-            &flat[start..end],
+            children.get(..count).unwrap_or_default(),
             (below, state),
-            is_fragile,
+            fragile,
             end_of_non_terminal_extra,
         );
         let next_state = parent.state;
-        if end == length && end > start {
-            flat[start] = parent;
+        if count > 0 && start + count == length {
             flat.truncate(start + 1);
+            if let Some(top) = flat.last_mut() {
+                *top = parent;
+            }
         } else {
-            flat.splice(start..end, [parent]);
-            for entry in &mut flat[start + 1..] {
+            flat.splice(start..start + count, [parent]);
+            for entry in flat.iter_mut().skip(start + 1) {
                 entry.state = next_state;
             }
         }

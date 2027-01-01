@@ -81,6 +81,14 @@ impl Default for Parser {
 }
 
 impl Parser {
+    /// A parser that gives C's own tree after an edit.
+    pub fn with_exact_reuse() -> Self {
+        let parser = Self::default();
+        // SAFETY: the parser is valid.
+        unsafe { exact_reuse(parser.0) };
+        parser
+    }
+
     /// Parse the text. An old tree has the edits that lead to this text.
     pub fn parse(&mut self, text: &[u8], input: Input, old: Option<&Tree>) -> Tree {
         let old = old.map_or(null_mut(), |tree| tree.0);

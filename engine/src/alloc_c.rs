@@ -1,5 +1,6 @@
 //! Memory that the caller frees, from the allocator that the caller may set.
 
+pub use crate::arena::{free_spare_memory, ts_free_spare_memory};
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -54,6 +55,7 @@ pub unsafe extern "C" fn ts_set_allocator(
     new_realloc: Option<ReallocFn>,
     new_free: Option<FreeFn>,
 ) {
+    crate::arena::free_spare_memory();
     let set = |place: &AtomicPtr<c_void>, function| place.store(function, Ordering::Release);
     set(
         &ts_current_malloc,
@@ -70,6 +72,11 @@ pub unsafe extern "C" fn ts_set_allocator(
     set(&ts_current_free, new_free.unwrap_or(free) as *mut c_void);
 }
 
+/// Whether the caller has set an allocator.
+pub(crate) fn has_custom_allocator() -> bool {
+    ts_current_malloc.load(Ordering::Acquire) != malloc as MallocFn as *mut c_void
+}
+
 /// Memory for a caller that frees it.
 #[must_use]
 pub(crate) fn allocate(size: usize) -> *mut c_void {
@@ -83,7 +90,6 @@ pub(crate) fn allocate(size: usize) -> *mut c_void {
 /// # Safety
 ///
 /// The block comes from the current allocator, and nobody uses it any more.
-#[cfg(test)]
 pub(crate) unsafe fn release(block: *mut c_void) {
     let function = ts_current_free.load(Ordering::Acquire);
     // SAFETY: the static always holds a function of this type.

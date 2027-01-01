@@ -282,6 +282,11 @@ pub struct TSQuery {
 }
 
 impl TSQuery {
+    /// Whether a search might never end.
+    pub(crate) fn has_endless_splits(&self) -> bool {
+        self.has_endless_splits
+    }
+
     fn empty(language: Lang) -> Self {
         Self {
             language,

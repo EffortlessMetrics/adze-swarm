@@ -754,7 +754,7 @@ impl TreeCursor {
 
 /// The field of this child itself, not of one below it. Zero if it has none.
 #[inline]
-fn own_field(map: &[TSFieldMapEntry], structural_index: u32) -> TSFieldId {
+pub(crate) fn own_field(map: &[TSFieldMapEntry], structural_index: u32) -> TSFieldId {
     map.iter()
         .find(|entry| !entry.inherited && u32::from(entry.child_index) == structural_index)
         .map_or(0, |entry| entry.field_id)

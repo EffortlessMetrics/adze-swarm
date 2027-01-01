@@ -38,13 +38,54 @@ const SUM: &str = r#"{
     "extras":[]
 }"#;
 
+/// The keyword grammars of build.rs, each with its token and further rules.
+const KEYWORDS: [(&str, &str, &str); 5] = [
+    (
+        "one_kw",
+        r#"{"type":"TOKEN","content":{"type":"CHOICE","members":[{"type":"STRING","value":"if"}]}}"#,
+        "",
+    ),
+    (
+        "many_kw",
+        r#"{"type":"TOKEN","content":{"type":"CHOICE","members":[{"type":"STRING","value":"i"},{"type":"STRING","value":"if"},{"type":"STRING","value":"for"}]}}"#,
+        "",
+    ),
+    (
+        "seq_kw",
+        r#"{"type":"TOKEN","content":{"type":"SEQ","members":[{"type":"STRING","value":"i"},{"type":"STRING","value":"f"}]}}"#,
+        "",
+    ),
+    (
+        "regex_kw",
+        r#"{"type":"TOKEN","content":{"type":"PATTERN","value":"if|for"}}"#,
+        "",
+    ),
+    (
+        "named_kw",
+        r#"{"type":"SYMBOL","name":"keyword"}"#,
+        r#","keyword":{"type":"TOKEN","content":{"type":"CHOICE","members":[{"type":"STRING","value":"if"},{"type":"STRING","value":"for"}]}}"#,
+    ),
+];
+
+fn keyword_grammar((name, token, rules): (&str, &str, &str)) -> String {
+    format!(
+        r#"{{"name":"reference_{name}","word":"id","extras":[{{"type":"PATTERN","value":"\\s+"}}],"rules":{{
+            "entry":{{"type":"SEQ","members":[{token},{{"type":"SYMBOL","name":"id"}}]}},
+            "id":{{"type":"PATTERN","value":"[a-z]+"}}{rules}}}}}"#
+    )
+}
+
 pub fn compile(out: &Path) {
     let headers = out.join("tree_sitter");
     std::fs::create_dir_all(&headers).unwrap();
     std::fs::write(headers.join("parser.h"), tree_sitter::PARSER_HEADER).unwrap();
     let mut compiler = cc::Build::new();
     compiler.std("c11").include(out);
-    for grammar in [MARKED, SUM] {
+    let keywords = KEYWORDS.map(keyword_grammar);
+    for grammar in [MARKED, SUM]
+        .into_iter()
+        .chain(keywords.iter().map(String::as_str))
+    {
         let (name, c) =
             tree_sitter_generate::generate_parser_for_grammar(grammar, Some((0, 25, 10))).unwrap();
         let source = out.join(format!("{name}.c"));

@@ -7,6 +7,7 @@
 
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
+use crate::generated::{LexState, LexStep, LexTable};
 use crate::length::Length;
 use crate::unicode::{DECODE_ERROR, decode_utf8, decode_utf16};
 use std::ffi::c_void;
@@ -31,24 +32,16 @@ impl ArenaHold {
     /// The arena, locked until the next call of `unlock`.
     #[inline]
     pub(crate) fn get(&mut self) -> &mut Arena {
-        if self.guard.is_none() {
-            self.lock();
-        }
-        match &mut self.guard {
-            Some(guard) => guard,
-            None => unreachable!("the lock is held"),
-        }
+        self.guard.get_or_insert_with(|| Self::lock(&self.arena))
     }
 
     #[cold]
-    fn lock(&mut self) {
-        let guard = self.arena.lock();
+    fn lock(arena: &SharedArena) -> MutexGuard<'static, Arena> {
+        let guard = arena.lock();
         // SAFETY: the guard borrows from the memory of the `Arc`, which stays
-        // in place as long as `self.arena` does, and that is replaced only
-        // after the guard is gone.
-        self.guard = Some(unsafe {
-            std::mem::transmute::<MutexGuard<'_, Arena>, MutexGuard<'static, Arena>>(guard)
-        });
+        // in place as long as `arena` does. That is the one of the `ArenaHold`,
+        // which replaces it only after the guard is gone.
+        unsafe { std::mem::transmute::<MutexGuard<'_, Arena>, MutexGuard<'static, Arena>>(guard) }
     }
 
     /// Let others use the arena.
@@ -98,6 +91,10 @@ pub(crate) struct Lexer {
     /// Whether `ranges` is just [`DEFAULT_RANGE`].
     has_default_range: bool,
     pub(crate) did_get_column: bool,
+    /// Whether a token depends on all bytes of the character behind it. In C it
+    /// is only the first one, so C takes over a token that changes with a later
+    /// byte.
+    pub(crate) has_whole_lookahead: bool,
     /// Whether `column_base` is known.
     column_valid: bool,
     /// The address at which the number of characters in the line would be zero
@@ -169,6 +166,7 @@ impl Lexer {
             lookahead_size: 0,
             has_default_range: true,
             did_get_column: false,
+            has_whole_lookahead: true,
             column_valid: false,
             column_base: 0,
             base: 0,
@@ -418,10 +416,10 @@ impl Lexer {
         }
         let column = self.column();
         self.now = self.mark(position);
-        let found = (self.ranges.iter())
-            .position(|range| range.end_byte > position.bytes && range.end_byte > range.start_byte);
-        if let Some(index) = found {
-            let range = self.ranges[index];
+        let found = (self.ranges.iter().enumerate()).find(|(_, range)| {
+            range.end_byte > position.bytes && range.end_byte > range.start_byte
+        });
+        if let Some((index, &range)) = found {
             if range.start_byte >= position.bytes {
                 self.now = self.mark(start_of(&range));
             }
@@ -483,6 +481,32 @@ impl Lexer {
             self.set_fast_end();
         }
         self.get_lookahead();
+    }
+
+    /// Read a token as [`LexTable::lex`] does, without calls through pointers.
+    pub(crate) fn run(&mut self, table: &LexTable, state: TSStateId) -> bool {
+        let mut number = state;
+        let mut result = false;
+        while let Some(state) = table.states.get(usize::from(number)) {
+            if state.accept != LexState::NO_TOKEN {
+                result = true;
+                self.data.result_symbol = state.accept;
+                self.mark_end();
+            }
+            let c = self.data.lookahead;
+            // Only the value 0 can stand for the end.
+            let step = if c == 0 && self.is_at_end() {
+                state.at_end
+            } else {
+                table.step(number, c)
+            };
+            if step == LexStep::STOP {
+                break;
+            }
+            self.advance(step.skips());
+            number = step.state();
+        }
+        result
     }
 
     /// `ts_lexer__advance`.
@@ -556,7 +580,7 @@ impl Lexer {
         };
         self.message.clear();
         let length = text.len().min(TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 1);
-        self.message.extend_from_slice(&text.as_bytes()[..length]);
+        self.message.extend(text.bytes().take(length));
         self.message.push(0);
         self.hold.unlock();
         // SAFETY: the caller of `ts_parser_set_logger` vouches for its
@@ -585,9 +609,10 @@ impl Lexer {
 
     fn mark_end_of_range(&mut self) {
         // At the start of a range, the token ends with the range before.
-        if (self.range()).is_some_and(|range| self.byte() == range.start_byte) {
-            let before = self.ranges[self.range_index as usize - 1];
-            self.end = self.mark(end_of(&before));
+        if (self.range()).is_some_and(|range| self.byte() == range.start_byte)
+            && let Some(before) = self.ranges.get(self.range_index as usize - 1)
+        {
+            self.end = self.mark(end_of(before));
         }
     }
 
@@ -671,11 +696,23 @@ impl Lexer {
         {
             self.start = self.end;
         }
-        let mut end = self.byte().wrapping_add(1);
+        let size = if self.has_whole_lookahead {
+            self.lookahead_size.max(1)
+        } else {
+            1
+        };
+        let mut end = self.byte().wrapping_add(size);
         if self.data.lookahead == DECODE_ERROR {
             end = end.wrapping_add(4);
         }
         end.max(lookahead_end)
+    }
+
+    /// Have this token again after another one was read.
+    pub(crate) fn set_token(&mut self, start: Length, end: Length, symbol: TSSymbol) {
+        self.start = self.mark(start);
+        self.end = self.mark(end);
+        self.data.result_symbol = symbol;
     }
 
     /// `ts_lexer_set_included_ranges`.

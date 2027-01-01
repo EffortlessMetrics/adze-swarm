@@ -11,7 +11,8 @@ Changes for the release after 0.10.0.
 - The new experimental crate `adze-engine` runs the parsers that Tree-sitter
   generates. It has the C functions of Tree-sitter 0.27.3 and can be linked in the
   place of `libtree-sitter` with the feature `capi`. In this repository it is
-  compared with the C library for JSON only. No other crate uses it yet. See its
+  compared with the C library for JSON only. By default a tree after an edit is the
+  one of a fresh parse; `ts_parser_set_exact_reuse` gives C's own. See its
   [README](./engine/README.md) (#876).
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
   ambiguity that a parse with the `glr` feature may keep, for text that you do
@@ -55,6 +56,16 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- Parsers of imported grammars run on the new crate `adze-engine`, which takes
+  the same steps as Tree-sitter with the same tables. `parse()`,
+  `parse_document()` and `ts_compat` use it, with and without `glr`. A document
+  keeps the engine's tree and builds its tables of records only for callers that
+  ask for them. Text with mistakes gives Tree-sitter's tree with its `ERROR` and
+  `MISSING` nodes, so such trees and their diagnostics can differ from before.
+  `reparse` keeps what an edit leaves as it is, and says so in the metadata.
+  A grammar that `tree-sitter generate` refuses, or for which Tree-sitter's
+  parser would not end, still builds with a warning and runs on the previous
+  engine (#876).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
   It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the

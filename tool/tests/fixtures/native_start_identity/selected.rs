@@ -10,17 +10,24 @@ use tree_sitter_language::LanguageFn;
 unsafe extern "C" {
     fn tree_sitter_reference_marked() -> *const ();
     fn tree_sitter_reference_sum() -> *const ();
+    fn tree_sitter_reference_one_kw() -> *const ();
+    fn tree_sitter_reference_many_kw() -> *const ();
+    fn tree_sitter_reference_seq_kw() -> *const ();
+    fn tree_sitter_reference_regex_kw() -> *const ();
+    fn tree_sitter_reference_named_kw() -> *const ();
 }
 
 enum Reference {
     Marked,
     Sum,
+    Keyword(unsafe extern "C" fn() -> *const ()),
 }
 
 fn reference(input: &str, grammar: Reference) -> tree_sitter::Tree {
     let entry = match grammar {
         Reference::Marked => tree_sitter_reference_marked,
         Reference::Sum => tree_sitter_reference_sum,
+        Reference::Keyword(entry) => entry,
     };
     // SAFETY: reference.rs statically compiles both generated parsers
     // against the matching runtime header and language function signature.
@@ -550,4 +557,49 @@ fn queries_select_aliased_fields_and_the_chosen_grouping() {
             assert_eq!(actual, adze_ranges, "Adze {input} {pattern}");
         }
     }
+}
+
+/// Tree-sitter tells where a keyword ends, also if the letters behind it would
+/// belong to the same word. Only a token that is a rule accepts them there.
+#[test]
+fn keywords_end_where_tree_sitter_ends_them() {
+    macro_rules! same_keywords {
+        ($($module:ident, $entry:ident, $joined:expr;)+) => {$(
+            use super::$module;
+            for source in ["if hello", "ifhello", "for hello", "forhello", "i hello", "ihello"] {
+                let other = reference(source, Reference::Keyword($entry));
+                let mut expected = Vec::new();
+                let mut pending = vec![other.root_node()];
+                while let Some(node) = pending.pop() {
+                    let facts = (node.is_error(), node.is_missing(), node.has_error());
+                    expected.push((node.kind(), node.byte_range(), facts));
+                    let children = (0..node.named_child_count()).rev();
+                    pending.extend(children.filter_map(|index| node.named_child(index)));
+                }
+                let document = $module::parse_document(source).unwrap();
+                let tree = Tree::from_document(Arc::new(language!($module)), &document);
+                let mut actual = Vec::new();
+                let mut pending = vec![tree.root_node()];
+                while let Some(node) = pending.pop() {
+                    let facts = (node.is_error(), node.is_missing(), node.has_error());
+                    actual.push((node.kind(), node.byte_range(), facts));
+                    let children = (0..node.named_child_count()).rev();
+                    pending.extend(children.filter_map(|index| node.named_child(index)));
+                }
+                assert_eq!(actual, expected, "{} {source:?}", stringify!($module));
+                let accepts = document.outcome() == ParseOutcome::Complete;
+                assert_eq!(accepts, !other.root_node().has_error());
+                if source == "ifhello" {
+                    assert_eq!(accepts, $joined, "{}", stringify!($module));
+                }
+            }
+        )+};
+    }
+    same_keywords!(
+        one_kw, tree_sitter_reference_one_kw, false;
+        many_kw, tree_sitter_reference_many_kw, false;
+        seq_kw, tree_sitter_reference_seq_kw, false;
+        regex_kw, tree_sitter_reference_regex_kw, false;
+        named_kw, tree_sitter_reference_named_kw, true;
+    );
 }
