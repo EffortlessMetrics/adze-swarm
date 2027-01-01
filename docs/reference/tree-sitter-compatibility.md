@@ -1,11 +1,13 @@
 # Tree-sitter Compatibility Reference
 
 This reference defines Adze's current Tree-sitter compatibility contract. It
-covers two related but separate surfaces:
+covers three related but separate surfaces:
 
 - generated `TSLanguage` table-format and decode invariants;
 - the `ts_compat` selected-tree adapter that projects from native Adze document
-  facts.
+  facts;
+- the [C functions of `adze-engine`](#the-c-functions-of-adze-engine), an
+  experimental crate that nothing else in Adze uses yet.
 
 Tree-sitter compatibility is an adapter surface. It does not define Adze's
 native parse truth. `AdzeDocument` remains the canonical parse product, and
@@ -506,7 +508,8 @@ These are not product claims yet:
 - alias-visible names in `Language::node_types_json()`;
 - parse-state metadata;
 - changed-range/incremental edit parity;
-- C ABI stability for arbitrary external consumers;
+- C ABI stability of generated languages and `ts_compat` for arbitrary external
+  consumers;
 - full imported grammar corpus compatibility;
 - raw GLR forest exposure through `ts_compat`.
 
@@ -524,6 +527,24 @@ switch without inspection. Before adopting it, check these boundaries:
   `ts_compat`;
 - diagnostics remain native `AdzeDocument` facts even when error and missing
   flags are projected onto compatibility nodes.
+
+### The C functions of `adze-engine`
+
+The crate [`adze-engine`](../../engine/README.md) exports the functions of
+`tree_sitter/api.h` from Tree-sitter 0.27.3 and can take the place of
+`libtree-sitter` in a program. It is **experimental**, and separate from
+`ts_compat` and from generated parsers.
+
+[`engine/parity`](../../engine/parity/tests/same_results.rs) compares it with the C
+library 0.27.3 for the JSON grammar: each node, its state and its flags, the
+neighbours of a node, changed ranges after edits, and the matches and mistakes of
+queries. Grammars with a scanner, keywords or conflicts are not covered there. Some
+broken Python files are known to get another tree (#875). There are no Wasm
+functions and no dot graphs.
+
+```bash
+cargo test --locked --manifest-path engine/parity/Cargo.toml
+```
 
 ### Proof commands
 

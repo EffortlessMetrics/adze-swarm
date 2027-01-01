@@ -500,6 +500,16 @@ created = "2026-12-14"
 linked_adr = "ADZE-ADR-0008"
 
 [[artifact]]
+id = "ADZE-ADR-0011"
+kind = "adr"
+path = "docs/adr/ADZE-ADR-0011-tree-sitter-engine-crate.md"
+status = "proposed"
+owner = "core-pipeline/engine"
+created = "2027-01-01"
+linked_spec = "ADZE-SPEC-0001"
+linked_adr = "ADZE-ADR-0002"
+
+[[artifact]]
 id = "plans/0.9.0/implementation-plan.md"
 kind = "implementation_plan"
 path = "plans/0.9.0/implementation-plan.md"

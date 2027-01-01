@@ -65,6 +65,10 @@ The decision uses the decoded table and the compiled features.
 - If the selected engine fails, the runtime reports the failure. It does
   not retry the input with another engine.
 
+The experimental [`adze-engine`](../../engine/README.md) stands beside these. It
+runs the tables of Tree-sitter grammars behind Tree-sitter's C functions, and no
+generated function selects it.
+
 The [engine reference](../reference/parser-engine-ownership.md) also covers
 synthetic tables without a generated lexer. For an ambiguous grammar, see
 [how to inspect the selected parse and its alternatives](../tutorials/glr-quickstart.md#ambiguity-walkthrough).

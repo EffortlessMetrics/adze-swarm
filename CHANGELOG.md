@@ -8,6 +8,11 @@ Changes for the release after 0.10.0.
 
 ### Added
 
+- The new experimental crate `adze-engine` runs the parsers that Tree-sitter
+  generates. It has the C functions of Tree-sitter 0.27.3 and can be linked in the
+  place of `libtree-sitter` with the feature `capi`. In this repository it is
+  compared with the C library for JSON only. No other crate uses it yet. See its
+  [README](./engine/README.md) (#876).
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
   ambiguity that a parse with the `glr` feature may keep, for text that you do
   not trust. Input over the limit returns `GlrStackLimit`. The default is
