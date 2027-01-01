@@ -124,17 +124,12 @@ pub(crate) struct Lists {
     must_restart: bool,
     /// Where no stretch may end.
     forbidden_ends: Vec<u32>,
-}
-
-/// Where a parse from the start would read the next token. C reads it in the
-/// state behind the last node, but if that came from the old tree, a parse from
-/// the start would still be in the state behind its last token.
-#[derive(Clone, Copy)]
-struct LexState {
-    /// The place on the stack that this is about.
-    position: u32,
-    state: TSStateId,
-    lex_state: TSStateId,
+    /// Nodes of the old tree that contain mistakes, and where they begin. C keeps
+    /// them. What a parse from the start makes of them can depend on the text
+    /// before them, so they are parsed again.
+    with_mistakes: Vec<(u32, Subtree)>,
+    /// One of those became another tree, so keep them all as C does.
+    keep_mistakes: bool,
 }
 
 /// The state of a version, and the one in which to read its next token.
@@ -175,9 +170,7 @@ pub struct TSParser {
     lists: Lists,
     /// See [`ts_parser_set_exact_reuse`].
     exact_reuse: bool,
-    lex_state: Option<LexState>,
-    /// The same for the place before a node that may become an extra.
-    extra_state: Option<LexState>,
+
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
     scanner_buffer: Box<[u8; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]>,
@@ -320,8 +313,7 @@ impl TSParser {
             reusable_node: ReusableNode::default(),
             lists: Lists::default(),
             exact_reuse: false,
-            lex_state: None,
-            extra_state: None,
+
             scanner: None,
             scanner_buffer: Box::new([0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]),
             accept_count: 0,
@@ -966,6 +958,32 @@ impl TSParser {
         ranges_intersect(&self.included_range_differences, first, start, end)
     }
 
+    /// Whether to parse a node again that C takes over.
+    fn can_differ(&self, tree: Subtree) -> bool {
+        !self.exact_reuse && (tree.error_cost() == 0 || !self.lists.keep_mistakes)
+    }
+
+    /// Remember a node with mistakes if C takes it over.
+    fn note_mistakes(&mut self, language: &Tables, state: TSStateId, position: u32, tree: Subtree) {
+        if tree.has_changes() || tree.is_error() || tree.is_missing() || tree.is_fragile() {
+            return;
+        }
+        let end = position.wrapping_add(tree.total_bytes());
+        let is_inside = (self.lists.with_mistakes.last())
+            .is_some_and(|(start, tree)| end <= start.wrapping_add(tree.total_bytes()));
+        let entry = language.table_entry(state, tree.leaf_symbol());
+        if !is_inside && Self::can_reuse_first_leaf(language, state, tree, entry) {
+            self.lists.with_mistakes.push((position, tree));
+        }
+    }
+
+    /// Whether the nodes of [`Self::note_mistakes`] are in the new tree as they
+    /// were, but for parse states.
+    fn has_same_mistakes(&self) -> bool {
+        let with_mistakes = &self.lists.with_mistakes;
+        (with_mistakes.iter()).all(|&(start, tree)| self.finished_tree.contains_like(start, tree))
+    }
+
     /// Whether the next node of the old tree, a part of a repetition, would be
     /// the same in a parse from the start.
     fn can_reuse_list(
@@ -1018,12 +1036,17 @@ impl TSParser {
     /// Whether the first token of a node would be the same if it was read in
     /// this state.
     fn can_reuse_leaf_in(language: &Tables, state: TSStateId, tree: Subtree) -> bool {
+        let symbol = tree.leaf_symbol();
+        if symbol == language.keyword_capture_token() {
+            // It can be a keyword that was no keyword at its place.
+            return tree.leaf_parse_state() == state && !first_leaf(tree).is_keyword();
+        }
         tree.leaf_parse_state() == state
             || Self::can_reuse_first_leaf(
                 language,
                 state,
                 tree,
-                language.table_entry(state, tree.leaf_symbol()),
+                language.table_entry(state, symbol),
             )
     }
 
@@ -1052,55 +1075,33 @@ impl TSParser {
         lex_state
     }
 
-    /// The state in which a parse from the start reads the next token, if that is
-    /// not the state of this version.
-    fn lex_state(&self, state: TSStateId, position: u32) -> Option<TSStateId> {
-        (self.lex_state)
-            .filter(|place| place.position == position && place.state == state)
-            .map(|place| place.lex_state)
-    }
-
     /// Whether what comes next depends on a node from the old tree.
     pub(crate) fn has_old_node_on_top(&self) -> bool {
-        self.lists.end_on_top.is_some() || self.lex_state.is_some()
+        self.lists.end_on_top.is_some() || self.stack.lex_state(0).is_some()
     }
 
-    /// Keep [`Self::lex_state`] up to date after a shift.
-    fn set_lex_state(
-        &mut self,
+    /// The state in which a parse from the start reads the token behind this
+    /// node, which is the next one to shift, if that is not the state of the
+    /// version.
+    fn lex_state_after(
+        &self,
         language: &Tables,
-        before: (TSStateId, u32),
-        next_state: TSStateId,
+        version: Version,
         tree: Subtree,
         is_extra: bool,
         did_reuse: bool,
-    ) {
-        let (state, position) = before;
+    ) -> Option<TSStateId> {
         let lex_state = if self.exact_reuse {
             None
         } else if is_extra {
             // The state stays as it was.
-            self.lex_state(state, position)
+            self.stack.lex_state(version)
         } else if did_reuse && tree.child_count() > 0 {
-            state_after_last_leaf(language, state, tree)
+            state_after_last_leaf(language, self.stack.state(version), tree)
         } else {
             None
         };
-        // This may be the first token of an extra that has parts.
-        if !is_extra && let Some(lex_state) = self.lex_state(state, position) {
-            self.extra_state = Some(LexState {
-                position,
-                state,
-                lex_state,
-            });
-        }
-        self.lex_state = lex_state
-            .filter(|&state| language.lex_mode(state).lex_state != NO_LEX_STATE)
-            .map(|lex_state| LexState {
-                position: position.wrapping_add(tree.total_bytes()),
-                state: next_state,
-                lex_state,
-            });
+        lex_state.filter(|&state| language.lex_mode(state).lex_state != NO_LEX_STATE)
     }
 
     /// `ts_parser__reuse_node`.
@@ -1167,16 +1168,19 @@ impl TSParser {
                 "is_error"
             } else if tree.is_missing() {
                 "is_missing"
-            } else if tree.is_fragile()
-                || !self.exact_reuse && tree.is_rival() && tree.error_cost() == 0
-            {
+            } else if tree.is_fragile() || tree.is_rival() && self.can_differ(tree) {
                 "is_fragile"
             } else if self.has_range_difference(byte_offset, range_end) {
                 "contains_different_included_range"
+            } else if tree.error_cost() > 0 && self.can_differ(tree) {
+                "has_mistakes"
             } else {
                 ""
             };
             if !reason.is_empty() {
+                if !self.exact_reuse && tree.error_cost() > 0 {
+                    self.note_mistakes(language, *state, position, tree);
+                }
                 log!(self, "cant_reuse_node_{reason} tree:{}", name());
                 let did_descend = self.reusable_node.descend();
                 if !did_descend {
@@ -1385,23 +1389,18 @@ impl TSParser {
             fragile,
             lookahead.is_null(),
         );
-        if parent.is_extra
-            && let Some(place) = self.extra_state.take()
-            && place.position == self.stack.place(below).0.bytes
-            && place.state == parent.state
-            && !self.exact_reuse
-        {
-            // A parse from the start is still in the state behind the last
-            // token.
+        let mut lex_state = None;
+        if parent.is_extra && !self.exact_reuse {
+            lex_state = Some(self.stack.lex_state_below(below)).filter(|&state| state != 0);
             // SAFETY: the node is new, and the lock is held.
             let header = unsafe { parent.tree.header_mut() };
-            if header.parse_state != STATE_NONE {
-                header.parse_state = place.lex_state;
+            if let Some(state) = lex_state
+                && header.parse_state != STATE_NONE
+            {
+                // A parse from the start is still in the state behind the last
+                // token.
+                header.parse_state = state;
             }
-            self.lex_state = Some(LexState {
-                position: parent.end.bytes,
-                ..place
-            });
         }
         let next_state = parent.state;
         // Extras on top stay on the stack.
@@ -1416,6 +1415,7 @@ impl TSParser {
         }
         let entries = &entries[first..];
         if !(self.stack).put_node(new_version, below, entries, version, arena) {
+            self.stack.set_lex_state(new_version, lex_state);
             return Reduced::Done(new_version, next_state);
         }
         if is_only_action {
@@ -1980,10 +1980,12 @@ impl TSParser {
             .forbidden_ends
             .extend(self.lists.end_on_top.take());
         self.lists.is_on = self.lists.forbidden_ends.len() <= MAX_RESTARTS;
-        self.lex_state = None;
-        self.extra_state = None;
         self.stack.clear(self.lexer.hold.get());
+        std::mem::take(&mut self.finished_tree).release(self.lexer.hold.get());
+        self.lists.with_mistakes.clear();
         self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
+        self.balance_stack.clear();
+        self.accept_count = 0;
         self.has_error = false;
         self.reusable_node.reset(self.old_tree);
     }
@@ -2002,7 +2004,7 @@ impl TSParser {
         let mut lookahead = Subtree::NULL;
         let mut states = States {
             state,
-            lex_state: self.lex_state(state, position).unwrap_or(state),
+            lex_state: self.stack.lex_state(version).unwrap_or(state),
         };
         if allow_node_reuse {
             lookahead = self.reuse_node(
@@ -2114,11 +2116,7 @@ impl TSParser {
                 && !self.exact_reuse
                 && !matches!(action_of(entry.as_slice()), Action::Shift { .. })
             {
-                let mut leaf = lookahead;
-                while let Some(&child) = leaf.children().first() {
-                    leaf = child;
-                }
-                self.set_cached_token(position, last_external_token, leaf);
+                self.set_cached_token(position, last_external_token, first_leaf(lookahead));
             }
             let mut did_reduce = false;
             let mut last_reduction_version = None;
@@ -2141,7 +2139,7 @@ impl TSParser {
                         let mut is_extra = shift.extra;
                         if lookahead.child_count() > 0 {
                             let extra_state = (lookahead.is_extra() && !self.exact_reuse)
-                                .then(|| self.lex_state(state, position));
+                                .then(|| self.stack.lex_state(version));
                             let node_state = extra_state.flatten().unwrap_or(state);
                             lookahead = self.breakdown_lookahead(language, lookahead, node_state);
                             next_state = language.next_state(state, lookahead.symbol());
@@ -2151,15 +2149,10 @@ impl TSParser {
                             self.lists.end_on_top = (self.lists.is_on && lookahead.is_list())
                                 .then(|| position.wrapping_add(lookahead.total_bytes()));
                         }
-                        self.set_lex_state(
-                            language,
-                            (state, position),
-                            next_state,
-                            lookahead,
-                            is_extra,
-                            did_reuse,
-                        );
-                        self.shift(version, next_state, lookahead, shift.extra);
+                        let lex_state =
+                            self.lex_state_after(language, version, lookahead, is_extra, did_reuse);
+                        self.shift(version, next_state, lookahead, is_extra);
+                        self.stack.set_lex_state(version, lex_state);
                         if did_reuse {
                             self.reusable_node.advance();
                         }
@@ -2284,13 +2277,10 @@ impl TSParser {
         lookahead: &mut Subtree,
     ) -> Option<TableEntry> {
         let word = language.keyword_capture_token();
-        let mut leaf = *lookahead;
-        if leaf.is_null() {
+        if lookahead.is_null() {
             return None;
         }
-        while let Some(&child) = leaf.children().first() {
-            leaf = child;
-        }
+        let leaf = first_leaf(*lookahead);
         if !leaf.is_keyword()
             || leaf.symbol() == word
             || language.is_reserved_word(state, leaf.symbol())
@@ -2457,8 +2447,6 @@ impl TSParser {
         self.destroy_scanner();
         self.reusable_node.clear();
         self.lists = Lists::default();
-        self.lex_state = None;
-        self.extra_state = None;
         self.lexer.reset(Length::ZERO);
         let arena = self.lexer.hold.get();
         self.stack.clear(arena);
@@ -2498,6 +2486,25 @@ impl TSParser {
         while self.lists.must_restart {
             self.restart();
             result = self.run(language);
+        }
+        if result.is_ok() && !self.has_same_mistakes() {
+            // Something looks different now that C would keep. Do as C, and take
+            // the first tree only if all looks the same after all.
+            let first = std::mem::take(&mut self.finished_tree);
+            self.lists.keep_mistakes = true;
+            self.restart();
+            result = self.run(language);
+            while self.lists.must_restart {
+                self.restart();
+                result = self.run(language);
+            }
+            let is_like = result.is_ok() && first.is_like(self.finished_tree);
+            let arena = self.lexer.hold.get();
+            if is_like {
+                std::mem::replace(&mut self.finished_tree, first).release(arena);
+            } else {
+                first.release(arena);
+            }
         }
         self.lexer.clear_input();
         self.lexer.hold.unlock();
@@ -2694,6 +2701,15 @@ fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
         }
         tree = grandchild;
     }
+}
+
+/// The first token of a node.
+fn first_leaf(tree: Subtree) -> Subtree {
+    let mut leaf = tree;
+    while let Some(&child) = leaf.children().first() {
+        leaf = child;
+    }
+    leaf
 }
 
 /// The state behind the last token of a node that the parser put into a stack

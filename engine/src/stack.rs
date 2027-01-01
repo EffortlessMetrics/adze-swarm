@@ -86,6 +86,11 @@ struct Node {
     dynamic_precedence: i32,
     link_count: u16,
     state: TSStateId,
+    /// Where a parse from the start would read the next token, if that is not
+    /// `state`, or zero. C reads it in `state`. But if the last node came from the
+    /// old tree, a parse from the start would still be in the state behind its
+    /// last token.
+    lex_state: TSStateId,
     /// Most nodes never need it. It stays for the next use of the node.
     more: Option<Box<MoreLinks>>,
 }
@@ -102,6 +107,7 @@ impl Node {
         self.dynamic_precedence = sums.dynamic_precedence;
         self.link_count = u16::from(link.node != NONE);
         self.state = state;
+        self.lex_state = 0;
     }
 
     /// Whether two nodes can be merged, apart from the external scanner.
@@ -484,6 +490,7 @@ impl Stack {
                 node_count: 0,
                 dynamic_precedence: 0,
                 link_count: 0,
+                lex_state: 0,
                 state: 0,
                 more: None,
             });
@@ -964,6 +971,22 @@ impl Stack {
         let head = &mut self.heads[version];
         head.node_count_at_last_error = head.node_count_at_last_error.min(count);
         count - head.node_count_at_last_error
+    }
+
+    /// See [`Node::lex_state`].
+    #[inline]
+    pub(crate) fn lex_state(&self, version: Version) -> Option<TSStateId> {
+        Some(self.top(version).lex_state).filter(|&state| state != 0)
+    }
+
+    pub(crate) fn set_lex_state(&mut self, version: Version, state: Option<TSStateId>) {
+        let index = self.known_index(self.heads[version].node);
+        self.nodes[index].lex_state = state.unwrap_or(0);
+    }
+
+    /// [`Node::lex_state`] of the node that [`Self::linear_entries`] found.
+    pub(crate) fn lex_state_below(&self, below: u32) -> TSStateId {
+        self.nodes[self.known_index(below)].lex_state
     }
 
     /// Note that there were other versions when the first token of the subtree
