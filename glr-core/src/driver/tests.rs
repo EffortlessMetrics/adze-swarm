@@ -695,6 +695,9 @@ fn a_lone_quote_is_found_on_its_own_line_only() {
         ("a', 'b')", Some(2)),
         ("a', \"b')", Some(5)),
         ("a)\n'", None),
+        ("a\\', b'", Some(7)),
+        ("a\\', b", None),
+        ("a\\\\', b", Some(4)),
         ("", None),
     ] {
         assert_eq!(after_lone_quote(line.as_bytes(), 0), end, "{line}");

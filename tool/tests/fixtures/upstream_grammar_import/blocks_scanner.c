@@ -4,8 +4,8 @@
 
 enum { NEWLINE, INDENT, DEDENT, CLOSE };
 typedef struct {
-  char depth;
-  char widths[31];
+  unsigned char depth;
+  unsigned char widths[31];
 } Blocks;
 
 void *tree_sitter_blocks_external_scanner_create(void) { return calloc(1, sizeof(Blocks)); }
@@ -39,9 +39,10 @@ bool tree_sitter_blocks_external_scanner_scan(void *payload, TSLexer *lexer, con
     }
   }
   if (!line_end) return false;
-  int top = blocks->widths[(int)blocks->depth];
+  if (width > 255) width = 255;
+  int top = blocks->widths[blocks->depth];
   if (valid[INDENT] && width > top && blocks->depth < 30) {
-    blocks->widths[(int)++blocks->depth] = (char)width;
+    blocks->widths[++blocks->depth] = (unsigned char)width;
     lexer->result_symbol = INDENT;
     return true;
   }

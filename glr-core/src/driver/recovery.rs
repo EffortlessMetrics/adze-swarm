@@ -487,8 +487,10 @@ where
                     .trim_start_matches([' ', '\t'])
                     .starts_with(['\r', '\n']))
                 && std::str::from_utf8(FREE_WORDS).is_ok_and(|words| {
-                    u16::try_from(token.kind)
-                        .is_ok_and(|kind| self.reads_whole(SymbolId(kind), words, mode))
+                    u16::try_from(token.kind).is_ok_and(|kind| {
+                        let symbol = SymbolId(kind);
+                        !driver.declared_extra(symbol) && self.reads_whole(symbol, words, mode)
+                    })
                 })
         })
     }
@@ -2038,10 +2040,18 @@ pub fn after_lone_quote(source: &[u8], start: usize) -> Option<usize> {
     if line.len() == LONGEST_LINE {
         return None;
     }
+    // A quote behind a backslash ends nothing.
+    let mut escaped = false;
+    let quotes = line.iter().enumerate().filter(|&(_, &byte)| {
+        let plain = !escaped;
+        escaped = plain && byte == b'\\';
+        plain && matches!(byte, b'"' | b'\'' | b'`')
+    });
+    let quotes: Vec<_> = quotes.map(|(at, &byte)| (at, byte)).collect();
     let lone = |quote: u8| {
-        let count = line.iter().filter(|&&byte| byte == quote).count();
-        let first = line.iter().position(|&byte| byte == quote);
-        first.filter(|_| count % 2 == 1)
+        let mut places = quotes.iter().filter(|&&(_, byte)| byte == quote);
+        let first = places.next().map(|&(at, _)| at);
+        first.filter(|_| places.count() % 2 == 0)
     };
     let first = [b'"', b'\'', b'`'].into_iter().filter_map(lone).min()?;
     Some(start + first + 1)

@@ -38,7 +38,13 @@ pub(super) fn token_name(pattern: &str) -> Option<&'static str> {
 fn exact_name(pattern: &str) -> Option<&'static str> {
     match pattern {
         r"\d+" | r"\d" | "[0-9]+" | "[0-9]" => Some("number"),
-        "[a-zA-Z_][a-zA-Z0-9_]+" | "[a-z]+" | "[a-z_]+" => Some("identifier"),
+        "[a-zA-Z_][a-zA-Z0-9_]+"
+        | "[a-z]+"
+        | "[a-z_]+"
+        | "[a-zA-Z]+"
+        | "[A-Za-z]+"
+        | "[a-zA-Z_]+"
+        | "[A-Za-z_]+" => Some("identifier"),
         r"\s+" | r"\s" => Some("whitespace"),
         r"\n" | r"\n+" | r"\r?\n" | r"(\r?\n)+" | r"\r\n|\n" | r"[\r\n]+" | r"[\r\n]" => {
             Some("newline")
@@ -164,6 +170,10 @@ fn number_form(part: &str) -> Option<NumberForm> {
             '?' | '*' | '+' | '|' => continue,
             _ => return None,
         };
+        // `5e` is no number.
+        if previous == Some(Item::Exponent) && item != Item::Digits {
+            return None;
+        }
         match (item, previous) {
             (Item::Digits | Item::Point, _) => {}
             (Item::Separator | Item::Exponent, Some(_)) => {}
@@ -185,7 +195,7 @@ fn number_form(part: &str) -> Option<NumberForm> {
         }
         previous = Some(item);
     }
-    (previous.is_some() && points <= 1).then_some(form)
+    (previous.is_some_and(|last| last != Item::Exponent) && points <= 1).then_some(form)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,6 +320,7 @@ mod tests {
             Some("identifier"),
             &[
                 "[a-zA-Z_][a-zA-Z0-9_]*",
+                "[a-zA-Z_]+",
                 "[A-Za-z_][A-Za-z0-9_]*",
                 r"[a-zA-Z_]\w*",
                 r"[_a-zA-Z$][\da-zA-Z_$]*",
@@ -334,6 +345,8 @@ mod tests {
                 r"\d+\.\d+\.\d+",
                 r"\d+(\.\d+)*",
                 r"\d+px",
+                r"\d+e",
+                r"\d+e_",
                 r"[-+*/]",
                 r"-?",
                 "_+",

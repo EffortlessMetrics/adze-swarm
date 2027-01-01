@@ -232,7 +232,7 @@ mod tests {
             let visible = match message.strip_prefix(found) {
                 // A bare `:` would read as part of the sentence, so the heading
                 // quotes it.
-                _ if diagnostic.expected == [":"] => {
+                _ if found == "end of input" && diagnostic.expected == [":"] => {
                     r#"unexpected end of input, expected one of: ":" at "#.to_owned()
                 }
                 Some(rest) if found == "end of input" => {
