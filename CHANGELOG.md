@@ -222,6 +222,8 @@ Changes for the release after 0.10.0.
 - A supertype in a query, such as `(expression) @e` or
   `(type/identifier) @t`, selects a node only where the grammar reads it as that
   supertype. It selected every node of the kinds that the supertype lists (#876).
+- `adze::parser_v4::Parser` creates a registered scanner for each parse. It kept
+  one for all its parses, so state from one text reached the next (#879).
 - A query pattern with a field finds its nodes in imported grammars where
   several forms of a rule fit the same children, or where a field holds a
   supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
