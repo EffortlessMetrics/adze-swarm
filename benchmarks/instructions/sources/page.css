@@ -1,0 +1,70 @@
+/* A small site with the constructs that most style sheets use. */
+@import url("reset.css") screen;
+
+:root {
+  --accent: #0a7ea4;
+  --gap: 1.25rem;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 400 16px/1.5 "Helvetica Neue", Arial, sans-serif;
+  color: #222;
+  background: #fff url("images/paper.png") repeat-x top left;
+}
+
+header.site > nav ul li a:hover,
+header.site > nav ul li a:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+header.site {
+  display: flex;
+  justify-content: space-between;
+  padding: calc(var(--gap) * 2) 5%;
+  box-shadow: var(--shadow);
+  transition: background-color 0.2s ease-in-out, transform 150ms linear;
+}
+
+#content article:not(.draft):nth-child(2n + 1) {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--gap, 1rem);
+  margin: -1px auto 0;
+}
+
+a[href^="https://"]::after { content: "\2197"; font-size: .8em; }
+input[type=text], textarea[disabled] { border: 1px solid #ccc !important; }
+
+.button {
+  background-image: linear-gradient(to bottom, #fafafa 0%, #e6e6e6 100%);
+  border-radius: 4px;
+}
+.button + .button { margin-left: 0.5em; }
+.button ~ .note { opacity: 0.75; }
+
+@media screen and (max-width: 640px) {
+  header.site { flex-direction: column; }
+  #content { padding: 0 1rem; }
+  .sidebar, .advert { display: none; }
+}
+
+@supports (display: grid) {
+  #content { display: grid; }
+}
+
+@keyframes fade {
+  from { opacity: 0; transform: translateY(10px); }
+  50% { opacity: 0.6; }
+  to { opacity: 1; transform: none; }
+}
+
+@font-face {
+  font-family: "Icons";
+  src: url("icons.woff2") format("woff2"), url("icons.woff") format("woff");
+}
+
+footer p:last-child { margin: 0; color: rgb(120, 120, 120); }

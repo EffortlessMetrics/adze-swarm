@@ -213,7 +213,7 @@ fn build_table(
                 && steps.agree_from(left.production_id, right.production_id, position)
         });
     }
-    let collection = CanonicalCollection::build(
+    let mut collection = CanonicalCollection::build(
         &indexed_rules,
         first_follow,
         Some(augmented_start),
@@ -280,6 +280,8 @@ fn build_table(
             resolve_by_rule_level(conflict, *symbol, cell, &prec_tables, &parts);
         }
     })?;
+    // The rows hold everything that depends on a lookahead.
+    collection.forget_lookaheads();
 
     let externals = ext_tokens.iter().copied().collect();
     let merger = Merger {

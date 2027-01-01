@@ -751,6 +751,28 @@ review_after = "2027-05-27"
 expires = "2027-06-27"
 
 [[lane]]
+id = "instruction-counts"
+workflow = ".github/workflows/instruction-counts.yml"
+job = "count"
+display_name = "Advisory / Instruction Counts"
+kind = "performance"
+tier = "advisory"
+default_pr = false
+blocking = false
+runner = "ubuntu_latest"
+base_lem = 6
+owner = "core/perf"
+intent = "Compare the instructions of five parses on both engines with the recorded counts (#869)."
+failure_mode = "A change makes parsing slower and nobody notices."
+proof_obligation = "python3 scripts/count-parse-instructions.py."
+evidence = ["job summary", "instruction-counts-<run id>-<attempt> artifact: report.md and expected.json"]
+allowed_triggers = ["push", "workflow_dispatch"]
+routing_note = "Runs after a merge to main that touches the parser, its generators or the counter."
+duplicate_of = []
+review_after = "2027-04-01"
+expires = "2027-07-01"
+
+[[lane]]
 id = "generated-replay"
 workflow = ".github/workflows/generated-replay.yml"
 job = "replay"

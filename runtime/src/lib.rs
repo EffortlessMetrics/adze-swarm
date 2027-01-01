@@ -18,26 +18,31 @@
     reason = "recursive parser helpers keep method receivers for cohesive state-oriented implementation"
 )] // Recursive algorithms in parsers
 
-//! Adze generates a parser from an annotated Rust module.
+//! Write a grammar as Rust types, and get a parser that returns those types.
 //!
-//! Use `grammar::parse` for a typed Rust value. With the default `pure-rust`
-//! backend, use `grammar::parse_document` for the source, syntax tree, byte
-//! ranges and diagnostics. These functions live in your grammar module.
-//! The runtime crate supplies their shared types.
+//! Annotate a Rust module with `#[adze::grammar]`. Cargo generates its parser
+//! at build time. Then use `grammar::parse` for a typed Rust value. With the
+//! default `pure-rust` backend, use `grammar::parse_document` for the source,
+//! syntax tree, byte ranges and diagnostics. These functions live in your
+//! grammar module. The runtime crate supplies their shared types.
 //!
-//! # Calling a generated grammar
+//! # Starting a project
 //!
-//! With the CLI built from the same checkout, try the starter's parser
-//! in a POSIX shell. Use a directory where `calc` does not exist yet.
+//! The `adze-cli` package creates a project with a grammar and tests. Use a
+//! directory where `calc` does not exist yet.
 //!
 //! ```sh
-//! adze init calc && (cd ./calc && cargo run --example parse -- "1 + 2 * 3")
+//! cargo install adze-cli --locked
+//! adze init calc
+//! cd ./calc
+//! cargo run --example parse -- "1 + 2 * 3"
 //! ```
 //!
 //! The result is `Add(Number(1), (), Mul(Number(2), (), Number(3)))`.
 //! In your own Rust code, call `calc::grammar::parse("42")` for a number
 //! or `calc::grammar::parse_document("42")` to inspect the syntax. See the
-//! crate README for a complete `examples/inspect.rs` you can run in `calc`.
+//! [crate README](https://crates.io/crates/adze) for the grammar and a complete
+//! `examples/inspect.rs` you can run in `calc`.
 //!
 //! Check the outcome and diagnostics before using a document. A recovered
 //! tree can contain errors, and a syntactically complete number can still
@@ -60,10 +65,31 @@
 //!
 //! # Adding a grammar to an existing crate
 //!
-//! Add `adze` as a dependency and `adze-tool` as a build dependency. Forward
-//! your crate's default `pure-rust` feature to `adze/pure-rust`. In `build.rs`,
-//! call `adze_tool::build_parsers(std::path::Path::new("src/lib.rs"))` so Cargo
-//! generates the files used by `#[adze::grammar]`.
+//! Add `adze` as a dependency and `adze-tool` as a build dependency, and
+//! forward your crate's default `pure-rust` feature:
+//!
+//! ```toml
+//! [dependencies]
+//! adze = "0.10.0"
+//!
+//! [build-dependencies]
+//! adze-tool = "0.10.0"
+//!
+//! [features]
+//! default = ["pure-rust"]
+//! pure-rust = ["adze/pure-rust"]
+//! ```
+//!
+//! In `build.rs`, name the file that holds your grammar. Cargo then generates
+//! the files used by `#[adze::grammar]`.
+//!
+//! ```ignore
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+//!     adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
+//!     Ok(())
+//! }
+//! ```
 //!
 //! # Public entry points and features
 //!
@@ -2318,15 +2344,6 @@ pub mod errors {
         }
     }
 
-    pub(crate) fn needs_quoted_names(expected: &[String]) -> bool {
-        expected.iter().any(|name| {
-            name.is_empty()
-                || name.trim() != name
-                || name.contains(',')
-                || name.chars().any(char::is_control)
-        })
-    }
-
     impl ParseError {
         fn summary(&self) -> String {
             if self.expected.is_empty() {
@@ -2349,17 +2366,7 @@ pub mod errors {
                 ParseErrorReason::UnexpectedEof => self.reason.to_string(),
                 _ => return self.reason.to_string(),
             };
-            // Keep ordinary names readable. Quote the entire list if a name
-            // could be mistaken for a separator or disappear in the output.
-            let names = if needs_quoted_names(&self.expected) {
-                self.expected
-                    .iter()
-                    .map(|name| format!("{name:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            } else {
-                joined
-            };
+            let names = crate::diagnostic_format::expected_list(&self.expected);
             format!("{unexpected}, expected one of: {names}")
         }
 

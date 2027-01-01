@@ -383,7 +383,6 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
         "-",
         r"/(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/",
         name,
-        r"/\n/",
         "False",
         "None",
         "True",
@@ -391,6 +390,7 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
         "break",
         "continue",
         "import",
+        "newline",
         "not",
         "pass",
         "return",
@@ -398,8 +398,8 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
         "{",
     ];
     let after_name = vec![
-        "!=", "%", "(", "*", "**", "+", "-", ".", "/", r"/\n/", ";", "<", "=", "==", ">", "[",
-        "and", "or",
+        "!=", "%", "(", "*", "**", "+", "-", ".", "/", ";", "<", "=", "==", ">", "[", "and",
+        "newline", "or",
     ];
     for (source, at, outcome, expected, missing) in [
         // Grammar extras cannot satisfy a missing parameter or close token.

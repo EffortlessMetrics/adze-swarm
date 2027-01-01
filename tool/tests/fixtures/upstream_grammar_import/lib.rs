@@ -36,6 +36,8 @@ imported!(
     forked_breaks,
     "/grammar_forked_breaks/parser_forked_breaks.rs"
 );
+imported!(tails, "/grammar_tails/parser_tails.rs");
+imported!(forked_tails, "/grammar_forked_tails/parser_forked_tails.rs");
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
@@ -45,6 +47,11 @@ imported!(notes, "/grammar_notes/parser_notes.rs");
 imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
+imported!(blocks, "/grammar_blocks/parser_blocks.rs");
+imported!(
+    forked_blocks,
+    "/grammar_forked_blocks/parser_forked_blocks.rs"
+);
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(reserved, "/grammar_reserved/parser_reserved.rs");
 imported!(queried, "/grammar_queried/parser_queried.rs");
@@ -75,8 +82,12 @@ unsafe extern "C" {
     fn tree_sitter_strays() -> *const ();
     fn tree_sitter_calls() -> *const ();
     fn tree_sitter_bounds() -> *const ();
+    fn tree_sitter_blocks() -> *const ();
+    fn tree_sitter_forked_blocks() -> *const ();
     fn tree_sitter_breaks() -> *const ();
     fn tree_sitter_forked_breaks() -> *const ();
+    fn tree_sitter_tails() -> *const ();
+    fn tree_sitter_forked_tails() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
@@ -556,6 +567,72 @@ fn a_field_is_found_where_several_forms_fit_the_children() {
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
+/// The generator once listed the parts of the hidden rule as the field, and the
+/// runtime then refused every text in the language.
+#[test]
+fn a_field_can_hold_a_hidden_rule_under_an_alias() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    same!(queried, QUERIED, source);
+    let patterns = [
+        "(step from: (pair) @f to: (name) @t)",
+        "(step from: (pair _ @n (list) @l))",
+        "(step from: (_) @f)",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// A supertype is not shown, so its fields are those of the node around it.
+#[test]
+fn a_query_finds_the_fields_inside_a_supertype() {
+    let source = "unit 1; unit a;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = [
+        "(unit size: (number) @s)",
+        "(unit label: (_) @l)",
+        "(unit !size) @u",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+    assert!(compile_query_for_document("(unit from: (_) @f)", &document).is_err());
+}
+
+/// The label of a child tells which form of the rule it belongs to.
+#[test]
+fn a_supertype_follows_the_field_of_the_child() {
+    let source = "pick a; pick 1; pick b.c;";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(value) @v", "(pick (value) @v)", "(pick key: (_) @k)"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// No node has the root among its children, but the top of a query sees it.
+#[test]
+fn a_group_can_hold_the_root() {
+    for source in ["", "# one\na = b;"] {
+        let document = queried::parse_document(source).unwrap();
+        let patterns = [
+            "(source)+ @s",
+            "((comment)* @c . (source) @s)",
+            "((source) @s . (comment)* @c)",
+            // No text equals one of no values, not even the empty one.
+            "((source) @s (#not-any-of? @s))",
+        ];
+        same_captures(&document, QUERIED, source, &patterns);
+    }
+}
+
+/// Tree-sitter shows no node for a hidden token, so its field selects nothing.
+#[test]
+fn a_field_on_a_hidden_token_selects_nothing() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    for pattern in ["(step end: _ @e)", "(step end: (_) @e)"] {
+        assert!(reference_captures(QUERIED, source, pattern).is_empty());
+        assert!(captures(&document, pattern).is_empty(), "{pattern}");
+    }
+    same_captures(&document, QUERIED, source, &["(step _ @n)"]);
+}
+
 /// The schema lists a supertype, and not what else can stand for it.
 #[test]
 fn documents_with_every_form_of_a_supertype_pass_their_checks() {
@@ -604,6 +681,79 @@ fn a_quoted_token_can_be_the_name_of_an_alias() {
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
+/// Published highlight, tag and local files use each of these forms.
+#[test]
+fn queries_read_the_syntax_of_published_files() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        // A field that must be absent.
+        "(entry !name) @e",
+        "(entry !name value: (_) @v) @e",
+        "(define name: (name) @n !kind) @e",
+        // Several captures, and groups around one pattern.
+        "(name) @a @b",
+        "(entry name: (name) @a @b @c)",
+        "((name)) @a",
+        "(entry (\"=\") @e)",
+        "(entry name: ((name) @n (#eq? @n \"a\")))",
+        // Siblings.
+        "((comment)* @doc . (define name: (name) @name) @def)",
+        "((comment)+ @doc . (define name: (name) @name) @def)",
+        "((comment) @doc . (define) @def)",
+        "((define) @a (entry) @b)",
+        "((comment)? @doc . [(define name: (name) @n) (entry name: (name) @n)] @def)",
+        "(list ((value) @a . \",\" . (value) @b))",
+        "((define) @a . (define) @b) @c",
+        "name: (name) @n",
+        "value: (number) @v",
+        "(entry name: ((name) @n .))",
+        "(list ((number) @r .))",
+        "(comment)+ @c",
+        "((comment)+ @c)",
+        // Predicates.
+        "((name) @n (#is-not? local) (#set! a.b c) (#set! \"x\" \"y\") (#set! p))",
+        "((name) @n (#strip! @n \"a\") (#lua-match? @n \"^a\"))",
+        "((name) @n (#not-any-of? @n \"a\" \"b\"))",
+        "((name) @n (#any-of? @n a b))",
+        "((name) @n (#eq? @n a))",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    let source = "a = b; def c d; ) $f(1);";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(ERROR) @e", "[(ERROR) (name)] @e"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// A name is a value or a target in some places only.
+#[test]
+fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        "(value) @v",
+        "(target) @v",
+        "(value/number) @v",
+        "(target/name) @v",
+        "(entry value: (target/name) @v)",
+        "(loop name: (target/name) @v)",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    // A grammar with conflicts, where the document keeps every hidden rule.
+    let source = "let a, b: T = c\nd.e = f(g)\nnew U { h: i }\n";
+    let document = features::parse_document(source).unwrap();
+    let patterns = [
+        "(expression/identifier) @e",
+        "(expression/selector) @e",
+        "(expression) @e",
+        "(assignment right: (expression/call_expression) @c)",
+        "[(expression/identifier) (type_name)] @e",
+    ];
+    same_captures(&document, FEATURES, source, &patterns[..1]);
+    same_captures(&document, FEATURES, source, &patterns[2..]);
+    assert!(captures(&document, patterns[1]).is_empty());
+}
+
 #[test]
 fn a_query_can_name_a_comment_inside_a_node() {
     let source = "[1, /* a */ /* b */ 2, 3 /* c */]\n// end\n";
@@ -623,6 +773,21 @@ fn a_query_can_name_a_comment_inside_a_node() {
     for pattern in ["(pair value: (comment) @c)", "(comment (comment) @c)"] {
         let refused = compile_query_for_document(pattern, &document);
         assert!(refused.is_err(), "{pattern}");
+    }
+}
+
+/// A comment that is a rule with parts stands anywhere too, for both engines.
+#[test]
+fn a_query_can_name_a_comment_with_parts() {
+    let source = "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i";
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+    for (document, language) in [
+        (comments::parse_document(source).unwrap(), plain),
+        (forked_comments::parse_document(source).unwrap(), forked),
+    ] {
+        let patterns = ["(source (line) @c)", "(source [(line) (block) (long)] @c)"];
+        same_captures(&document, language, source, &patterns);
     }
 }
 
@@ -1210,12 +1375,13 @@ fn edit_everywhere(
     parser.set_language(language).unwrap();
     let first = parser.parse_string_with_tree(old, None).root.unwrap();
     let mut edits = Vec::new();
-    for at in 0..=old.len() {
+    for at in (0..=old.len()).filter(|&at| old.is_char_boundary(at)) {
+        let (before, after) = old.split_at(at);
         for typed in typed {
-            edits.push(format!("{}{typed}{}", &old[..at], &old[at..]));
+            edits.push(format!("{before}{typed}{after}"));
         }
-        if at < old.len() {
-            edits.push(format!("{}{}", &old[..at], &old[at + 1..]));
+        if let Some(next) = after.chars().next() {
+            edits.push(format!("{before}{}", &after[next.len_utf8()..]));
         }
     }
     for new in edits {
@@ -1646,6 +1812,20 @@ fn a_comment_can_begin_behind_the_blanks_of_another() {
     );
 }
 
+/// No token follows, so all of the white space is skipped. Searching the rest
+/// of it again after each character took minutes here.
+#[test]
+fn trailing_white_space_takes_linear_time() {
+    let started = std::time::Instant::now();
+    let spaces = format!("a{}", " ".repeat(100_000));
+    let document = shell::parse_document(&spaces).unwrap();
+    assert!(document.diagnostics().is_empty());
+    let lines = format!("a{}", "\n".repeat(100_000));
+    let document = readings::parse_document(&lines).unwrap();
+    assert!(document.diagnostics().is_empty());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
 /// The scanner would end the statement with the rest of the text.
 #[test]
 fn a_stray_token_does_not_hide_the_rest() {
@@ -1656,6 +1836,16 @@ fn a_stray_token_does_not_hide_the_rest() {
     for source in ["a )\nb", "a (b) ) c", "(a ( b\nc"] {
         let document = strays::parse_document(source).unwrap();
         assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
+/// The tree does not show the white space or the byte order mark before its
+/// root, but an edit there still changes what follows.
+#[test]
+fn an_edit_in_front_of_the_root_is_read() {
+    let typed = ["1 ", " ", "\n", "\u{feff}", "\u{feff}2", "]"];
+    for old in ["\n\n[1]\n{}", " 1 2", "[1]", "\u{feff}3 4", "\u{feff}\n3"] {
+        edit_everywhere(&json::LANGUAGE, old, &typed, |_| {});
     }
 }
 
@@ -1766,6 +1956,37 @@ fn a_reading_asks_the_scanner_again_after_a_reduction() {
 }
 
 #[test]
+fn a_scanner_token_behind_an_empty_one_waits_for_it() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_tails) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_tails) };
+            same!(tails, plain, $($source),+);
+            same!(forked_tails, forked, $($source),+);
+        };
+    }
+    both!(
+        "a: b;\nEND\nrest\n= rest\n",
+        "a: b;\nEND\n\n= note\nrest\n",
+        "a: b;\nEND\n= note\n= note\n\n# rest",
+        "a: b; = note\nEND line\n= rest",
+        "a: b;\nEND # line\n\n# rest",
+        "a: b;\nEND\n\n# rest\n",
+        "END\n",
+        "END",
+        "END\n= note",
+    );
+    // The scanner also reads bytes that are no text.
+    let mut parser = adze::pure_parser::Parser::new();
+    parser.set_language(&tails::LANGUAGE).unwrap();
+    for source in [&b"END\n= note\nrest"[..], b"END\n= note\n\xff"] {
+        let parsed = parser.parse_bytes(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.root.unwrap().end_byte, source.len());
+    }
+}
+
+#[test]
 fn repetitions_calls_and_empty_tokens_end_as_in_tree_sitter() {
     let language = unsafe { LanguageFn::from_raw(tree_sitter_calls) };
     same!(
@@ -1849,6 +2070,56 @@ fn a_document_finds_its_ambiguities_when_asked() {
     assert!(refused.contains("limit"), "{refused}");
 }
 
+/// Each parse has its own C scanner, so threads that parse with the same and
+/// with other grammars at once do not see each other's scanner state.
+#[test]
+fn threads_do_not_share_the_state_of_a_scanner() {
+    type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+    let inputs: [(Parse, &str); 8] = [
+        (comments::parse_document, r#""a""b"%-"c""d"%+"e""f""#),
+        (comments::parse_document, r#""a""b"%+"c""d"%-"e""f""#),
+        (
+            forked_comments::parse_document,
+            "%-\"a\"\"b\" [=[ %+ ]=]\"c\"\"d\"",
+        ),
+        (readings::parse_document, "@a /* one */ b;"),
+        (readings::parse_document, "/* first */ a /* two */;"),
+        (readings::parse_document, "a /b;"),
+        (ties::parse_document, "a * b;"),
+        (features::parse_document, "let a = 1\nlet b, c: []T = a"),
+    ];
+    let describe = |index: usize| {
+        let (parse, source) = inputs[index];
+        let document = parse(source).unwrap();
+        format!("{document:?} {:?}", document.ambiguities())
+    };
+    let start = std::sync::Barrier::new(8);
+    let results: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|worker| {
+                let (describe, start) = (&describe, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let mut found = vec![String::new(); 8];
+                    for step in 0..400 {
+                        let index = (step * 3 + worker) % 8;
+                        let text = describe(index);
+                        assert!(step < 8 || found[index] == text);
+                        found[index] = text;
+                    }
+                    found
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    let alone: Vec<_> = (0..8).map(describe).collect();
+    assert!(results.iter().all(|result| *result == alone));
+}
+
 /// White space and hidden extras at the start are not part of the root.
 #[test]
 fn the_root_starts_where_it_does_in_tree_sitter() {
@@ -1909,4 +2180,78 @@ fn a_separator_of_letters_does_not_split_a_word() {
 #[test]
 fn go_source() {
     same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
+}
+
+/// The source text of every node of this kind without an error inside.
+fn intact<'a>(document: &AdzeDocument, source: &'a str, kind: &str) -> Vec<&'a str> {
+    let mut nodes = vec![document.tree().root()];
+    let mut found = Vec::new();
+    while let Some(node) = nodes.pop() {
+        nodes.extend(
+            (0..node.child_count())
+                .rev()
+                .filter_map(|at| node.child(at)),
+        );
+        if node.kind_name() == Some(kind) && !node.has_error() {
+            found.push(&source[node.byte_range()]);
+        }
+    }
+    found
+}
+
+/// The scanner goes on offering empty tokens once a guess has closed a bracket.
+/// That was an internal error without a tree.
+#[test]
+fn unfinished_blocks_keep_a_tree() {
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_blocks) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_blocks) };
+    let valid = "def f(a):\n  g(a)\n  def h():\n    k(a, b)\nm";
+    same!(blocks, plain, valid, "g(a,\nb)\n");
+    same!(forked_blocks, forked, valid, "g(a,\nb)\n", "g(!)\n");
+    for (source, kept) in [
+        ("a(b)\ndef f(a):\n  g(a", &["a(b)"][..]),
+        ("a(b)\ndef f(a):\n  g(", &["a(b)"]),
+        ("a(b)\ndef f(a):\n  h(c)\n  g(a,", &["a(b)", "h(c)"]),
+        ("a(b)\ndef f(a):\n", &["a(b)"]),
+        ("a(b)\ndef f(a", &["a(b)"]),
+    ] {
+        for document in [
+            blocks::parse_document(source).unwrap(),
+            forked_blocks::parse_document(source).unwrap(),
+        ] {
+            assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+            let [mistake] = document.diagnostics() else {
+                panic!("{source:?}: {:?}", document.diagnostics())
+            };
+            assert_eq!(mistake.end_byte, source.len(), "{source:?}");
+            assert_eq!(mistake.found.as_deref(), Some("end of input"), "{source:?}");
+            assert_eq!(intact(&document, source, "call"), kept, "{source:?}");
+        }
+    }
+}
+
+/// A line cannot end inside brackets. The missing bracket belongs in front of
+/// the line break, or the scanner never sees the end of that line.
+#[test]
+fn a_missing_bracket_is_one_mistake_where_lines_matter() {
+    let rest = "h(b, c)\n".repeat(12);
+    for (first, found) in [
+        ("g(a\n", "h"),
+        ("g(a, k(b)\n", "h"),
+        ("g(a,, b)\n", ","),
+        ("g(a))\n", ")"),
+    ] {
+        let source = format!("{first}{rest}");
+        for document in [
+            blocks::parse_document(&source).unwrap(),
+            forked_blocks::parse_document(&source).unwrap(),
+        ] {
+            let mistakes: Vec<_> = (document.diagnostics().iter())
+                .map(|mistake| &source[mistake.byte_span()])
+                .collect();
+            assert_eq!(mistakes, [found], "{source:?}");
+            let kept = intact(&document, &source, "line");
+            assert!(kept.len() >= 12, "{source:?}: {kept:?}");
+        }
+    }
 }

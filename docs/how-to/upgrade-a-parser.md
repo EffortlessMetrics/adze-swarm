@@ -536,8 +536,8 @@ Remove code that worked around an empty `op: String`.
 
 These changes are on the development branch and come with the release after
 0.10.0. Without the `glr` feature, values and trees of a grammar written in Rust
-stay the same. Errors differ only in the message about integer limits and in
-long, badly damaged text.
+stay the same. Errors for text with a mistake can differ in number, place and
+wording, as described below.
 
 #### Update `adze` and `adze-tool` in one step
 
@@ -568,6 +568,20 @@ mistake, as it already did for other grammars:
 
 This applies with and without `glr`. After many mistakes, unusable tokens in a
 row give one error, at the first of them. Each used to be its own error.
+
+#### Number and wording of syntax errors
+
+This applies with and without `glr`. A missing bracket or a stray separator more
+often gives one error, and the tree keeps more of the text after it. A test that
+counts errors or pins the recovered tree may need an update.
+
+- A document diagnostic is displayed as `unexpected token "@", expected one of:
+  number`. It used to be `@; expected one of: number`. Its `message` field and
+  the JSON keep that older form.
+- A displayed list of more than 12 expected tokens shows 8 and the number of the
+  others. The `expected` field holds all of them.
+- Common patterns are called `string`, `number`, `decimal number`, `identifier`
+  or `newline`, in the `expected` field too.
 
 #### Message for integers that are too large
 
