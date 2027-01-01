@@ -228,6 +228,8 @@ pub struct TSParser {
     /// Scratch space for a reduction.
     entries: Vec<Entry>,
     canceled_balancing: bool,
+    /// What was left to do for the last node to balance at a stop.
+    balance_rest: Option<u32>,
     has_error: bool,
     /// What `ts_parser_set_wasm_store` got.
     wasm_store: *mut c_void,
@@ -528,6 +530,7 @@ impl TSParser {
             balance_stack: Vec::new(),
             entries: Vec::new(),
             canceled_balancing: false,
+            balance_rest: None,
             has_error: false,
             wasm_store: null_mut(),
         }
@@ -2912,6 +2915,7 @@ impl TSParser {
         let only_lists = !self.exact_reuse && !self.old_tree.is_null();
         // After a stop, go on where it was.
         if !self.canceled_balancing {
+            self.balance_rest = None;
             self.balance_stack.clear();
             self.push_to_balance(self.finished_tree);
         }
@@ -2922,6 +2926,10 @@ impl TSParser {
             {
                 let (first, last) = (first.repeat_depth(), last.repeat_depth());
                 let mut count = first.saturating_sub(last) / 2;
+                // After a stop here C computes this again, and can go too far.
+                if let Some(rest) = self.balance_rest.take() {
+                    count = rest;
+                }
                 while count > 0 {
                     self.lexer.hold.get();
                     compress(tree, count, language, only_lists);
@@ -2930,6 +2938,13 @@ impl TSParser {
                     if count == 0 || result.is_err() {
                         self.lexer.hold.get();
                         summarize_stale(tree, language, &mut self.balance_stack);
+                    }
+                    if result.is_err() {
+                        if self.is_after_edit {
+                            self.balance_rest = Some(count);
+                        } else {
+                            self.is_from_start = false;
+                        }
                     }
                     result?;
                 }
