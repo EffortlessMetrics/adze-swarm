@@ -102,7 +102,8 @@ cargo check --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknow
 cargo test --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown --no-run
 ```
 
-Run the built parser without a browser, as the merge checks do.
+Run the built parser without a browser, as the merge checks do. This needs
+Node.js and was tried with version 22.
 
 ```bash
 ./wasm-demo/build.sh && node wasm-demo/check.mjs

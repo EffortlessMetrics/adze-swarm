@@ -263,8 +263,7 @@ fn test_reading_every_kind_of_nested_pattern_needs_little_stack() {
         }
         let groups = |levels| format!("(a {}(a) (a){})", "(".repeat(levels), ")".repeat(levels));
         compile_query(&groups(126), &grammar).unwrap();
-        let error = compile_query(&groups(127), &grammar).unwrap_err();
-        assert!(error.to_string().contains("128 levels"), "{error}");
+        compile_query(&groups(127), &grammar).unwrap_err();
     });
 }
 

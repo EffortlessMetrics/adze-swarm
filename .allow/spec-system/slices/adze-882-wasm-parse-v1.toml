@@ -14,6 +14,7 @@ owned_seams = [
 shared_seams = [
     ".github/workflows/em-ci-routed-rust.yml",
     "docs/status/KNOWN_RED.md",
+    "docs/status/PRODUCT_PROOF_MAP.md",
     "docs/status/SUPPORT_TIERS.md",
     "policy/ci-lane-whitelist.toml",
     "policy/non-rust-allowlist.toml",
