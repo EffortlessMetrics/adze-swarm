@@ -311,11 +311,17 @@ impl Parser {
     ) -> Option<Token> {
         let lexer = self.lexer.as_mut()?;
         let input = std::mem::replace(&mut lexer.input, append_sentinel(sample));
+        // What the scanner has found in the real input says nothing here.
+        let external = lexer.external.as_mut();
+        let known = external.map(|external| std::mem::take(&mut external.long_scans));
         let mut steps = usize::MAX;
         // A broken result here says nothing about the real input.
         let read = self.try_lex(language, state, 0, &mut steps);
         if let Some(lexer) = self.lexer.as_mut() {
             lexer.input = input;
+            if let Some((external, known)) = lexer.external.as_mut().zip(known) {
+                external.long_scans = known;
+            }
         }
         read.ok().flatten()
     }

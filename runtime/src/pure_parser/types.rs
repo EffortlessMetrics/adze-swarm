@@ -5,7 +5,7 @@
 
 use super::reuse::NodeReuse;
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
-use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
+use crate::external_scanner::generated::{LanguageScanner, ScannedToken, Slots};
 use crate::lex::native_callback::InvalidToken;
 
 /// Stack entry for LR parsing
@@ -72,6 +72,48 @@ pub(super) struct ExternalState {
     /// as known. They follow a token that can match nothing, so the lex mode
     /// does not mark them. By state. Empty if there are none.
     pub(super) later: Vec<Option<Vec<bool>>>,
+    pub(super) long_scans: LongScans,
+}
+
+/// Bytes that a scan must read to be worth remembering.
+const LONG_SCAN: usize = 128;
+/// Most scans that are remembered at once.
+const MAX_LONG_SCANS: usize = 4096;
+
+/// What scans that read far have found, by position. Error repair asks for the
+/// same place again and again, and a scanner that looks for the end of a long
+/// string then reads the rest of the text each time.
+///
+/// As in Tree-sitter, a scanner's answer depends on nothing but the text, the
+/// slots and the state that it saves. The answers hold for one text.
+#[derive(Debug, Default)]
+pub(super) struct LongScans {
+    by_position: std::collections::HashMap<usize, Vec<LongScan>>,
+    count: usize,
+}
+
+#[derive(Debug)]
+struct LongScan {
+    before: Vec<u8>,
+    valid: Slots,
+    /// The token and the state behind it.
+    found: Option<(ScannedToken, Vec<u8>)>,
+}
+
+impl LongScans {
+    fn get(&self, position: usize, before: &[u8], valid: &[bool]) -> Option<&LongScan> {
+        let here = self.by_position.get(&position)?;
+        here.iter()
+            .find(|scan| scan.before == before && scan.valid.as_slice() == valid)
+    }
+
+    fn insert(&mut self, position: usize, scan: LongScan) {
+        if self.count >= MAX_LONG_SCANS {
+            *self = Self::default();
+        }
+        self.by_position.entry(position).or_default().push(scan);
+        self.count += 1;
+    }
 }
 
 impl ExternalState {
@@ -89,25 +131,40 @@ impl ExternalState {
         }
         self.pending = None;
         if let Some(state) = &self.committed {
+            if let Some(known) = self.long_scans.get(position, state, valid) {
+                let Some((token, after)) = &known.found else {
+                    return Ok(None);
+                };
+                self.pending = Some(after.clone());
+                return Ok(Some(*token));
+            }
             self.scanner
                 .restore(state)
                 .map_err(|_| InvalidToken::ScannerState)?;
         }
-        let Some(token) = self
+        let token = self
             .scanner
             .scan(source, position, valid)
-            .filter(|token| valid.get(token.slot) == Some(&true))
-        else {
-            return Ok(None);
+            .filter(|token| valid.get(token.slot) == Some(&true));
+        let Some(before) = &self.committed else {
+            return Ok(token);
         };
-        if self.committed.is_some() {
+        if token.is_some() {
             self.pending = Some(
                 self.scanner
                     .save()
                     .map_err(|_| InvalidToken::ScannerState)?,
             );
         }
-        Ok(Some(token))
+        if self.scanner.bytes_read() >= LONG_SCAN {
+            let scan = LongScan {
+                before: before.clone(),
+                valid: Slots::from_slice(valid),
+                found: token.zip(self.pending.clone()),
+            };
+            self.long_scans.insert(position, scan);
+        }
+        Ok(token)
     }
 
     /// Scan with every slot valid. Tree-sitter asks like this once more when
@@ -519,4 +576,110 @@ pub struct ParseError {
     pub expected: Vec<TSSymbol>,
     /// Symbol ID that the parser actually found.
     pub found: TSSymbol,
+}
+
+#[cfg(test)]
+mod long_scan_tests {
+    use super::*;
+    use crate::lex::TsLexer;
+    use core::cell::Cell;
+    use core::ffi::c_void;
+
+    thread_local! {
+        static SCANS: Cell<usize> = const { Cell::new(0) };
+        static STATE: Cell<u8> = const { Cell::new(0) };
+    }
+
+    /// Reads to the next `]`, counts itself and the token.
+    unsafe extern "C" fn scan(_: *mut c_void, lexer: *mut c_void, _: *const bool) -> bool {
+        SCANS.set(SCANS.get() + 1);
+        let lexer = lexer.cast::<TsLexer>();
+        // SAFETY: `lexer` is the live lexer of this scan.
+        unsafe {
+            loop {
+                match ((*lexer).lookahead)(lexer) {
+                    0 => return false,
+                    0x5d => break,
+                    _ => ((*lexer).advance)(lexer, false),
+                }
+            }
+            STATE.set(STATE.get() + 1);
+            (*lexer).result_symbol = 1;
+        }
+        true
+    }
+
+    unsafe extern "C" fn serialize(_: *mut c_void, buffer: *mut u8) -> u32 {
+        // SAFETY: the buffer holds 1024 bytes.
+        unsafe { *buffer = STATE.get() };
+        1
+    }
+
+    unsafe extern "C" fn deserialize(_: *mut c_void, state: *const u8, length: u32) {
+        // SAFETY: `state` holds `length` bytes.
+        STATE.set(if length == 0 { 0 } else { unsafe { *state } });
+    }
+
+    fn external() -> ExternalState {
+        // SAFETY: the fields are integers, nullable pointers and optional
+        // functions, for which zero is a valid value.
+        let mut language: super::super::TSLanguage = unsafe { core::mem::zeroed() };
+        language.external_token_count = 2;
+        language.external_scanner.scan = Some(scan);
+        language.external_scanner.serialize = Some(serialize);
+        language.external_scanner.deserialize = Some(deserialize);
+        SCANS.set(0);
+        ExternalState {
+            scanner: LanguageScanner::new(Box::leak(Box::new(language))),
+            committed: Some(vec![0]),
+            oversized: false,
+            pending: None,
+            declined: None,
+            later: Vec::new(),
+            long_scans: LongScans::default(),
+        }
+    }
+
+    #[test]
+    fn a_long_scan_runs_once_for_each_question() {
+        let mut external = external();
+        let near = [&[b'a'; LONG_SCAN][..], b"]", &[b'b'; LONG_SCAN]].concat();
+        let ask = |external: &mut ExternalState, valid: [bool; 2]| {
+            (external.scan(&near, 0, &valid), external.pending.clone())
+        };
+        let first = ask(&mut external, [true, false]);
+        assert_eq!(first.1, Some(vec![1]));
+        assert_eq!(ask(&mut external, [true, false]), first);
+        assert_eq!(SCANS.get(), 1);
+        // Another place, other slots or another state is another question.
+        assert!(
+            external
+                .scan(&near, 1, &[true, false])
+                .is_ok_and(|t| t.is_some())
+        );
+        assert_eq!(ask(&mut external, [false, true]), (Ok(None), None));
+        external.committed = Some(vec![4]);
+        assert_eq!(ask(&mut external, [true, false]).1, Some(vec![5]));
+        assert_eq!(SCANS.get(), 4);
+        // An answer that there is no token counts as well.
+        let after = LONG_SCAN + 1;
+        for _ in 0..2 {
+            assert_eq!(external.scan(&near, after, &[true, false]), Ok(None));
+            assert_eq!(external.pending, None);
+        }
+        assert_eq!(SCANS.get(), 5);
+    }
+
+    #[test]
+    fn a_short_scan_is_not_kept() {
+        let mut external = external();
+        for _ in 0..2 {
+            assert!(
+                external
+                    .scan(b"ab]", 0, &[true, false])
+                    .is_ok_and(|t| t.is_some())
+            );
+        }
+        assert_eq!((SCANS.get(), external.long_scans.count), (2, 0));
+    }
 }
