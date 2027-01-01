@@ -128,7 +128,7 @@ absent. The arithmetic example uses tuple variants and assumes no field names.
 | Which kind is visible, including an alias? | `kind()`, `kind_id()` |
 | Which grammar symbol produced this node? | `grammar_name()`, `grammar_id()` |
 | Is this a named or extra node? | `is_named()`, `is_extra()` |
-| Is this node an error? A missing token? | `is_error()`, `is_missing()`. Only one of them is true |
+| Is this node an error? A missing token? | `is_error()`, `is_missing()`. They are never both true |
 | Does this subtree contain an error? | `has_error()` |
 
 ## Error and missing nodes

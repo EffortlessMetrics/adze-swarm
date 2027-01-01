@@ -593,7 +593,7 @@ Tree-sitter Rust binding compile and behave alike.
 - **Language.** `Parser::set_language` also takes a `&Language`, so you no longer
   need an `Arc`. An `Arc<Language>` still works. Its error type is
   `LanguageError`, and `?` still converts that into a `String`. `Parser::language()`
-  returns a `&Language`. A clone of a `Language` is now cheap.
+  returns an `Option<&Language>`. A clone of a `Language` is now cheap.
 - **Trees.** `Tree::from_document` takes the same kinds of language. Where you
   wrote `language.into()` to get an `Arc`, pass `language`.
 - **Text.** `Parser::parse` takes text or bytes, so a call with `text.into()`

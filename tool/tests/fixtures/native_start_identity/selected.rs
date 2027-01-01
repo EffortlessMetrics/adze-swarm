@@ -378,7 +378,9 @@ macro_rules! program {
                 parser.set_language(language).expect("language");
                 let tree = parser.parse(text, None).unwrap();
                 let end: Point = tree.root_node().end_position();
-                assert_eq!(end, Point::new(text.lines().count() - 1, text.len()));
+                let line = text.rfind('\n').map_or(0, |newline| newline + 1);
+                let row = text.bytes().filter(|byte| *byte == b'\n').count();
+                assert_eq!(end, Point::new(row, text.len() - line));
                 let bytes: Vec<u8> = text.bytes().collect();
                 let again = parser.parse(&bytes, Some(&tree)).unwrap();
                 assert_eq!(lines(&again), lines(&tree));

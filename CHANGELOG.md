@@ -58,8 +58,8 @@ Changes for the release after 0.10.0.
 - `ts_compat::Parser::set_language` takes a `&Language`, and still an
   `Arc<Language>`. It returns a `LanguageError` instead of a `String`.
   `Parser::parse` takes text or bytes, also bytes that are not UTF-8.
-  `Parser::language()` returns a `&Language`, and a clone of a `Language` shares its
-  tables. The [upgrade
+  `Parser::language()` returns an `Option<&Language>`, and a clone of a `Language`
+  shares its tables. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#tree-sitter-compatible-api) lists what to
   change for these three entries (#878).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
