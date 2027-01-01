@@ -106,8 +106,8 @@ trait ViewNode<'s>: Clone + Copy {
     fn shown_symbol(self) -> SymbolId;
     /// Whether the shown kind is named, if that is known.
     fn shown_named(self) -> Option<bool>;
-    /// Whether this is the anonymous token written `"text"`. An anonymous
-    /// alias has that name whatever text it covers.
+    /// Whether this is the anonymous token written `"text"`. A token can have
+    /// that name whatever text it covers.
     fn is_token(self, text: &str) -> bool;
     /// Whether source-dependent capabilities are available to this view.
     fn source_available(self) -> bool {
@@ -328,7 +328,7 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
             } else if self.node.alias_symbol_id == Some(metadata.symbol_id) {
                 metadata.name == text
             } else {
-                metadata.is_terminal && self.text() == Some(text)
+                metadata.is_terminal && (metadata.name == text || self.text() == Some(text))
             }
         })
     }
@@ -465,7 +465,8 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
             } else if alias == Some(kind.symbol_id()) {
                 kind.name() == text
             } else {
-                kind.is_terminal() && self.text() == Some(text)
+                // A token can always go by the name of an alias.
+                kind.is_terminal() && (kind.name() == text || self.text() == Some(text))
             }
         })
     }

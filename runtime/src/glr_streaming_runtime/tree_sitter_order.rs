@@ -296,7 +296,16 @@ struct Tokens<'a> {
 }
 
 /// Start and token that a stack reads next, and what it has read then.
-type Next = (u32, Token, (Empties, Option<u32>));
+type Next = (u32, Token, After);
+
+/// What a stack goes on with behind a token.
+struct After {
+    read: Empties,
+    /// State of the scanner.
+    scanner: Option<u32>,
+    /// Whether the scanner gave the token.
+    scanned: bool,
+}
 
 /// Where the stacks get their tokens from.
 trait Source {
@@ -317,9 +326,6 @@ trait Source {
         start: u32,
         token: Token,
     ) -> Option<SymbolId>;
-
-    /// The scanner state after a token that the scanner gave.
-    fn given(&self, start: u32, token: Token) -> Option<u32>;
 
     /// Whether two stacks have equal states of the scanner.
     fn same(&self, left: Option<u32>, right: Option<u32>) -> bool;
@@ -475,7 +481,12 @@ impl Source for Tokens<'_> {
                 end: token.end,
                 extra,
             });
-            Some((start, token, (Empties::default(), Some(after))))
+            let after = After {
+                read: Empties::default(),
+                scanner: Some(after),
+                scanned: self.scans.given(start, token) == Some(after),
+            };
+            Some((start, token, after))
         };
         let asked = states.asked(state);
         if let Some(found) = scan(&asked) {
@@ -485,7 +496,14 @@ impl Source for Tokens<'_> {
         let declined = self.scans.at(end, scanner, &asked) == Some(None);
         // So a token that it gave to another stack does not change its state.
         let given = |start, token| self.scans.given(start, token).filter(|_| !declined);
-        let after = |start, token| given(start, token).or(scanner);
+        let after = |start, token, read| {
+            let scanner = given(start, token).or(scanner);
+            After {
+                read,
+                scanner,
+                scanned: scanner.is_some() && self.scans.given(start, token) == scanner,
+            }
+        };
         let usable = |token: &Token| {
             token.extra
                 || u16::try_from(token.symbol)
@@ -499,7 +517,7 @@ impl Source for Tokens<'_> {
             if let Some((index, token)) = empty.next() {
                 let count = index + 1;
                 let read = Empties { at: start, count };
-                return Some((start, *token, (read, after(start, *token))));
+                return Some((start, *token, after(start, *token, read)));
             }
             let tokens = self.at.get(&start)?.iter().filter(|token| usable(token));
             let mode = states.table.lex_mode(state);
@@ -507,7 +525,7 @@ impl Source for Tokens<'_> {
             let own = |token| !declined || read(token) || self.scans.given(start, token).is_none();
             let token = tokens
                 .max_by_key(|token| (own(**token), token.end, !token.extra, read(**token)))?;
-            Some((start, *token, (Empties::default(), after(start, *token))))
+            Some((start, *token, after(start, *token, Empties::default())))
         });
         let at_end = || {
             let eof = Token {
@@ -515,17 +533,18 @@ impl Source for Tokens<'_> {
                 end: self.end,
                 extra: false,
             };
-            (self.end, eof, (read, scanner))
+            let after = After {
+                read,
+                scanner,
+                scanned: scanner.is_some() && self.scans.given(self.end, eof) == scanner,
+            };
+            (self.end, eof, after)
         };
         found.or_else(|| (end >= self.end).then(at_end))
     }
 
     fn word(&self, _: &States<'_>, _: StateId, _: u32, _: Token) -> Option<SymbolId> {
         None
-    }
-
-    fn given(&self, start: u32, token: Token) -> Option<u32> {
-        self.scans.given(start, token)
     }
 
     fn same(&self, left: Option<u32>, right: Option<u32>) -> bool {
@@ -916,10 +935,15 @@ impl<'a, S: Source> Replay<'a, S> {
             None => node.state,
         };
         let next = (self.tokens).next(&self.states, reads, node.end, (stack.read, stack.scanner));
-        let Some((start, token, (read, scanner))) = next else {
+        let Some((start, token, after)) = next else {
             self.refuse(index, None, node.end)?;
             return Some(());
         };
+        let After {
+            read,
+            scanner,
+            scanned,
+        } = after;
         let mut leaf = Tree {
             key: (token.symbol, start, token.end),
             rule: None,
@@ -927,7 +951,7 @@ impl<'a, S: Source> Replay<'a, S> {
             children: SmallVec::new(),
             score: 0,
             inner: None,
-            scanner: scanner.filter(|_| self.tokens.given(start, token) == scanner),
+            scanner: scanner.filter(|_| scanned),
         };
         if token.extra {
             // Every state takes an extra before any reduction, and stays.
@@ -952,6 +976,7 @@ impl<'a, S: Source> Replay<'a, S> {
             if reductions.is_empty()
                 && shift.is_none()
                 && !accepts
+                && !scanned
                 && let Some(word) =
                     self.tokens
                         .word(&self.states, self.table_state(state), start, token)

@@ -59,6 +59,10 @@ Changes for the release after 0.10.0.
   of the crate `tree-sitter-perl` remains refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
+- The parser of an imported grammar no longer mixes up a named token of the
+  external scanner with a keyword or literal of the same text. In the maintained
+  Perl grammar (crate `ts-parser-perl`), the token `prototype` has the name of a Perl
+  function, so the parser refused every expression in parentheses (#876).
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
@@ -152,6 +156,13 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- A query pattern with a field finds its nodes in imported grammars where
+  several forms of a rule fit the same children, or where a field holds a
+  supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
+  `(invocation_expression function: (identifier) @f)` for C# matched nothing and
+  gave no error. The same patterns also work in text with a syntax error, and a
+  quoted token such as `"$"` is found under the name that an alias gives it
+  everywhere (#876).
 - With `glr`, `validate_fields` and `validate_children` accept a valid document
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees

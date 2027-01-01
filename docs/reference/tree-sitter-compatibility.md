@@ -389,16 +389,22 @@ counted with `glr` on source packages of a Linux distribution. Few or no files w
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-Of 102 published grammars that were tried, 101 import. The one in the crate
-`tree-sitter-perl` is refused, with an error that names the reason. It has tokens
-that can match nothing where its scanner could find a token behind the empty
-one. Tree-sitter's lexer returns the empty token first and asks the scanner
-afterwards. Adze's lexer returns no empty tokens, so it would ask too early.
-Where no scanner token follows, as in Verilog, such a token is accepted, and the
-tokens that Tree-sitter would not read beside it are not read here either.
+Of 102 published grammars that were tried, 101 import. The exception is the older
+of two Perl grammars.
 
-Another Perl grammar, in the crate `ts-parser-perl` 2.1.4, imports, but its parser
-refuses parenthesized expressions such as `$x = (1);`. It is not usable yet.
+Of the two published Perl grammars, the maintained one is accepted (crate
+`ts-parser-perl` 2.1.4). Its parser accepts all of 1,487 files that Tree-sitter
+accepts, and 963 trees are equal. In the other 524, documentation follows
+`__END__` or `__DATA__`. Tree-sitter has a `pod` node there, and Adze has it in the
+`data_section`, for the reason below. All trees up to that place are equal.
+
+The import refuses the older grammar (crate `tree-sitter-perl` 1.1.2), with an
+error that names the reason. Both have tokens that can match nothing where the
+scanner could find a token behind the empty one. Tree-sitter's lexer returns the
+empty token first and asks the scanner afterwards. Adze's lexer returns no empty
+tokens, so it would ask too early. Where no scanner token follows, as in Verilog,
+such a token is accepted, and the tokens that Tree-sitter would not read beside
+it are not read here either.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A
