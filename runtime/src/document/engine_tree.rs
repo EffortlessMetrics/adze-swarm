@@ -7,8 +7,8 @@ use super::field_projection::Projection;
 use super::lazy::Syntax;
 use super::{
     AdzeDocument, DocumentPoint, DocumentRuntime, DocumentSnapshot, EdgeRange, EdgeRecord, FieldId,
-    LanguageMetadata, NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, ParseDiagnostic,
-    ParseMetadata, ParseOutcome, PointRange, SyntaxTree,
+    NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, NodeRef, ParseDiagnostic, ParseMetadata,
+    ParseOutcome, PointRange, SyntaxTree,
 };
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
@@ -439,12 +439,9 @@ impl EngineTree {
         tree
     }
 
-    /// The mistakes in the text, without the nodes related to them.
-    pub(super) fn diagnostics(
-        &self,
-        source: &str,
-        language: &LanguageMetadata,
-    ) -> Vec<ParseDiagnostic> {
+    /// The mistakes in the text of the document that has this tree.
+    pub(super) fn diagnostics(&self, document: &AdzeDocument) -> Vec<ParseDiagnostic> {
+        let (source, language) = (document.source_text(), document.language());
         let positions = super::SourceLineIndex::new(source);
         let name = |symbol: &TSSymbol| {
             if *symbol == 0 {
@@ -492,7 +489,7 @@ impl EngineTree {
                 found: Some(found),
                 message: error.to_string(),
                 expected: error.expected,
-                related_nodes: Vec::new(),
+                related_nodes: vec![document.view().id(NodeRef::Engine(mistake.node))],
             }
         };
         self.tree.mistakes().into_iter().map(describe).collect()

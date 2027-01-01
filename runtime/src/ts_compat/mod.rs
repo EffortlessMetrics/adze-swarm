@@ -465,6 +465,11 @@ impl<'a> Node<'a> {
         self.tree.view()
     }
 
+    /// The node's number in the tables of this tree.
+    fn id(&self) -> crate::document::NodeId {
+        self.view().id(self.place)
+    }
+
     /// What the document records about the node, apart from its edges.
     fn record(&self) -> Option<std::borrow::Cow<'a, NodeRecord>> {
         self.view().facts(self.place)
@@ -566,7 +571,7 @@ impl<'a> Node<'a> {
     /// Get this node's descendant count, including the node itself.
     pub fn descendant_count(&self) -> usize {
         let view = self.view();
-        (view.table().subtree_range(view.id(self.place))).map_or(0, |range| range.len())
+        (view.table().subtree_range(self.id())).map_or(0, |range| range.len())
     }
 
     /// Get a child by index.
@@ -937,7 +942,7 @@ mod tests {
         assert_eq!(crate::document::index_build_stats(), before);
         assert!(std::ptr::eq(
             doc.tree().root().record(),
-            tree.root_node().record().unwrap()
+            &*tree.root_node().record().unwrap()
         ));
     }
 
@@ -1183,7 +1188,7 @@ mod tests {
             let by_byte = node.descendant_for_byte_range(byte, byte).unwrap();
             let by_point = node.descendant_for_point_range(point, point).unwrap();
             assert_eq!(by_byte.kind_id(), expected);
-            assert_eq!(by_point.id, by_byte.id);
+            assert_eq!(by_point.id(), by_byte.id());
         }
         assert_eq!(node.descendant_for_byte_range(0, 3).unwrap().kind_id(), 2);
     }

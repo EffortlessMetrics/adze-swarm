@@ -15,6 +15,7 @@ cannot silently select a different engine.
 
 | Decoded table | Capability | Decision | Engine |
 | --- | --- | --- | --- |
+| Any, in a parser built from a `grammar.js` or `grammar.json` | the language links Tree-sitter's own tables | `TreeEngine` | `adze-engine`, with and without `glr` |
 | Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser` (`parse_bytes_observing`) |
 | Genuinely conflicted | generated `lex_fn`, streaming-routable | `StreamingGlr` | `adze_glr_core::Driver::parse_streaming` via `glr_streaming_runtime` |
 | Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_lexer` feeds fixed tokens to `adze_glr_core::Driver::parse_tokens` (synthetic languages only) |
@@ -57,6 +58,33 @@ For generated pure-Rust calls with valid language identity
 - A selected-tree conversion failure runs typed extraction exactly
   once and preserves its message/span; obtaining diagnostics never
   runs another engine's extraction or user converters (#1030/#864).
+
+### Imported grammars
+
+For a `grammar.js` or `grammar.json`, the build writes the tables that
+`tree-sitter generate` would write beside Adze's own. A bit in the language says
+that they are there, so `TreeEngine` is a property of the generated parser and
+not a second attempt. `adze-engine` takes the same steps as Tree-sitter, and the
+document has its tree, with `ERROR` and `MISSING` nodes where the text has a
+mistake.
+
+Two kinds of imported grammars keep the engines of the other rows, and the
+build decides this too. A grammar that `tree-sitter generate` refuses gives a
+warning. A grammar with external tokens but without a C scanner has no scanner
+that the engine could call.
+
+- The document keeps the engine's tree. Nodes, edges and the compatibility
+  cursor read it in place. The tables of records are built once, when a caller
+  asks for a record, a `NodeId`, a query or a diagnostic.
+- Adze's tables of the grammar still serve `ambiguities()` and ambiguity limits.
+  The runtime decodes their states on the first such call. A limit makes the
+  GLR driver count the readings first. It refuses the text or has no say.
+- Tree-sitter leaves out a hidden rule around a single child, so the tree of an
+  imported grammar has fewer hidden nodes than one of the GLR driver.
+- Diagnostics come from the tree: one for each outermost `ERROR` and each
+  `MISSING` node. Expected tokens are those that the parser could shift at the
+  first byte that does not fit.
+- `AdzeDocument::reparse` gives the engine the earlier tree with its edits.
 
 ### Native failures and extraction
 
@@ -400,6 +428,7 @@ structure and shared storage. Its timings are advisory.
 | `adze_python::parse`, `adze_python_subset::parse` and Python in `golden-tests` | advisory syntax adapters | Use generated start identity and dispatch. Return the selected raw node. The subset also checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
 | `pure_parser::Parser` | canonical deterministic LR engine | The `DeterministicLr` engine. Every entry, such as `parse_string`, runs `parse_bytes_observing`. It is also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
+| `adze_engine` | canonical engine for imported grammars | The `TreeEngine` engine. `runtime/src/__private/tree_engine.rs` calls it, and `runtime/src/document/engine_tree.rs` gives its tree the document's symbol numbers. |
 | `adze_glr_core::Driver` | canonical GLR engine | `parse_streaming` handles conflicted tables with a generated lexer. `parse_tokens` handles synthetic conflicted tables without one. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
 | `glr_lexer` | compatibility adapter | Tokenizes synthetic input for the core driver and provides a direct token callback. |

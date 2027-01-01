@@ -358,15 +358,10 @@ impl AdzeDocument {
 
     fn all_diagnostics(&self) -> &Diagnostics {
         self.snapshot.diagnostics.get_or_init(|| {
-            let mut list = match self.engine() {
-                Some(engine) if self.metadata.error_count > 0 => {
-                    engine.diagnostics(self.source_text(), self.language())
-                }
+            let list = match self.engine() {
+                Some(engine) if self.metadata.error_count > 0 => engine.diagnostics(self),
                 _ => Vec::new(),
             };
-            if !list.is_empty() {
-                attach_related_nodes(self.syntax(), &mut list);
-            }
             list.into()
         })
     }

@@ -78,7 +78,20 @@ impl DecodedLanguage {
         language: &'static TSLanguage,
         identity: Option<&NativeLanguageIdentityV1>,
     ) -> Self {
-        let mut decoded = Self::new(language, decode(language, identity));
+        let table = match identity {
+            // No engine reads the states of this table, and they are nearly
+            // all of it.
+            Some(identity) if language.engine().is_some() => {
+                let stateless = TSLanguage {
+                    state_count: 0,
+                    large_state_count: 0,
+                    ..*language
+                };
+                identity.decode_validated(Box::leak(Box::new(stateless)))
+            }
+            _ => decode(language, identity),
+        };
+        let mut decoded = Self::new(language, table);
         #[cfg(feature = "glr")]
         if let Some(readings) = &mut decoded.readings {
             readings.identity = identity.copied();
