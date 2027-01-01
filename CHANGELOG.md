@@ -8,9 +8,15 @@ Changes for the release after 0.10.0.
 
 ### Added
 
+- The new experimental crate `adze-engine` runs the parsers that Tree-sitter
+  generates. It has the C functions of Tree-sitter 0.27.3 and can be linked in the
+  place of `libtree-sitter` with `--cfg adze_engine_capi`. In this repository it is
+  compared with the C library for JSON only. By default a tree after an edit is the
+  one of a fresh parse; `ts_parser_set_exact_reuse` gives C's own. See its
+  [README](./engine/README.md) (#876).
 - `adze::parse_stop` ends a parse that takes too long or that nobody needs any
   more. `with_time_limit` sets a deadline, and `with_stop_flag` lets another
-  thread stop the parse. Both engines and the search for mistakes respect them.
+  thread stop the parse. All engines and the search for mistakes respect them.
   A stopped parse returns the one error `ParseErrorReason::Stopped` and no
   document, and parses after the closure are not affected. Nothing changes without a limit.
   `Driver::stop_when` in `adze-glr-core` does the same for direct users of the
@@ -55,7 +61,13 @@ Changes for the release after 0.10.0.
   and used as keys, and the names they return live as long as the tree (#878).
 - `ts_compat::Tree::changed_ranges` gives the ranges where the syntax of a new
   tree differs from the old one, as in Tree-sitter. Call `edit` on the old tree
-  first. `parse` still reads the whole text (#878).
+  first (#878).
+- `ts_compat::Parser::parse` uses the old tree that a caller passes, for a grammar
+  imported from Tree-sitter. Call `Tree::edit` for each change of the text first,
+  as with Tree-sitter. The parser then reads only what changed, and the nodes of
+  the old tree move with the text. The new tree is the one that a parse without an
+  old tree gives. Other grammars still read the whole text, and their old nodes
+  keep their positions (#876).
 
 ### Changed
 
@@ -78,6 +90,35 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- Parsers of imported grammars run on the new crate `adze-engine`, which takes
+  the same steps as Tree-sitter with the same tables. `parse()`,
+  `parse_document()` and `ts_compat` use it, with and without `glr`. A document
+  keeps the engine's tree and builds its tables of records only for callers that
+  ask for them. Text with mistakes gives Tree-sitter's tree with its `ERROR` and
+  `MISSING` nodes, so such trees and their diagnostics can differ from before.
+  `reparse` keeps what an edit leaves as it is, and says so in the metadata.
+  A grammar that `tree-sitter generate` refuses, or for which Tree-sitter's
+  parser would not end, still builds with a warning and runs on the previous
+  engine (#876).
+- Documents of imported grammars have fewer hidden nodes. There is no node for a
+  repetition helper such as `_array_repeat1`, for white space, or for a hidden
+  rule around a single node, which grammars with conflicts had with `glr`. Its
+  field goes to the node inside, as in other parsers. So `child_count()`,
+  `child(index)`, `node_count()`, node numbers and the JSON output differ from
+  0.10.0, and a field gives a node and not a supertype around it. Other named
+  nodes and fields stay, and `language().symbols()` has more entries at its end.
+  The [upgrade guide](docs/how-to/upgrade-a-parser.md#imported-grammars) shows
+  trees from before and after, and lists what else changes for an imported
+  grammar (#876).
+- In an imported grammar, `document.ambiguities()` for text with a mistake still
+  lists the other readings, but its `selected` is `None`. In a grammar with
+  conflicts, the message of a diagnostic at the end of the text now lists what was
+  expected (#876).
+- An imported grammar refuses a text of 4 GiB or more with the error `the text is
+  longer than 4 GiB`, as the positions in Tree-sitter's trees have 32 bits (#876).
+- The first call of `document.diagnostics()` searches for the mistakes of an
+  imported grammar if the parse had no limit from `parse_stop`. A limit around
+  that call ends the search, and then the only diagnostic says so (#876).
 - `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
   Tree-sitter. Remove the casts where you build one (#878).
 - `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use

@@ -71,7 +71,7 @@ fn lint_reports_the_selected_clippy_result() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(supported.matches("-p ").count(), 7);
+    assert_eq!(supported.matches("-p ").count(), 8);
 
     let modes = [
         "ok",

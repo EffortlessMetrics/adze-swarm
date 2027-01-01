@@ -1,7 +1,7 @@
 //! Tell for which supertypes a node stands in its place.
 //!
 //! The GLR parser keeps the node of every hidden rule, so the supertype is one
-//! of those around the node. The LR parser leaves out the node of a hidden rule
+//! of those around the node. `adze-engine` also has them all. The LR parser leaves out the node of a hidden rule
 //! that has a single child, and its tree does not say whether a name was read as
 //! an expression or a type. The rules of the parent do: they name what each
 //! place holds, and the hidden rules between that symbol and the node.
@@ -182,12 +182,22 @@ impl AdzeDocument {
         if node.is_extra() {
             return Some(false);
         }
+        let engine = self.engine();
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
-        if self.snapshot.keeps_hidden {
+        let knows_all = engine.is_some() || self.snapshot.keeps_hidden;
+        #[cfg(not(all(feature = "pure-rust", feature = "glr")))]
+        let knows_all = engine.is_some();
+        if knows_all {
+            let is_alone = |node: AdzeNode<'_>| {
+                engine.is_some_and(|engine| engine.is_alone_in(node.node_id(), supertype))
+            };
+            if is_alone(node) {
+                return Some(true);
+            }
             while let Some(parent) = node.parent()
                 && self.language().hides(parent.record())
             {
-                if parent.grammar_id() == supertype {
+                if parent.grammar_id() == supertype || is_alone(parent) {
                     return Some(true);
                 }
                 node = parent;

@@ -42,6 +42,10 @@ in the text that the earlier edits produced. The new document always equals
 `parse_document(new_source)`, whatever the edits say. When they do not lead
 from the old source to the new one, the fallback reason is `UnsupportedEdit`.
 
+Documents of imported grammars keep the tree of their engine. Their `reparse`
+reads only the changed text again and sets `incremental_used`. All other
+documents are parsed in full, with the reason `FullReparseOnly`.
+
 ### B3. Node IDs are not stable across documents
 
 Cross-document identity is exposed only through explicit reuse, changed-range,

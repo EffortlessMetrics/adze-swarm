@@ -652,6 +652,17 @@ These are publicly accessible but not part of the stability contract.
 
 ---
 
+## `adze-engine`
+
+A parsing engine with Tree-sitter's C functions. The whole crate is
+**Experimental**: all functions and types may change in any release. The release
+index lists its items, and [its README](../../engine/README.md) says how to use it.
+
+It has no features. `--cfg adze_engine_capi` exports the functions under their C
+names.
+
+---
+
 ## `adze-tablegen`
 
 Table generation and compression. Produces FFI-compatible Language structs.

@@ -1,11 +1,13 @@
 # Tree-sitter Compatibility Reference
 
 This reference defines Adze's current Tree-sitter compatibility contract. It
-covers two related but separate surfaces:
+covers three related but separate surfaces:
 
 - generated `TSLanguage` table-format and decode invariants;
 - the `ts_compat` selected-tree adapter that projects from native Adze document
-  facts.
+  facts;
+- the [C functions of `adze-engine`](#the-c-functions-of-adze-engine), an
+  experimental crate on which the parsers of imported grammars run.
 
 Tree-sitter compatibility is an adapter surface. It does not define Adze's
 native parse truth. `AdzeDocument` remains the canonical parse product, and
@@ -177,15 +179,25 @@ These methods exist but behave differently:
   Tree-sitter can return an unrelated child.
 - The root node of a cloned tree equals the root of the original. In
   Tree-sitter only the nodes below it do.
-- `Tree::edit` only records the edit. The nodes keep their old positions, and
-  `parse` ignores the old tree and reads the whole source.
+- With a grammar imported from Tree-sitter, `Tree::edit` moves the nodes of the
+  tree, and `parse` with that tree reads only what changed. If the recorded edits
+  do not lead to the new text, `parse` notices that and reads the whole text,
+  where Tree-sitter would return old nodes. With all other grammars, `edit` only
+  records the change: the nodes keep their old positions, and `parse` reads the
+  whole text.
 - `Tree::changed_ranges` uses the recorded edits, so call `edit` on the old tree
-  first, as with Tree-sitter. For the same grammar and text without errors the
-  ranges equal Tree-sitter's, with one exception: a hidden token that becomes
-  another hidden token is in a range here, because these tokens stay as nodes.
-  Where the two parsers repair damaged text in different ways, the ranges differ
-  too. The call applies each recorded edit and then reads both trees in full, so
-  even a small edit takes time that grows with the size of the file.
+  first, as with Tree-sitter. For an imported grammar the ranges hold those that
+  Tree-sitter finds between the trees of two fresh parses. A range can also hold
+  a change that Tree-sitter does not report, such as a node with another field.
+  The call passes over the parts that both trees share, so a small edit takes
+  little time.
+- For other grammars and text without errors the ranges equal those of a
+  Tree-sitter parser for the same grammar, with one exception: a hidden token
+  that becomes another hidden token is in a range here, because these tokens stay
+  as nodes. Where the two parsers repair damaged text in different ways, the
+  ranges differ too. The call applies each recorded edit and then reads both
+  trees in full, so even a small edit takes time that grows with the size of the
+  file.
 - `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
   one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
   parsers give the same text each time for the same input.
@@ -436,6 +448,12 @@ grammar written in Rust has to accept the mark itself.
 The generated parsers of large languages, such as C++ and Perl, are large.
 `rustc` takes 10 to 40 seconds for each on a machine with four cores.
 
+Parsers of imported grammars now run on `adze-engine`, which takes Tree-sitter's
+own steps with its tables. So the differences in trees and tokens that are named
+above and below hold only for the grammars that keep Adze's engines. The
+[ownership guide](parser-engine-ownership.md#imported-grammars) lists those. The
+counts above are from before that change and were not taken again.
+
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
@@ -533,7 +551,8 @@ These are not product claims yet:
 - alias-visible names in `Language::node_types_json()`;
 - parse-state metadata;
 - incremental edit parity;
-- C ABI stability for arbitrary external consumers;
+- C ABI stability of generated languages and `ts_compat` for arbitrary external
+  consumers;
 - full imported grammar corpus compatibility;
 - raw GLR forest exposure through `ts_compat`.
 
@@ -551,6 +570,27 @@ switch without inspection. Before adopting it, check these boundaries:
   `ts_compat`;
 - diagnostics remain native `AdzeDocument` facts even when error and missing
   flags are projected onto compatibility nodes.
+
+### The C functions of `adze-engine`
+
+The crate [`adze-engine`](../../engine/README.md) exports the functions of
+`tree_sitter/api.h` from Tree-sitter 0.27.3 and can take the place of
+`libtree-sitter` in a program. It is **experimental**. Parsers that Adze builds
+from a `grammar.js` or `grammar.json` [run on the same
+crate](parser-engine-ownership.md#imported-grammars), but not through these
+functions. `ts_compat` reads their trees and has an interface of its own.
+
+[`engine/parity`](../../engine/parity/tests/same_results.rs) compares it with the C
+library 0.27.3 for the JSON grammar: each node, its state and its flags, the
+neighbours of a node, changed ranges after edits, and the matches and mistakes of
+queries. By default a tree after an edit equals C's tree for the new text alone.
+With `ts_parser_set_exact_reuse` it equals the one that C makes from the edited
+tree, which can differ. Both are compared. Grammars with a scanner, keywords or conflicts are not covered there. The
+functions for Wasm and for dot graphs do nothing.
+
+```bash
+cargo test --locked --manifest-path engine/parity/Cargo.toml
+```
 
 ### Proof commands
 

@@ -27,6 +27,8 @@ pub mod compiler;
 pub mod cursor;
 #[cfg(feature = "query")]
 pub mod document_highlights;
+#[cfg(all(feature = "pure-rust", feature = "query"))]
+pub(crate) mod engine_search;
 pub mod highlights;
 pub mod matcher;
 pub mod matcher_v2;

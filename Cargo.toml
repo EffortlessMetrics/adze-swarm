@@ -11,6 +11,7 @@ members = [
   "tool",
   "common",
   "ir",
+  "engine",
   "glr-core",
   "glr-test-support",
   "tablegen",
@@ -36,6 +37,7 @@ exclude = [
   "runtime/fuzz",
   "tools/ts-bridge",     # build separately to enable grammar features
   "example",             # has mutually exclusive pure-rust/c-backend features
+  "engine/parity",       # links another version of the Tree-sitter C library
 ]
 
 
@@ -48,7 +50,7 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 missing_docs = "warn"
 unused_extern_crates = "deny"
-unexpected_cfgs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(adze_engine_capi)"] }
 const_item_interior_mutations = "deny"
 
 [workspace.lints.clippy]

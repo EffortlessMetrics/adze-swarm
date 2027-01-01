@@ -9,8 +9,16 @@ mod decoded_language;
 #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
 #[doc(hidden)]
 pub mod engine_observation;
+#[cfg(feature = "pure-rust")]
+pub use crate::document::engine_tree::EngineLink;
+/// The engine that parsers of imported grammars run on.
+#[cfg(feature = "pure-rust")]
+#[doc(hidden)]
+pub use adze_engine as engine;
 #[doc(hidden)]
 pub mod extraction;
+#[cfg(feature = "pure-rust")]
+mod tree_engine;
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
 use crate::document::IndexedSource;
@@ -58,6 +66,11 @@ pub enum EngineDispatch {
     /// (a generated lexer that is not streaming-routable). Callers must
     /// fail explicitly; no other engine may be substituted.
     UnsupportedConflictedTable,
+    /// A grammar imported from Tree-sitter for which the build also wrote
+    /// Tree-sitter's own tables: `adze-engine` owns semantics, and the tree is
+    /// Tree-sitter's, also for text with mistakes. Adze's tables of the same
+    /// grammar only serve `ambiguities()` and ambiguity limits.
+    TreeEngine,
 }
 
 /// Decide the engine for `language` from its decoded `parse_table`.
@@ -123,6 +136,19 @@ fn selected(dispatch: EngineDispatch) -> EngineDispatch {
 
 #[cfg(feature = "pure-rust")]
 fn choose_engine(
+    language: &'static crate::pure_parser::TSLanguage,
+    state_count: usize,
+    has_conflicts: bool,
+) -> EngineDispatch {
+    if language.engine().is_some() {
+        return EngineDispatch::TreeEngine;
+    }
+    choose_table_engine(language, state_count, has_conflicts)
+}
+
+/// The engine that reads Adze's own tables.
+#[cfg(feature = "pure-rust")]
+fn choose_table_engine(
     language: &'static crate::pure_parser::TSLanguage,
     state_count: usize,
     has_conflicts: bool,
@@ -537,10 +563,11 @@ pub fn parse_with_identity<T: Extract<T>>(
 fn parse_with_decoded_table<T: Extract<T>>(
     input: &str,
     lang: &'static crate::pure_parser::TSLanguage,
-    decoded: &decoded_language::DecodedLanguage,
+    decoded: &'static decoded_language::DecodedLanguage,
     legacy_wrapper: bool,
 ) -> Result<T, Vec<crate::errors::ParseError>> {
     crate::parse_stop::watched_parse(|| match selected(decoded.dispatch) {
+        EngineDispatch::TreeEngine => tree_engine::parse(input, lang, decoded),
         EngineDispatch::DeterministicLr => {
             parse_with_pure_parser::<T>(input, || lang, legacy_wrapper)
         }
@@ -595,7 +622,7 @@ pub fn parse_document(
     grammar_name: &str,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
     parse_document_with_schema(
-        input,
+        input.into(),
         language(),
         grammar_name,
         crate::document::DocumentFieldSchema::Unavailable,
@@ -618,7 +645,7 @@ pub fn parse_document_with_descriptor(
         }]
     })?;
     parse_document_with_schema(
-        input,
+        input.into(),
         descriptor.language,
         grammar_name,
         crate::document::DocumentFieldSchema::Generated(&descriptor.field_schema, None),
@@ -641,7 +668,7 @@ pub fn parse_document_with_descriptor_v2(
         }]
     })?;
     let mut document = parse_document_with_schema(
-        input,
+        input.into(),
         descriptor.language,
         grammar_name,
         crate::document::DocumentFieldSchema::Generated(
@@ -653,9 +680,35 @@ pub fn parse_document_with_descriptor_v2(
     Ok(document)
 }
 
+/// What a parser reads.
 #[cfg(feature = "pure-rust")]
-fn parse_document_with_schema(
-    input: &str,
+#[derive(Clone, Copy)]
+pub(crate) struct Input<'a> {
+    /// The text of the document.
+    pub(crate) text: &'a str,
+    /// The same, or else what the caller gave and is not valid UTF-8. Then the
+    /// text has another character for each wrong byte.
+    pub(crate) bytes: &'a [u8],
+    /// An older text with the edits that lead to this one.
+    #[cfg(feature = "ts-compat")]
+    pub(crate) older: Option<crate::document::Older<'a>>,
+}
+
+#[cfg(feature = "pure-rust")]
+impl<'a> From<&'a str> for Input<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            bytes: text.as_bytes(),
+            #[cfg(feature = "ts-compat")]
+            older: None,
+        }
+    }
+}
+
+#[cfg(feature = "pure-rust")]
+pub(crate) fn parse_document_with_schema(
+    input: Input<'_>,
     lang: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
@@ -678,7 +731,7 @@ pub fn parse_document_with_identity(
     let decoded =
         decoded_language::for_identity(language, identity).map_err(identity_parse_error)?;
     parse_document_with_decoded_table(
-        input,
+        input.into(),
         language,
         grammar_name,
         decoded,
@@ -690,6 +743,16 @@ pub fn parse_document_with_identity(
 #[cfg(feature = "pure-rust")]
 pub fn parse_document_with_descriptor_v2_and_identity(
     input: &str,
+    descriptor: &'static crate::generated_schema::GeneratedLanguageDescriptorV2,
+    identity: Option<&crate::generated_identity::NativeLanguageIdentityV1>,
+    grammar_name: &str,
+) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
+    parse_input(input.into(), descriptor, identity, grammar_name)
+}
+
+#[cfg(feature = "pure-rust")]
+pub(crate) fn parse_input(
+    input: Input<'_>,
     descriptor: &'static crate::generated_schema::GeneratedLanguageDescriptorV2,
     identity: Option<&crate::generated_identity::NativeLanguageIdentityV1>,
     grammar_name: &str,
@@ -810,7 +873,7 @@ pub(crate) fn public_table_symbol_id(
 
 #[cfg(feature = "pure-rust")]
 fn parse_document_with_decoded_table(
-    input: &str,
+    input: Input<'_>,
     lang: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     decoded: &'static decoded_language::DecodedLanguage,
@@ -823,7 +886,7 @@ fn parse_document_with_decoded_table(
 
 #[cfg(feature = "pure-rust")]
 fn parse_document_unwatched(
-    input: &str,
+    input: Input<'_>,
     lang: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     decoded: &'static decoded_language::DecodedLanguage,
@@ -833,6 +896,10 @@ fn parse_document_unwatched(
     // execute the one decision made for this decoded table.
     let dispatch = selected(decoded.dispatch);
     let parse_table = &decoded.table;
+    if dispatch == EngineDispatch::TreeEngine {
+        return tree_engine::parse_document(input, lang, grammar_name, decoded, field_schema);
+    }
+    let input = input.text;
     #[cfg(not(feature = "glr"))]
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
         return Err(vec![crate::errors::ParseError {
@@ -1074,23 +1141,33 @@ impl LaterAmbiguities {
     fn find_all(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
         // A lower limit around this call is not for a parse that has ended.
         let parsed = crate::ambiguity_budget::without_ambiguity_limit(|| {
-            let table = self.decoded.execution();
+            let decoded = self.decoded.for_readings();
+            if decoded.dispatch != EngineDispatch::StreamingGlr {
+                return None;
+            }
+            let table = decoded.execution();
             let selected =
-                crate::glr_streaming_runtime::followed_tree_mark(source, self.language, table)?;
-            crate::glr_streaming_runtime::parse_dispatched_glr(
+                crate::glr_streaming_runtime::followed_tree_mark(source, self.language, table);
+            let parsed = crate::glr_streaming_runtime::parse_dispatched_glr(
                 source,
                 self.language,
                 table,
                 EngineDispatch::StreamingGlr,
-                crate::glr_streaming_runtime::Ambiguities::Around(selected),
+                selected.map_or(
+                    crate::glr_streaming_runtime::Ambiguities::Summarize,
+                    crate::glr_streaming_runtime::Ambiguities::Around,
+                ),
             )
-            .ok()
+            .ok()?;
+            let mut found = parsed.result.ambiguities?;
+            if selected.is_none() || !parsed.repaired.is_empty() {
+                // This driver repairs a mistake in its own way, so none of its
+                // trees has to be the one of the document.
+                found.selected = None;
+            }
+            Some(found)
         });
-        let found = parsed.filter(|parsed| parsed.repaired.is_empty());
-        found
-            .and_then(|parsed| parsed.result.ambiguities)
-            .into_iter()
-            .collect()
+        parsed.into_iter().collect()
     }
 }
 

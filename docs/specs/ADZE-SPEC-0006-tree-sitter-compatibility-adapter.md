@@ -78,7 +78,10 @@ claim_class = "runtime_behavior"
 ## Non-Goals
 
 - No full Tree-sitter query parity yet.
-- No C ABI compatibility guarantee.
+- No C ABI compatibility guarantee for `ts_compat`. The separate, experimental
+  crate `adze-engine` has Tree-sitter's C functions. It is no part of this
+  adapter, and [its own page](../reference/tree-sitter-compatibility.md#the-c-functions-of-adze-engine)
+  says what it was compared with.
 - No imported grammar corpus parity claim.
 - No GLR forest exposure through `ts_compat`.
 

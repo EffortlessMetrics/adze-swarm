@@ -101,7 +101,7 @@ snap:
     cargo insta review
 
 # Update docs/status/KNOWN_RED.md whenever ci-supported targets change.
-# Run formatting, strict Clippy and tests for the seven supported core crates
+# Run formatting, strict Clippy and tests for the eight supported core crates
 # (the merge queue sets SUPPORTED_PROOF_PART to run one part: checks, tests-tool, tests-core or tests-features)
 ci-supported:
     # #867: authoritative no-panic gate. Cheap static scan first so the
@@ -114,14 +114,15 @@ ci-supported:
 
 _ci-supported-tooling:
     # A broken link otherwise reaches main and fails only the nightly.
-    env -u CARGO_ENCODED_RUSTDOCFLAGS RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+    env -u CARGO_ENCODED_RUSTDOCFLAGS RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen -p adze-engine
     cargo test --locked -p xtask --test guide_samples
     RELEASE_SURFACE_MODE=fixed ./scripts/validate-release-surface.sh
     ./scripts/check-publish.sh
-    # Default-feature checks can't see these three.
+    # Default-feature checks can't see these four.
     cargo clippy --locked -p adze --lib --no-default-features --features tree-sitter-c2rust -- -D warnings
     cargo clippy --locked --manifest-path example/Cargo.toml -- -D warnings
-    cargo check --locked --all-features --all-targets -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+    cargo clippy --locked --manifest-path engine/parity/Cargo.toml --all-targets -- -D warnings
+    cargo check --locked --all-features --all-targets -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen -p adze-engine
     bash scripts/check-generated-views.sh
     bash scripts/check-selected-trees.sh
     just check-dev-tools

@@ -13,7 +13,7 @@ use std::path::Path;
 pub mod converter;
 pub mod evaluator;
 mod flatten;
-pub(crate) use flatten::FlatGrammar;
+pub(crate) use flatten::{FlatGrammar, Origin};
 /// Recognize common grammar helpers and expand them into rule expressions.
 pub mod helpers;
 pub mod imported_identity;
@@ -376,8 +376,11 @@ pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
 
 /// Lower the `grammar.json` document that `tree-sitter generate` writes.
 pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
+    let text = document.to_string();
     let (grammar, ranks) = from_evaluated(document)?;
-    flatten::lower(&grammar, &ranks)
+    let mut flat = flatten::lower(&grammar, &ranks)?;
+    flat.origin.document = text;
+    Ok(flat)
 }
 
 /// Read the declarations of `grammar.js` without converting them.

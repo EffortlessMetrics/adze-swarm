@@ -7,6 +7,7 @@ name = "adze"
 version = "0.10.0"
 dependencies = [
  "adze-bdd-governance-core",
+ "adze-engine",
  "adze-glr-core",
  "adze-ir",
  "adze-linecol-core",
@@ -53,6 +54,10 @@ dependencies = [
  "adze",
  "adze-tool",
 ]
+
+[[package]]
+name = "adze-engine"
+version = "0.10.0"
 
 [[package]]
 name = "adze-glr-core"

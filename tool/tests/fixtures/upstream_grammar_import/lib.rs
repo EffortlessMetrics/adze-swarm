@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use adze::ambiguity_budget::with_ambiguity_limit;
-use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze::document::{AdzeDocument, AdzeNode, NodeId, ParseOutcome};
 use adze::glr_parser::SelectionReason;
 use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
@@ -139,7 +139,8 @@ fn describe(
     )
 }
 
-fn reference(language: LanguageFn, source: &str) -> Vec<String> {
+/// Tree-sitter's own tree, also for text with mistakes.
+fn reference_tree(language: LanguageFn, source: &str) -> (bool, Vec<String>) {
     fn walk(cursor: &mut tree_sitter::TreeCursor<'_>, depth: usize, out: &mut Vec<String>) {
         let node = cursor.node();
         out.push(describe(
@@ -163,16 +164,27 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language.into()).unwrap();
     let tree = parser.parse(source, None).unwrap();
-    assert!(
-        !tree.root_node().has_error(),
-        "{source:?} is not valid input"
-    );
     let mut out = Vec::new();
     walk(&mut tree.walk(), 0, &mut out);
-    out
+    (tree.root_node().has_error(), out)
+}
+
+fn reference(language: LanguageFn, source: &str) -> Vec<String> {
+    let (has_error, tree) = reference_tree(language, source);
+    assert!(!has_error, "{source:?} is not valid input");
+    tree
 }
 
 fn imported(document: &AdzeDocument) -> Vec<String> {
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    imported_tree(document)
+}
+
+fn imported_tree(document: &AdzeDocument) -> Vec<String> {
     fn walk(node: AdzeNode<'_>, depth: usize, field: Option<&str>, out: &mut Vec<String>) {
         // An extra between the parts of a hidden node is not part of its field.
         let field = node.field_name().or(field.filter(|_| !node.is_extra()));
@@ -198,11 +210,6 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
             walk(child, depth, field.filter(|_| !child.is_extra()), out);
         }
     }
-    assert!(
-        document.diagnostics().is_empty(),
-        "{:?}",
-        document.diagnostics()
-    );
     let mut out = Vec::new();
     walk(document.tree().root(), 0, None, &mut out);
     out
@@ -859,8 +866,10 @@ fn an_extra_can_also_be_required() {
         "!# note\n",
         "! # note\n# extra\na # last",
         "( ) # one\n!#two\n#three\n( #four\n )",
+        // Tree-sitter skips the first half of `^^` before it looks for the rest.
+        "^",
     );
-    for bad in ["()", "!", "! a # late", "^"] {
+    for bad in ["()", "!", "! a # late", "^ a"] {
         let document = trivia::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
@@ -1232,8 +1241,8 @@ fn comments_can_have_parts() {
     }
 }
 
-/// Both engines keep the comments around a mistake, with their parts. The
-/// forked grammar repairs with the GLR driver.
+/// A mistake leaves the comments around it with their parts, where Tree-sitter
+/// does not take them for something else.
 #[test]
 fn comments_with_parts_stay_beside_a_mistake() {
     fn comments_in(document: &AdzeDocument) -> Vec<(String, String, usize)> {
@@ -1253,12 +1262,13 @@ fn comments_with_parts_stay_beside_a_mistake() {
         }
         found
     }
-    for source in [
-        "#!x one\na: /* two */ b ? : [[ three ]] c: # four",
-        "a: [=[ one ]=] = b: /* two */ c:",
-        "a: /* one */ ) # two\n b: [[ three ]] c:",
+    for (source, count) in [
+        ("#!x one\na: /* two */ b ? : [[ three ]] c: # four", 4),
+        // The scanner can read the text up to `*/` as the one of a comment.
+        ("a: [=[ one ]=] = b: /* two */ c:", 1),
+        ("a: /* one */ ) # two\n b: [[ three ]] c:", 3),
         // The rest of a comment changes the state of the scanner here.
-        "\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"",
+        ("\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"", 2),
     ] {
         let plain = comments::parse_document(source).unwrap();
         let forked = forked_comments::parse_document(source).unwrap();
@@ -1275,7 +1285,7 @@ fn comments_with_parts_stay_beside_a_mistake() {
         };
         assert_eq!(spans(&plain), spans(&forked), "{source:?}");
         let expected = comments_in(&plain);
-        assert!(expected.len() >= 2, "{source:?}");
+        assert_eq!(expected.len(), count, "{source:?}");
         assert_eq!(comments_in(&forked), expected, "{source:?}");
     }
 }
@@ -2071,6 +2081,23 @@ fn a_document_finds_its_ambiguities_when_asked() {
     assert!(refused.contains("limit"), "{refused}");
 }
 
+/// A mistake elsewhere does not hide the other readings of a part. They belong
+/// to Adze's own repair, so none of them is said to be the one in the document.
+#[test]
+fn a_mistake_does_not_hide_ambiguities() {
+    for source in ["a * b; +", "a * b; c * ;", "a * b"] {
+        let document = ties::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+        let [found] = document.ambiguities() else {
+            panic!("{source:?}: {:?}", document.ambiguities())
+        };
+        assert!(found.alternatives.len() > 1, "{source:?}: {found:?}");
+        assert_eq!(found.selected, None, "{source:?}");
+    }
+    let one = ties::parse_document("a; +").unwrap();
+    assert!(one.ambiguities().is_empty(), "{:?}", one.ambiguities());
+}
+
 /// Each parse has its own C scanner, so threads that parse with the same and
 /// with other grammars at once do not see each other's scanner state.
 #[test]
@@ -2183,6 +2210,264 @@ fn go_source() {
     same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
 }
 
+/// After an edit, `reparse` keeps what it can, and the document is the one that
+/// a parse from the start gives.
+#[test]
+fn a_document_after_an_edit_equals_a_fresh_one() {
+    use adze::document::{ParseOptions, SourceEdit};
+
+    fn nodes(document: &AdzeDocument) -> Vec<String> {
+        let mut found = vec![format!("{:?}", document.diagnostics())];
+        let mut open = vec![document.tree().root()];
+        while let Some(node) = open.pop() {
+            found.push(format!("{:?} {:?}", node.record(), node.field_name()));
+            open.extend(
+                (0..node.child_count())
+                    .rev()
+                    .filter_map(|index| node.child(index)),
+            );
+        }
+        found
+    }
+    type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+    fn check(parse: Parse, text: &str, typed: &[&str], different: &mut Vec<String>) -> usize {
+        let old = parse(text).unwrap();
+        let mut count = 0;
+        for start in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+            let next = text[start..].chars().next().map_or(0, char::len_utf8);
+            let insert = typed.iter().map(|typed| (start, *typed));
+            for (end, typed) in insert.chain([(start + next, ""), (start + next, typed[0])]) {
+                let new = format!("{}{typed}{}", &text[..start], &text[end..]);
+                let edit = SourceEdit {
+                    start_byte: start,
+                    old_end_byte: end,
+                    new_end_byte: start + typed.len(),
+                };
+                let edited = old.reparse(&new, &[edit], ParseOptions::default()).unwrap();
+                assert!(edited.metadata().incremental_used);
+                count += 1;
+                let (edited, fresh) = (nodes(&edited), nodes(&parse(&new).unwrap()));
+                if edited != fresh {
+                    let line = edited.iter().zip(&fresh).find(|(a, b)| a != b);
+                    different.push(format!("{text:?} -> {new:?}\n  {line:?}"));
+                }
+            }
+        }
+        count
+    }
+    let mut different = Vec::new();
+    let mut count = 0;
+    let json = r#"{"a": [1, -2.5e10, "x é"], "b": {"c": true}} // end"#;
+    for (parse, text, typed) in [
+        (
+            json::parse_document as Parse,
+            json,
+            &["]", "1", "\"", " ", ","][..],
+        ),
+        (
+            calls::parse_document,
+            "def a: b(c) <<x #{f(a) do b end} y>> do d end; e",
+            &["(", "x", " ", "<<", ">>", "}"],
+        ),
+        (
+            comments::parse_document,
+            "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i",
+            &[" ", "=", "]=]", "*/", "/*", "\n", "#", "!"],
+        ),
+        (
+            wrapped::parse_document,
+            "one = a (b c) d; two = e: x; three = f;",
+            &["x", " ", "(z) ", ";"],
+        ),
+        (
+            ties::parse_document,
+            "a * b; c * d;\nx",
+            &["*", ";", " ", "a"],
+        ),
+        (
+            trivia::parse_document,
+            "( ) # one\n!#two\n#three\n( #four\n ) a ~ b ^^ [=a end",
+            &["^", "#", "(", "\n", "a"],
+        ),
+        (stacks::parse_document, "a", &["a", "(", ")", "[", " "]),
+        (
+            stars::parse_document,
+            "*a\t1* b",
+            &["*", "a", "1", " ", "\t"],
+        ),
+        (lists::parse_document, "a, b, c", &["a", ",", " ", ";"]),
+        (shell::parse_document, "a | b c\n", &["a", "|", "\n", " "]),
+        (
+            notes::parse_document,
+            "~x~a 1 ~b~ 2\na\n",
+            &["~", "1", "a", " ", "\n"],
+        ),
+    ] {
+        count += check(parse, text, typed, &mut different);
+    }
+    let differ = different.len();
+    assert!(
+        differ == 0,
+        "{differ} of {count}:\n{}",
+        different.join("\n")
+    );
+}
+
+/// The language knows the kind of each node but `ERROR`.
+fn assert_named_by_language(tree: Tree) {
+    let language = tree.language();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        let id = node.kind_id();
+        if node.is_error() {
+            assert_eq!((id, node.kind()), (u16::MAX, "ERROR"));
+        } else {
+            assert_eq!(language.node_kind_for_id(id), Some(node.kind()));
+            assert_eq!(language.node_kind_is_named(id), node.is_named());
+        }
+        pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+}
+
+/// Broken text gives Tree-sitter's tree, and a diagnostic for each mistake.
+macro_rules! same_mistakes {
+    ($($module:ident, $language:expr, $($source:expr),+;)+) => {
+        $($({
+            let (source, language): (&str, LanguageFn) = ($source, $language);
+            let (has_error, expected) = reference_tree(language, source);
+            assert!(has_error, "{source:?} is valid");
+            let document = $module::parse_document(source).unwrap();
+            assert_eq!(imported_tree(&document), expected, "{source:?}");
+            assert_ne!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+            assert!(!document.diagnostics().is_empty(), "{source:?}");
+            assert_eq!(document.metadata().error_count, document.diagnostics().len());
+            assert_named_by_language(Tree::from_document(
+                Arc::new(
+                    Language::from_generated(
+                        $module::GRAMMAR_NAME,
+                        &$module::LANGUAGE_DESCRIPTOR_V2,
+                        &$module::START_IDENTITY,
+                    )
+                    .unwrap(),
+                ),
+                &document,
+            ));
+            for diagnostic in document.diagnostics() {
+                let [id] = diagnostic.related_nodes[..] else {
+                    panic!("{source:?}: {diagnostic:?}");
+                };
+                let node = document.tree().node(id).unwrap();
+                assert!(node.is_error() || node.is_missing(), "{source:?}");
+            }
+        })+)+
+    };
+}
+
+/// A hidden rule around one node has no node of its own, as in the parsers that
+/// Adze's tables drive, and its field goes to that node. So code that asks for a
+/// field or a child gets a node with a name.
+#[test]
+fn a_hidden_rule_around_one_node_has_no_node() {
+    fn field<'d>(node: AdzeNode<'d>, name: &str) -> (Option<&'d str>, bool, &'d str) {
+        let child = node.child_by_field_name(name).unwrap();
+        let text = child.utf8_text().unwrap();
+        (child.kind_name(), child.is_named(), text)
+    }
+    let document = json::parse_document(r#"{"a": 1}"#).unwrap();
+    let object = document.tree().root().child(0).unwrap();
+    assert_eq!(object.kind_name(), Some("object"));
+    let pair = object.child(1).unwrap();
+    assert_eq!(field(pair, "key"), (Some("string"), true, "\"a\""));
+    assert_eq!(field(pair, "value"), (Some("number"), true, "1"));
+    assert_eq!(pair.child_count(), 3);
+    assert_eq!(document.tree().node_count(), 11);
+
+    // This grammar has conflicts, a supertype and a rule around that.
+    let document = features::parse_document("let a = b.c").unwrap();
+    let statement = document.tree().root().child(0).unwrap();
+    assert_eq!(statement.kind_name(), Some("let_statement"));
+    let value = field(statement, "value");
+    assert_eq!(value, (Some("selector"), true, "b.c"));
+
+    // Here the child has another field than the rule. Neither may be lost, so
+    // the rule keeps its node.
+    let document = wrapped::parse_document("a = b : c;").unwrap();
+    let entry = document.tree().root().child(0).unwrap();
+    let note = entry.child_by_field_name("note").unwrap();
+    assert_eq!((note.kind_name(), note.is_named()), (Some("_note"), false));
+    assert_eq!(field(note, "text"), (Some("word"), true, "c"));
+}
+
+/// Each way to a node finds the same one, whatever the document leaves out.
+#[test]
+fn every_way_to_a_node_finds_the_same_one() {
+    fn check(document: AdzeDocument) -> usize {
+        let tree = document.tree();
+        for number in 0..tree.node_count() {
+            let node = tree.node(NodeId::new(number)).unwrap();
+            let edges: Vec<_> = node.child_edges().collect();
+            assert_eq!(node.child_count(), edges.len());
+            let hidden =
+                !node.is_visible() && node.record().alias_symbol_id().is_none() && !node.is_error();
+            if let ([only], true, true) = (&edges[..], hidden, number > 0) {
+                let inner = only.field_name();
+                let kept = inner.is_some() && node.field_name().is_some();
+                assert!(kept && inner != node.field_name(), "{node:?}");
+            }
+            for (index, edge) in edges.iter().enumerate() {
+                let child = node.child(index).unwrap();
+                assert_eq!(Some(child.node_id()), edge.child().map(|it| it.node_id()));
+                assert_eq!(child.parent_id(), Some(node.node_id()));
+                assert_eq!(child.child_index(), Some(index));
+                assert_eq!(child.field_name(), edge.field_name());
+                assert_eq!(child.field_name(), node.field_name_for_child(index));
+                let next = node.child(index + 1).map(|next| next.node_id());
+                assert_eq!(child.next_sibling().map(|next| next.node_id()), next);
+            }
+        }
+        tree.node_count()
+    }
+    let mut count = 0;
+    for source in [
+        "1 + 2 * 3 - 4 / 5 % 6",
+        "let b, c: []T = a\n\n  a = b;b += 0x1F",
+        "#1 true true\r\n\n\r\n",
+        "if a == b { return } else { let d; f(T(x), ",
+    ] {
+        count += check(features::parse_document(source).unwrap());
+    }
+    for source in ["a _ 1 #! {a b} [1]", "(1;a)(#!;b)[", "<#!a>"] {
+        count += check(choices::parse_document(source).unwrap());
+    }
+    for source in ["unit 1; unit a; pick b.c;", "[a + b] = (c, 1", "def a b"] {
+        count += check(queried::parse_document(source).unwrap());
+    }
+    for source in ["one = a (b c (d) ()) : x; b = c;", "a = (b : c;"] {
+        count += check(wrapped::parse_document(source).unwrap());
+    }
+    assert!(count > 150, "{count}");
+}
+
+/// Text with mistakes gives Tree-sitter's tree, with its `ERROR` and `MISSING`
+/// nodes, and a diagnostic for each of them.
+#[test]
+fn mistakes_give_the_tree_of_tree_sitter() {
+    unsafe {
+        same_mistakes!(
+            json, tree_sitter_json::LANGUAGE,
+            "[1, 2 3]", "{\"a\": }", "{\"a\" 1, \"b\": [}", "[1", "]", "nul [1]", "[\"a\", é]";
+            calls, LanguageFn::from_raw(tree_sitter_calls),
+            "def a b;", "def a: b", "<<#{f(a) b}>> def a: b;", "def a: f(;";
+            comments, LanguageFn::from_raw(tree_sitter_comments),
+            "a: [=[ one ]=] = b: /* two */ c:", "a /* b */ b:", "( a";
+            trivia, LanguageFn::from_raw(tree_sitter_trivia),
+            "()", "! a", "a ^ b", "[= a";
+            wrapped, LanguageFn::from_raw(tree_sitter_wrapped),
+            "one = a (b c d;", "a = ; b = c;";
+        );
+    }
+}
+
 /// The source text of every node of this kind without an error inside.
 fn intact<'a>(document: &AdzeDocument, source: &'a str, kind: &str) -> Vec<&'a str> {
     let mut nodes = vec![document.tree().root()];
@@ -2236,32 +2521,43 @@ fn unfinished_blocks_keep_a_tree() {
 #[test]
 fn a_missing_bracket_is_one_mistake_where_lines_matter() {
     let rest = "h(b, c)\n".repeat(12);
-    for (first, found) in [
-        ("g(a\n", "h"),
-        ("g(a, k(b)\n", "h"),
-        ("g(a,, b)\n", ","),
-        ("g(a))\n", ")"),
+    let plain = unsafe { LanguageFn::from_raw(tree_sitter_blocks) };
+    let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_blocks) };
+    let check = |document: AdzeDocument, source: &str, found: &[&str], lines: usize| {
+        let mistakes: Vec<_> = (document.diagnostics().iter())
+            .map(|mistake| &source[mistake.byte_span()])
+            .collect();
+        assert_eq!(mistakes, found, "{source:?}");
+        let kept = intact(&document, source, "line");
+        assert_eq!(kept.len(), lines, "{source:?}: {kept:?}");
+    };
+    for (first, found, lines) in [
+        ("g(a, k(b)\n", "h", 11),
+        ("g(a,, b)\n", ",", 12),
+        ("g(a))\n", ")", 12),
         // Without `def`, this is a call, and the `:` is the first surprise.
-        ("f(a):\n  h(b, c)\n", ":"),
+        ("f(a):\n  h(b, c)\n", ":", 13),
     ] {
         let source = format!("{first}{rest}");
-        for document in [
-            blocks::parse_document(&source).unwrap(),
-            forked_blocks::parse_document(&source).unwrap(),
-        ] {
-            let mistakes: Vec<_> = (document.diagnostics().iter())
-                .map(|mistake| &source[mistake.byte_span()])
-                .collect();
-            assert_eq!(mistakes, [found], "{source:?}");
-            let kept = intact(&document, &source, "line");
-            assert!(kept.len() >= 12, "{source:?}: {kept:?}");
+        same_mistakes!(blocks, plain, &*source; forked_blocks, forked, &*source;);
+        for document in [blocks::parse_document, forked_blocks::parse_document] {
+            check(document(&source).unwrap(), &source, &[found], lines);
         }
     }
+    // Here Tree-sitter 0.27.3 reads `g(a h(b, c) h(b, c)` without the name `h`
+    // and the later `h(b`, or puts everything in one mistake. This test links an
+    // older version, so `engine/parity` checks that.
+    let source = format!("g(a\n{rest}");
+    let document = blocks::parse_document(&source).unwrap();
+    check(document, &source, &["h", "h"], 10);
+    let document = forked_blocks::parse_document(&source).unwrap();
+    check(document, &source, &["h"], 0);
 }
 
 /// Stop a parse at each place where it asks. Nothing of it may reach the next.
 #[test]
 fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
+    use adze::document::{ParseOptions, SourceEdit};
     use adze::errors::ParseErrorReason;
     use adze::parse_stop::{StopCause, stop_after};
     macro_rules! stops {
@@ -2302,6 +2598,28 @@ fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
                 questions += 1 + questions / 20;
             }
             assert!(questions > 1, "{source:?} never asks");
+            // The same for a later version of the text.
+            let (old, mut questions) = (parse().unwrap(), 0);
+            let new = format!("{source} ");
+            let edit = SourceEdit {
+                start_byte: source.len(),
+                old_end_byte: source.len(),
+                new_end_byte: new.len(),
+            };
+            let again = || old.reparse(&new, &[edit], ParseOptions::default());
+            let next = show(&again().unwrap());
+            loop {
+                let (document, reached) = stop_after(questions, again);
+                let Err(errors) = document else {
+                    assert!(!reached && questions > 1, "{source:?}");
+                    assert_eq!(show(&document.unwrap()), next, "{source:?}");
+                    break;
+                };
+                assert!(reached && errors.len() == 1, "{errors:?}");
+                assert!(matches!(errors[0].reason, ParseErrorReason::Stopped(_)));
+                assert_eq!(show(&again().unwrap()), next, "{questions} in {source:?}");
+                questions += 1 + questions / 20;
+            }
             // A search for other readings that stops is not the last word.
             let document = parse().unwrap();
             let all = format!("{:?}", parse().unwrap().ambiguities());
@@ -2326,4 +2644,435 @@ fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
         "a: /* one */ ) # two\n b:"
     );
     stops!(json, "[1, {\"a\": null}]", "[1, {\"a\" null}, ]");
+    // In a text this long, Tree-sitter's steps ask on the way too.
+    stops!(
+        json,
+        &"[1, {\"a\": null}]\n".repeat(40),
+        &"[1, {\"a\" null}, ]\n".repeat(40)
+    );
+}
+
+/// A limit also holds while the mistakes are described, so that the first look
+/// at them is no surprise. Without one, that is work for whoever looks.
+#[test]
+fn a_time_limit_ends_long_parses_with_and_without_mistakes() {
+    use adze::errors::ParseErrorReason;
+    use adze::parse_stop::{StopCause, with_time_limit};
+    use std::time::Duration;
+    for part in ["[1, {\"a\": null}],\n", "[1, {\"a\" null}, ]],\n"] {
+        let source = part.repeat(100_000);
+        let limited = |limit| with_time_limit(limit, || json::parse_document(&source));
+        let errors = limited(Duration::from_millis(5)).unwrap_err();
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        let time = matches!(
+            error.reason,
+            ParseErrorReason::Stopped(StopCause::TimeLimit)
+        );
+        assert!(time, "{error:?}");
+    }
+    let source = "[1, {\"a\" null}, ]],\n".repeat(50);
+    let limited = with_time_limit(Duration::from_secs(3600), || json::parse_document(&source));
+    let free = json::parse_document(&source).unwrap();
+    assert_eq!(limited.unwrap().diagnostics(), free.diagnostics());
+}
+
+/// A limit around the first look at the diagnostics counts as well, if the parse
+/// had none. An empty list would mean that the text has no mistake.
+#[test]
+fn a_limit_ends_the_search_for_mistakes_after_the_parse() {
+    use adze::parse_stop::{StopCause, with_stop_flag, with_time_limit};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    let flag = Arc::new(AtomicBool::new(true));
+    let source = "[1, {\"a\" null}, ]],\n".repeat(50);
+    let document = json::parse_document(&source).unwrap();
+    for cause in [StopCause::TimeLimit, StopCause::StopFlag] {
+        let look = || match cause {
+            StopCause::TimeLimit => with_time_limit(Duration::ZERO, || document.diagnostics()),
+            _ => with_stop_flag(&flag, || document.diagnostics()),
+        };
+        let [stopped] = look() else {
+            panic!("{:?}", look())
+        };
+        assert_eq!(stopped.message, cause.to_string());
+        assert_eq!(stopped.byte_span(), 0..0);
+        assert!(stopped.to_string().starts_with(&cause.to_string()));
+    }
+    // Nothing of it stays.
+    let found = with_time_limit(Duration::from_secs(3600), || document.diagnostics());
+    assert!(found.len() > 50, "{}", found.len());
+    let again = json::parse_document(&source).unwrap();
+    assert_eq!(found, again.diagnostics());
+    // A text without mistakes needs no search.
+    let valid = json::parse_document("[1]").unwrap();
+    assert!(with_stop_flag(&flag, || valid.diagnostics()).is_empty());
+}
+
+/// Programs that read the message of a diagnostic, or the JSON, get the same
+/// form from every parser. Only the displayed text is a sentence.
+#[test]
+fn messages_have_the_form_that_programs_read() {
+    let document = json::parse_document("[1,,2]").unwrap();
+    let [found] = document.diagnostics() else {
+        panic!("{:?}", document.diagnostics())
+    };
+    let expected = found.expected.join(", ");
+    assert_eq!(found.message, format!(",; expected one of: {expected}"));
+    let shown = found.to_string();
+    let sentence =
+        format!("unexpected token \",\", expected one of: {expected} at 1:4 (bytes 3..4)");
+    assert_eq!(shown, sentence);
+
+    let document = json::parse_document("[1").unwrap();
+    let [found] = document.diagnostics() else {
+        panic!("{:?}", document.diagnostics())
+    };
+    assert!(
+        found.message.starts_with("end of input; expected one of: "),
+        "{}",
+        found.message
+    );
+    assert!(
+        found
+            .to_string()
+            .starts_with("unexpected end of input, expected one of: ")
+    );
+}
+
+/// Tree-sitter reads a wrong byte as no character at all.
+#[test]
+fn bytes_that_are_not_utf8_give_the_tree_of_tree_sitter() {
+    macro_rules! check {
+        ($module:ident, $language:expr, $($source:expr),+) => {{
+            let compatible = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut ours = adze::ts_compat::Parser::new();
+            ours.set_language(&compatible.unwrap()).unwrap();
+            let mut theirs = tree_sitter::Parser::new();
+            theirs.set_language(&$language.into()).unwrap();
+            $(for wrong in [
+                &b"\xff"[..], b"\x80\x80", b"\xe2\x82", b"\xc0\xaf", b"\xed\xa0\x80",
+                b"\xf0\x9f\x98", b"\xf5\x80\x80\x80", b"\x1a", b"\0",
+            ] {
+                let source: &str = $source;
+                for at in (0..=source.len()).filter(|at| source.is_char_boundary(*at)) {
+                    let (before, after) = source.as_bytes().split_at(at);
+                    let text = [before, wrong, after].concat();
+                    let tree = ours.parse(&text, None).unwrap();
+                    let expected = theirs.parse(&text, None).unwrap();
+                    let mut open = vec![(tree.root_node(), expected.root_node())];
+                    while let Some((node, expected)) = open.pop() {
+                        assert_eq!(node.kind(), expected.kind(), "{text:x?}");
+                        assert_eq!(node.byte_range(), expected.byte_range(), "{text:x?}");
+                        assert_eq!(node.is_error(), expected.is_error(), "{text:x?}");
+                        assert_eq!(node.is_missing(), expected.is_missing(), "{text:x?}");
+                        assert_eq!(
+                            node.child_count(),
+                            expected.child_count(),
+                            "{:?}\n{}\n{}",
+                            String::from_utf8_lossy(&text),
+                            tree.root_node().to_sexp(),
+                            expected.to_sexp()
+                        );
+                        open.extend((0..node.child_count()).map(|index| {
+                            (node.child(index).unwrap(), expected.child(index).unwrap())
+                        }));
+                    }
+                }
+            })+
+        }};
+    }
+    check!(
+        json,
+        tree_sitter_json::LANGUAGE,
+        r#"[1, {"éa": null}] // b"#
+    );
+    let comments = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    // The scanner sees them too.
+    check!(comments, comments, "a: #!b c\nd: e", "a: #b\nc: d");
+}
+
+/// Text that the grammar keeps in no node of its own stays when the children
+/// are left out.
+#[test]
+fn an_injection_has_the_text_between_the_children() {
+    use adze::query::{HighlightEvent, HighlightLanguage};
+    let inside = "((note) @injection.content (#set! injection.self))";
+    let language =
+        HighlightLanguage::new("calls", calls::parse_document, "(name) @n", inside, "").unwrap();
+    let source = "def a: b <<def f: g(#{c});>>; x";
+    let document = calls::parse_document(source).unwrap();
+    let mut is_open = false;
+    let mut names = Vec::new();
+    for event in language.highlight(&document, |_| Some(&language)).unwrap() {
+        match event {
+            HighlightEvent::Start(_) => is_open = true,
+            HighlightEvent::End => is_open = false,
+            HighlightEvent::Source(range) if is_open => names.push(&source[range]),
+            HighlightEvent::Source(_) => {}
+        }
+    }
+    assert_eq!(names, ["a", "b", "f", "g", "c", "x"]);
+}
+
+/// An editor hands each change to the old tree and then to the next parse. The
+/// old nodes move as in Tree-sitter, the new tree is the one that a fresh parse
+/// gives, and all changes that Tree-sitter finds are reported.
+#[test]
+fn an_edited_tree_moves_and_is_reused_as_in_tree_sitter() {
+    use adze::ts_compat::{InputEdit, Node, Parser, Point};
+
+    // Each node with its kind, its places and whether it is an error.
+    macro_rules! places {
+        ($tree:expr) => {{
+            let mut found = Vec::new();
+            let mut open = vec![$tree.root_node()];
+            while let Some(node) = open.pop() {
+                let (start, end) = (node.start_position(), node.end_position());
+                let points = [(start.row, start.column), (end.row, end.column)];
+                let errors = (node.is_error(), node.is_missing(), node.has_error());
+                // Hidden tokens stay as nodes here, and Tree-sitter leaves them out.
+                if !node.kind().starts_with('_') {
+                    found.push((node.kind().to_owned(), node.byte_range(), points, errors));
+                }
+                open.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+            }
+            found
+        }};
+    }
+    fn ids(tree: &Tree) -> std::collections::HashSet<usize> {
+        let mut found = std::collections::HashSet::new();
+        let mut open = vec![tree.root_node()];
+        while let Some(node) = open.pop() {
+            found.insert(node.id());
+            open.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+        }
+        found
+    }
+    fn point(text: &[u8], at: usize) -> (usize, usize) {
+        let before = &text[..at];
+        let line = before.iter().rposition(|byte| *byte == b'\n');
+        let rows = before.iter().filter(|byte| **byte == b'\n').count();
+        (rows, at - line.map_or(0, |line| line + 1))
+    }
+    let (mut compared, mut reused) = (0, 0);
+    macro_rules! check {
+        ($module:ident, $language:expr, $text:expr, $typed:expr) => {{
+            let language = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut ours = Parser::new();
+            ours.set_language(&language.unwrap()).unwrap();
+            let mut theirs = tree_sitter::Parser::new();
+            theirs.set_language(&$language.into()).unwrap();
+            let (text, all_typed): (&[u8], &[&[u8]]) = ($text, &$typed);
+            let first = ours.parse(text, None).unwrap();
+            let fresh = places!(first);
+            for start in 0..=text.len() {
+                let insert = all_typed.iter().map(|typed| (start, *typed));
+                let next = (start + 1).min(text.len());
+                let far = (start + 7).min(text.len());
+                for (end, typed) in insert.chain([(next, &b""[..]), (far, b""), (far, b"\n ")]) {
+                    let new = [&text[..start], typed, &text[end..]].concat();
+                    let new_end = start + typed.len();
+                    let [at, old_at, new_at] =
+                        [point(text, start), point(text, end), point(&new, new_end)];
+                    let mut old = if start % 2 == 0 {
+                        first.clone()
+                    } else {
+                        ours.parse(text, None).unwrap()
+                    };
+                    old.edit(&InputEdit {
+                        start_byte: start,
+                        old_end_byte: end,
+                        new_end_byte: new_end,
+                        start_position: at.into(),
+                        old_end_position: old_at.into(),
+                        new_end_position: new_at.into(),
+                    });
+                    let mut expected = theirs.parse(text, None).unwrap();
+                    let c_point = |(row, column)| tree_sitter::Point::new(row, column);
+                    expected.edit(&tree_sitter::InputEdit {
+                        start_byte: start,
+                        old_end_byte: end,
+                        new_end_byte: new_end,
+                        start_position: c_point(at),
+                        old_end_position: c_point(old_at),
+                        new_end_position: c_point(new_at),
+                    });
+                    let about = || {
+                        let [old, new] = [text, &new].map(String::from_utf8_lossy);
+                        format!("{old:?} -> {new:?}")
+                    };
+                    assert_eq!(places!(old), places!(expected), "{}", about());
+                    // The edit is for one of the copies only.
+                    assert_eq!(places!(first), fresh, "{}", about());
+
+                    let next = ours.parse(&new, Some(&old)).unwrap();
+                    let alone = ours.parse(&new, None).unwrap();
+                    assert_eq!(places!(next), places!(alone), "{}", about());
+                    reused += usize::from(!ids(&old).is_disjoint(&ids(&next)));
+                    // Without the edit, the old tree is of no use.
+                    let wrong = ours.parse(&new, Some(&first)).unwrap();
+                    assert_eq!(places!(wrong), places!(alone), "{}", about());
+
+                    let expected_next = theirs.parse(&new, None).unwrap();
+                    if places!(expected_next) == places!(next) {
+                        let ranges: Vec<_> = old.changed_ranges(&next).collect();
+                        assert!(ranges.is_sorted_by(|a, b| a.end_byte < b.start_byte));
+                        for change in expected.changed_ranges(&expected_next) {
+                            let has = |range: &&adze::ts_compat::Range| {
+                                range.start_byte <= change.start_byte
+                                    && change.end_byte <= range.end_byte
+                            };
+                            let found = ranges.iter().find(has);
+                            assert!(found.is_some(), "{}: {change:?} {ranges:?}", about());
+                        }
+                        compared += 1;
+                    }
+                }
+            }
+        }};
+    }
+    let typed = [&b"]"[..], b"1", b"\"", b" ", b"\n\n", b","];
+    let json = "{\"a\": [1, -2.5e10, \"x é\"],\n \"b\": {\"c\": true}} // end";
+    check!(json, tree_sitter_json::LANGUAGE, json.as_bytes(), typed);
+    // Bytes that are no text, and parts of a character that come together.
+    let damaged = b"[1, \"\xc3\", 2] // \xff";
+    let typed = [&b"\xa9"[..], b"\xc3", b"1"];
+    check!(json, tree_sitter_json::LANGUAGE, damaged, typed);
+    let calls = unsafe { LanguageFn::from_raw(tree_sitter_calls) };
+    let source = b"def a: b(c) <<x #{f(a) do b end}\n y>> do d end; e";
+    check!(calls, calls, source, [&b"("[..], b"x", b" ", b"<<", b"}"]);
+    let lists = unsafe { LanguageFn::from_raw(tree_sitter_lists) };
+    check!(lists, lists, b"a, b, c", [&b"a"[..], b",", b" ", b"\n"]);
+    assert!(compared > 800, "compared only {compared}");
+    assert!(reused > 800, "reused only {reused}");
+
+    // Numbers that fit no text, and the tree of another language.
+    let language = |name, descriptor, identity| {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&Language::from_generated(name, descriptor, identity).unwrap())
+            .unwrap();
+        parser
+    };
+    let mut ours = language(
+        json::GRAMMAR_NAME,
+        &json::LANGUAGE_DESCRIPTOR_V2,
+        &json::START_IDENTITY,
+    );
+    let mut others = language(
+        lists::GRAMMAR_NAME,
+        &lists::LANGUAGE_DESCRIPTOR_V2,
+        &lists::START_IDENTITY,
+    );
+    let other = others.parse("a, b", None).unwrap();
+    let far = usize::MAX;
+    for text in ["", "[1, 2]", "{\"a\" 1}", "\n\n[1]\n"] {
+        let alone = ours.parse(text, None).unwrap();
+        let next = ours.parse(text, Some(&other)).unwrap();
+        assert_eq!(places!(next), places!(alone));
+        for ranges in [other.changed_ranges(&next), next.changed_ranges(&other)] {
+            assert!(
+                ranges
+                    .into_iter()
+                    .all(|range| range.start_byte < range.end_byte)
+            );
+        }
+        for (start_byte, old_end_byte, new_end_byte) in [
+            (0, 0, 0),
+            (1, 3, 2),
+            (3, 1, 0),
+            (0, far, 1),
+            (1, 1, far),
+            (far, far, far),
+        ] {
+            let mut old = ours.parse("[1, [2]]", None).unwrap();
+            for _ in 0..3 {
+                old.edit(&InputEdit {
+                    start_byte,
+                    old_end_byte,
+                    new_end_byte,
+                    start_position: Point::new(start_byte, far),
+                    old_end_position: Point::new(old_end_byte, 0),
+                    new_end_position: Point::new(new_end_byte, 1),
+                });
+                let last = old.root_node().child(0).and_then(|list| list.child(3));
+                let _ = last.and_then(|node| node.parent()).as_ref().map(Node::id);
+                places!(old);
+                old.walk().goto_descendant(3);
+                let next = ours.parse(text, Some(&old)).unwrap();
+                assert_eq!(places!(next), places!(alone));
+                old.changed_ranges(&next).count();
+            }
+        }
+    }
+}
+
+/// A child that a caller asks for by its number is the one that a cursor finds
+/// there. Long lists and hidden tokens take other ways to it.
+#[test]
+fn children_by_number_are_those_of_a_cursor() {
+    let mut looked = 0;
+    macro_rules! check {
+        ($module:ident, $text:expr) => {{
+            let language = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut parser = adze::ts_compat::Parser::new();
+            parser.set_language(&language.unwrap()).unwrap();
+            let text: &str = &$text;
+            for cut in [0, 1, 2, 3, 5, 9] {
+                let middle = text.len() / 2;
+                let text = [&text[..middle], &text[(middle + cut).min(text.len())..]].concat();
+                let tree = parser.parse(&text, None).unwrap();
+                let mut open = vec![tree.root_node()];
+                while let Some(node) = open.pop() {
+                    let mut cursor = node.walk();
+                    let mut more = cursor.goto_first_child();
+                    let mut count = 0;
+                    while more {
+                        let (expected, child) = (cursor.node(), node.child(count));
+                        assert_eq!(child, Some(expected), "{count} of {node:?}: {text:?}");
+                        let child = child.unwrap();
+                        assert_eq!(child.range(), expected.range(), "{text:?}");
+                        assert_eq!(child.kind(), expected.kind(), "{text:?}");
+                        assert_eq!(child.field_name(), cursor.field_name(), "{text:?}");
+                        open.push(child);
+                        count += 1;
+                        more = cursor.goto_next_sibling();
+                    }
+                    assert_eq!(node.child_count(), count, "{node:?}: {text:?}");
+                    assert_eq!(node.child(count), None, "{node:?}: {text:?}");
+                    looked += count;
+                }
+            }
+        }};
+    }
+    for count in [1, 2, 7, 15, 16, 17, 18, 33, 65, 130, 300] {
+        check!(json, format!("[{}1]", "1, {\"a\": 2}, ".repeat(count)));
+        check!(blocks, "a(b)\ndef f(a):\n  g(a)\n".repeat(count));
+        check!(blocks, format!("def f(a):\n{}", "  g(a)\n".repeat(count)));
+        check!(calls, format!("all {}d", "let a; ".repeat(count)));
+        check!(
+            calls,
+            format!("<<{}>> def a: b;", "#{f(a) }x".repeat(count))
+        );
+        check!(lists, format!("{}a", "a, ".repeat(count)));
+        check!(
+            comments,
+            "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i\n".repeat(count)
+        );
+    }
+    assert!(looked > 50_000, "looked at {looked} children only");
 }

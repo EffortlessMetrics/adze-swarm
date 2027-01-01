@@ -22,6 +22,19 @@ pub(super) fn compile_regexes(query: &super::ast::Query) -> SharedRegexes {
     Arc::new(compiled.collect())
 }
 
+/// The regex of each predicate that has one.
+#[cfg(feature = "query")]
+pub(super) fn known_regexes<'r>(
+    predicates: &[Predicate],
+    regexes: &'r SharedRegexes,
+) -> Vec<Option<&'r Regex>> {
+    let find = |predicate: &Predicate| match predicate {
+        Predicate::Match { regex, .. } | Predicate::NotMatch { regex, .. } => regexes.get(regex),
+        _ => None,
+    };
+    predicates.iter().map(find).collect()
+}
+
 /// Context for predicate evaluation
 pub struct PredicateContext<'a> {
     /// Source text
@@ -74,136 +87,94 @@ impl<'a> PredicateContext<'a> {
         predicate: &Predicate,
         texts: &HashMap<u32, Vec<Option<&str>>>,
     ) -> bool {
+        self.evaluate_each(predicate, None, |capture| {
+            texts.get(&capture).into_iter().flatten().copied()
+        })
+    }
+
+    /// The same, with the texts of a capture as `texts` lists them. A caller who
+    /// asks often passes the regex of the predicate, if it is known.
+    pub(super) fn evaluate_each<'t, I>(
+        &self,
+        predicate: &Predicate,
+        known: Option<&Regex>,
+        texts: impl Fn(u32) -> I,
+    ) -> bool
+    where
+        I: Iterator<Item = Option<&'t str>>,
+    {
+        // All texts are there, at least one, and pass this test.
+        let all = |capture: u32, test: &dyn Fn(&str) -> bool| {
+            let mut texts = texts(capture).peekable();
+            texts.peek().is_some() && texts.all(|text| text.is_some_and(test))
+        };
+        let is_there = |capture| all(capture, &|_| true);
         match predicate {
             Predicate::Eq {
                 capture1,
-                capture2,
-                value,
-            } => self
-                .evaluate_eq_texts(*capture1, capture2.as_ref(), value.as_ref(), texts)
-                .unwrap_or(false),
-
+                capture2: Some(capture2),
+                ..
+            } => {
+                let first = texts(*capture1).next().flatten();
+                let is_first = |text: &str| Some(text) == first;
+                all(*capture1, &is_first) && all(*capture2, &is_first)
+            }
+            Predicate::Eq {
+                capture1,
+                value: Some(value),
+                ..
+            } => all(*capture1, &|text| text == value),
             Predicate::NotEq {
                 capture1,
-                capture2,
-                value,
-            } => self
-                .evaluate_not_eq_texts(*capture1, capture2.as_ref(), value.as_ref(), texts)
-                .unwrap_or(false),
-
-            Predicate::Match { capture, regex } => self
-                .evaluate_match_texts(*capture, regex, true, texts)
-                .unwrap_or(false),
-
-            Predicate::NotMatch { capture, regex } => self
-                .evaluate_match_texts(*capture, regex, false, texts)
-                .unwrap_or(false),
-
-            Predicate::AnyOf { capture, values } => self
-                .evaluate_any_of_texts(*capture, values, texts)
-                .unwrap_or(false),
-
-            Predicate::Set { .. } | Predicate::Is { .. } | Predicate::IsNot { .. } => {
-                // Property predicates are handled separately
-                true
+                capture2: Some(capture2),
+                ..
+            } => {
+                let second: HashSet<_> = texts(*capture2).flatten().collect();
+                is_there(*capture2) && all(*capture1, &|text| !second.contains(text))
             }
-
-            Predicate::Custom { name: _, args: _ } => {
-                // Custom predicates need external handlers
-                // eprintln!("Warning: Custom predicate '{}' not implemented", name);
-                true
+            Predicate::NotEq {
+                capture1,
+                value: Some(value),
+                ..
+            } => all(*capture1, &|text| text != value),
+            Predicate::Eq { .. } | Predicate::NotEq { .. } => false,
+            // The regex can match anywhere in a text, as in Tree-sitter.
+            Predicate::Match { capture, regex } => self.with_regex(regex, known, |regex| {
+                all(*capture, &|text| regex.is_match(text))
+            }),
+            Predicate::NotMatch { capture, regex } => self.with_regex(regex, known, |regex| {
+                all(*capture, &|text| !regex.is_match(text))
+            }),
+            Predicate::AnyOf { capture, values } => {
+                all(*capture, &|text| values.iter().any(|value| value == text))
             }
+            // The caller handles properties, and predicates of its own.
+            Predicate::Set { .. }
+            | Predicate::Is { .. }
+            | Predicate::IsNot { .. }
+            | Predicate::Custom { .. } => true,
         }
     }
 
-    /// All available occurrence texts for a capture slot, or `None` when
-    /// the slot is empty or any occurrence text is unavailable.
-    fn available_texts<'t>(texts: &[Option<&'t str>]) -> Option<Vec<&'t str>> {
-        if texts.is_empty() {
-            return None;
-        }
-        texts.iter().copied().collect()
-    }
-
-    /// Evaluate an equality comparison over resolved texts.
-    fn evaluate_eq_texts(
+    /// Patterns made by hand bypass the checks of the query compiler. An invalid
+    /// one is unavailable, never a match.
+    fn with_regex(
         &self,
-        capture1: u32,
-        capture2: Option<&u32>,
-        value: Option<&String>,
-        texts: &HashMap<u32, Vec<Option<&str>>>,
-    ) -> Option<bool> {
-        let first = Self::available_texts(texts.get(&capture1)?)?;
-        if let Some(capture2) = capture2 {
-            let second = Self::available_texts(texts.get(capture2)?)?;
-            let mut all = first;
-            all.extend(second);
-            Some(all.windows(2).all(|pair| pair[0] == pair[1]))
-        } else {
-            let value = value?;
-            Some(first.iter().all(|text| *text == value))
-        }
-    }
-
-    /// Evaluate #not-eq? over resolved texts: every occurrence must differ
-    /// from the value, or from every occurrence of the second capture.
-    fn evaluate_not_eq_texts(
-        &self,
-        capture1: u32,
-        capture2: Option<&u32>,
-        value: Option<&String>,
-        texts: &HashMap<u32, Vec<Option<&str>>>,
-    ) -> Option<bool> {
-        let first = Self::available_texts(texts.get(&capture1)?)?;
-        if let Some(capture2) = capture2 {
-            let second = Self::available_texts(texts.get(capture2)?)?;
-            let second: HashSet<_> = second.into_iter().collect();
-            Some(first.iter().all(|text| !second.contains(text)))
-        } else {
-            let value = value?;
-            Some(first.iter().all(|text| *text != value))
-        }
-    }
-
-    /// Evaluate #match? (`expected` is true) or #not-match? over resolved
-    /// texts: every occurrence must give the expected answer. The regex can
-    /// match anywhere in a text, as in Tree-sitter.
-    fn evaluate_match_texts(
-        &self,
-        capture: u32,
-        regex_str: &str,
-        expected: bool,
-        texts: &HashMap<u32, Vec<Option<&str>>>,
-    ) -> Option<bool> {
-        let resolved = Self::available_texts(texts.get(&capture)?)?;
-        let holds = |regex: &Regex| resolved.iter().all(|text| regex.is_match(text) == expected);
-        if let Some(regex) = self.shared.get(regex_str) {
-            return Some(holds(regex));
+        pattern: &str,
+        known: Option<&Regex>,
+        test: impl FnOnce(&Regex) -> bool,
+    ) -> bool {
+        if let Some(regex) = known.or_else(|| self.shared.get(pattern)) {
+            return test(regex);
         }
         let mut cache = self.regex_cache.borrow_mut();
-        if !cache.contains_key(regex_str) {
-            // Manually constructed patterns bypass compile-time validation;
-            // an invalid pattern is unavailable (`None`), never a match.
-            let regex = Regex::new(regex_str).ok()?;
-            cache.insert(regex_str.to_string(), regex);
+        if !cache.contains_key(pattern) {
+            let Ok(regex) = Regex::new(pattern) else {
+                return false;
+            };
+            cache.insert(pattern.to_string(), regex);
         }
-        cache.get(regex_str).map(holds)
-    }
-
-    /// Evaluate #any-of? over resolved texts: every occurrence must name a
-    /// listed value.
-    fn evaluate_any_of_texts(
-        &self,
-        capture: u32,
-        values: &[String],
-        texts: &HashMap<u32, Vec<Option<&str>>>,
-    ) -> Option<bool> {
-        let resolved = Self::available_texts(texts.get(&capture)?)?;
-        Some(
-            resolved
-                .iter()
-                .all(|text| values.iter().any(|value| value == text)),
-        )
+        cache.get(pattern).is_some_and(test)
     }
 
     /// Resolve recursive-capture occurrences to optional texts, then

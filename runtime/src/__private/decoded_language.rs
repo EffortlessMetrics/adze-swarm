@@ -5,7 +5,7 @@
 //! cost far more than parsing a small file.
 
 use super::EngineDispatch;
-use crate::document::SharedLanguageMetadata;
+use crate::document::{EngineSymbols, LanguageMetadata, SharedLanguageMetadata};
 use crate::generated_identity::{NativeIdentityError, NativeLanguageIdentityV1};
 use crate::generated_schema::{GeneratedLanguageDescriptorV2, GeneratedSchemaError};
 use crate::pure_parser::TSLanguage;
@@ -35,6 +35,19 @@ pub(super) struct DecodedLanguage {
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
+    /// The symbols of `adze-engine`, if that runs this parser.
+    pub(super) engine: Option<EngineSymbols>,
+    #[cfg(feature = "glr")]
+    readings: Option<Readings>,
+}
+
+/// How the GLR driver finds the other readings of a text whose tree the engine
+/// made. Few programs ask, so its tables are decoded then.
+#[cfg(feature = "glr")]
+struct Readings {
+    language: &'static TSLanguage,
+    identity: Option<NativeLanguageIdentityV1>,
+    decoded: OnceLock<Box<DecodedLanguage>>,
 }
 
 /// Identifies one language and the facts supplied with it. All of them are
@@ -60,9 +73,69 @@ static DECODED: OnceLock<RwLock<HashMap<Key, &'static Slot>>> = OnceLock::new();
 static VALID_DESCRIPTORS: OnceLock<RwLock<HashSet<usize>>> = OnceLock::new();
 
 impl DecodedLanguage {
+    fn for_start(
+        language: &'static TSLanguage,
+        identity: Option<&NativeLanguageIdentityV1>,
+    ) -> Self {
+        let Some(engine) = language.engine() else {
+            return Self::for_tables(language, identity);
+        };
+        let mut table = match identity {
+            // Nobody reads the states of this table, and they are nearly all
+            // of it.
+            Some(identity) => {
+                let stateless = TSLanguage {
+                    state_count: 0,
+                    large_state_count: 0,
+                    ..*language
+                };
+                identity.decode_validated(Box::leak(Box::new(stateless)))
+            }
+            None => crate::decoder::decode_parse_table(language),
+        };
+        table.action_table = Vec::new();
+        table.goto_table = Vec::new();
+        table.external_scanner_states = Vec::new();
+        let kinds = LanguageMetadata::node_kinds(&table.grammar, &table, |id| {
+            super::public_table_symbol_id(language, &table, id)
+        });
+        Self {
+            engine: Some(EngineSymbols::new(engine, &kinds, &table.field_names)),
+            table,
+            #[cfg(feature = "glr")]
+            execution: ParseTable::default(),
+            #[cfg(feature = "glr")]
+            cells: None,
+            #[cfg(feature = "glr")]
+            notes: Notes::default(),
+            dispatch: EngineDispatch::TreeEngine,
+            metadata: SharedLanguageMetadata::default(),
+            #[cfg(feature = "glr")]
+            readings: Some(Readings {
+                language,
+                identity: identity.copied(),
+                decoded: OnceLock::new(),
+            }),
+        }
+    }
+
+    /// For the engines that run Adze's own tables.
+    fn for_tables(
+        language: &'static TSLanguage,
+        identity: Option<&NativeLanguageIdentityV1>,
+    ) -> Self {
+        let Some(identity) = identity else {
+            return Self::new(language, crate::decoder::decode_parse_table(language));
+        };
+        match identity.decode_packed(language) {
+            Some((table, cells)) => Self::from_packed(language, table, cells),
+            None => Self::new(language, identity.decode_validated(language)),
+        }
+    }
+
     fn new(language: &'static TSLanguage, mut table: ParseTable) -> Self {
         let has_conflicts = super::parse_table_has_conflicts(&table);
-        let dispatch = super::choose_engine(language, table.state_count, has_conflicts);
+        let dispatch = super::choose_table_engine(language, table.state_count, has_conflicts);
         let cells = (
             std::mem::take(&mut table.action_table),
             std::mem::take(&mut table.goto_table),
@@ -94,6 +167,9 @@ impl DecodedLanguage {
             notes: Notes::default(),
             dispatch,
             metadata: SharedLanguageMetadata::default(),
+            engine: None,
+            #[cfg(feature = "glr")]
+            readings: None,
         }
     }
 
@@ -105,7 +181,7 @@ impl DecodedLanguage {
         mut cells: PackedCells,
     ) -> Self {
         let has_conflicts = cells.lists().any(cell_has_conflict);
-        let dispatch = super::choose_engine(language, table.state_count, has_conflicts);
+        let dispatch = super::choose_table_engine(language, table.state_count, has_conflicts);
         let scanner_states = std::mem::take(&mut table.external_scanner_states);
         #[cfg(not(feature = "glr"))]
         drop((scanner_states, cells));
@@ -134,6 +210,22 @@ impl DecodedLanguage {
             notes: Notes::default(),
             dispatch,
             metadata: SharedLanguageMetadata::default(),
+            engine: None,
+            #[cfg(feature = "glr")]
+            readings: None,
+        }
+    }
+
+    /// The tables that find every reading of a text.
+    #[cfg(feature = "glr")]
+    pub(super) fn for_readings(&self) -> &Self {
+        match &self.readings {
+            None => self,
+            Some(Readings {
+                language,
+                identity,
+                decoded,
+            }) => decoded.get_or_init(|| Box::new(Self::for_tables(language, identity.as_ref()))),
         }
     }
 
@@ -154,9 +246,7 @@ pub(super) fn for_language(language: &'static TSLanguage) -> &'static DecodedLan
         language: std::ptr::from_ref(language).addr(),
         identity: None,
     };
-    slot(key).get_or_init(|| {
-        DecodedLanguage::new(language, crate::decoder::decode_parse_table(language))
-    })
+    slot(key).get_or_init(|| DecodedLanguage::for_start(language, None))
 }
 
 /// The table for a language with a checked identity.
@@ -184,12 +274,7 @@ pub(super) fn for_identity(
         return Ok(decoded);
     }
     identity.validate_for(language)?;
-    Ok(
-        slot(key).get_or_init(|| match identity.decode_packed(language) {
-            Some((table, cells)) => DecodedLanguage::from_packed(language, table, cells),
-            None => DecodedLanguage::new(language, identity.decode_validated(language)),
-        }),
-    )
+    Ok(slot(key).get_or_init(|| DecodedLanguage::for_start(language, Some(identity))))
 }
 
 /// Validate a generated descriptor unless it was accepted before.

@@ -73,7 +73,7 @@ or intentionally generated invalid grammar input before changing the test.
 - For user-facing examples, run `just cookbook`. For the quickstart
   pages and API examples, run `just pre-docs`.
 - For a change in the supported pipeline, use `just ci-supported`.
-  Its seven core packages exclude the [golden fixtures](golden-tests.md).
+  Its eight core packages exclude the [golden fixtures](golden-tests.md).
 - For a change to a grammar's cost, measure the same input, features
   and build profile before and after. See [performance](../guide/performance.md).
 

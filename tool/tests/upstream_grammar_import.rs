@@ -432,10 +432,11 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         tables = tables.replace(released, &local);
     }
     std::fs::create_dir(path.join("src"))?;
+    // The guide asks for no edition, so the parser has to compile in an old one.
     std::fs::write(
         path.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"json-app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+            "[package]\nname = \"json-app\"\nversion = \"0.0.0\"\nedition = \"2018\"\n\
              [workspace]\n{tables}\n[dev-dependencies]\ntree-sitter-json = \"=0.24.8\"\n"
         ),
     )?;

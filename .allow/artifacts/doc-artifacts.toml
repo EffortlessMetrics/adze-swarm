@@ -650,6 +650,16 @@ source_of_truth_for = ["generated extraction depth-safety decision", "Extract si
 links_to = ["ADZE-ADR-0008"]
 
 [[artifact]]
+id = "ADZE-ADR-0011"
+kind = "adr"
+path = "docs/adr/ADZE-ADR-0011-tree-sitter-engine-crate.md"
+status = "proposed"
+owner = "core-pipeline/engine"
+milestone = "post-0.9"
+source_of_truth_for = ["proposed package boundary of adze-engine"]
+links_to = ["ADZE-SPEC-0001", "ADZE-SPEC-0006", "ADZE-ADR-0002"]
+
+[[artifact]]
 id = "plans/0.9.0/implementation-plan.md"
 kind = "plan"
 path = "plans/0.9.0/implementation-plan.md"

@@ -75,8 +75,18 @@ struct Annotations {
     reserved: usize,
 }
 
+/// What Tree-sitter's generator needs to see the same grammar.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Origin {
+    /// The `grammar.json` text that the flat grammar comes from.
+    pub(crate) document: String,
+    /// The names of patterns inside rules: the generator's and the one here.
+    pub(crate) patterns: HashMap<String, String>,
+}
+
 /// Flat productions with the precedence of each step.
 pub(crate) struct FlatGrammar {
+    pub(crate) origin: Origin,
     pub(crate) grammar: Grammar,
     pub(crate) steps: StepPrecedences,
     /// Pairs of tokens that no parser state may offer together. The first one
@@ -195,6 +205,10 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         lowering.steps.reserved.push(set);
     }
     Ok(FlatGrammar {
+        origin: Origin {
+            document: String::new(),
+            patterns: lowering.pattern_names()?,
+        },
         interrupted: lowering.interrupted(),
         openings: lowering.openings,
         nullable: lowering.nullable.into_iter().collect(),
@@ -563,6 +577,38 @@ impl Lowering<'_> {
             return pattern;
         }
         TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}[{blanks}]*(?:{expression})"))
+    }
+
+    /// Tree-sitter numbers the patterns inside each rule. A pattern keeps the
+    /// name that it gets at its first place.
+    fn pattern_names(&self) -> Result<HashMap<String, String>> {
+        let mut names = HashMap::new();
+        let mut seen = IndexSet::new();
+        for (name, body) in &self.source.rules {
+            let mut number = 0;
+            let mut open = vec![body];
+            while let Some(rule) = open.pop() {
+                if !is_token(rule) {
+                    open.extend(children(rule).iter().rev());
+                    continue;
+                }
+                let key = token_key(rule)?;
+                let is_text = match rule {
+                    JsRule::Token { content } | JsRule::ImmediateToken { content } => {
+                        matches!(**content, JsRule::String { .. })
+                    }
+                    rule => matches!(rule, JsRule::String { .. }),
+                };
+                let token = (self.tokens.get(&key)).and_then(|id| self.grammar.tokens.get(id));
+                if seen.insert(key) && !is_text {
+                    number += 1;
+                    if let Some(token) = token {
+                        names.insert(format!("{name}_token{number}"), token.name.clone());
+                    }
+                }
+            }
+        }
+        Ok(names)
     }
 
     /// Register the tokens written inside `rule`, either its literals or the

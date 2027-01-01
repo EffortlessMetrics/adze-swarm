@@ -63,12 +63,14 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
 
 ## What the supported lane covers
 
-`ci-supported` currently checks the **core pipeline** (7 crates: `adze`, `adze-macro`, `adze-tool`, `adze-common`, `adze-ir`, `adze-glr-core`, `adze-tablegen`):
+`ci-supported` currently checks the **core pipeline** (8 crates: `adze`, `adze-macro`, `adze-tool`, `adze-common`, `adze-ir`, `adze-glr-core`, `adze-tablegen`, `adze-engine`):
 
 - `scripts/fmt-workspace.sh --check` for the declared workspace-member formatting proof. This replaces the intended `cargo fmt --all --check` release check with per-member invocations so Windows does not fail before rustfmt starts.
 - `cargo clippy` (supported crates, `-D warnings`)
 - `cargo test` (supported crates: lib, tests, bins)
 - `adze-glr-core` doctests with `serialization` feature
+- The comparison of `adze-engine` with Tree-sitter's C library 0.27.3 for JSON
+  (`cargo test --manifest-path engine/parity/Cargo.toml`)
 - Strict Rustdoc for these crates with all features, and the samples in the
   guides (`cargo test -p xtask --test guide_samples`)
 - Clippy for the `tree-sitter-c2rust` runtime and for `example/`, and
@@ -86,7 +88,7 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   and runs the xtask package preview and lint regressions with a dry run, stand-ins for
   Cargo and Git, and a disposable Git repository. On POSIX with Make, the
   guidance checks also exercise the Make recipes and sample pre-push hook
-  with stand-ins for Cargo and just. The seven core crates still run the
+  with stand-ins for Cargo and just. The eight core crates still run the
   real Clippy command above. The preview installs no packages. The
   [policy report tests](../../CONTRIBUTING.md#read-a-policy-report) use
   temporary inputs to distinguish advisory findings from execution failures.

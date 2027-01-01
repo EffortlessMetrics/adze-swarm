@@ -174,4 +174,6 @@ cargo test --locked -p downstream-demo --lib ts_compat_tests::
 Treat full query parity, arbitrary grammar imports, C ABI compatibility
 and incremental changed-range parity as separate requirements. Consult
 the [compatibility reference](./tree-sitter-compatibility.md) and
-[support tiers](../status/SUPPORT_TIERS.md) before relying on them.
+[support tiers](../status/SUPPORT_TIERS.md) before relying on them. For a
+program that calls Tree-sitter's C functions, see the experimental
+[`adze-engine`](../../engine/README.md).

@@ -1379,7 +1379,7 @@ mod tests {
         let root = crate::policy::workspace_root().expect("root");
         let head = git_output(&root, &["rev-parse", "HEAD"]).expect("head");
         let entries = candidate_crate_versions(&root, &head).expect("candidate versions");
-        assert_eq!(entries.len(), 12);
+        assert_eq!(entries.len(), 13);
         assert!(entries.iter().all(|e| e.version == "0.10.0"), "{entries:?}");
         let lock = git_show_bytes(&root, &head, "Cargo.lock").expect("lock");
         assert_eq!(

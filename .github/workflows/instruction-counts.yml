@@ -11,6 +11,8 @@ on:
     paths:
       - runtime/src/**
       - runtime/Cargo.toml
+      - engine/src/**
+      - engine/Cargo.toml
       - glr-core/src/**
       - glr-core/Cargo.toml
       - tablegen/src/**

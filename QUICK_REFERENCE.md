@@ -20,7 +20,7 @@ Choose the check that covers your change. Run `just --list` for all recipes.
 
 For formatting, bare `no_mangle` attributes, commented debug blocks and
 Clippy in one command, run `cargo xtask lint --fast`. This runs Clippy
-once on the seven supported crates with default features. Without `--fast`,
+once on the eight supported crates with default features. Without `--fast`,
 Clippy checks the workspace with all features. Both modes show the original
 diagnostics and return an error on a failed Clippy run, including dependency
 conflicts. For changes to tests, [lint all targets](docs/reference/verification.md#lint-and-test-the-code-that-changed).
@@ -58,7 +58,7 @@ python3 scripts/run-required-test.py --label "CLI command help" -- cargo test --
 ## Before a pull request
 
 - `just ci-supported` runs the [supported checks](docs/DEVELOPER_GUIDE.md#maintenance-lanes)
-  for the seven core crates. Use it when the change needs that coverage.
+  for the eight core crates. Use it when the change needs that coverage.
 - `just ci-product-plan` lists the stable product checks. Run
   `just ci-product-stable` to execute them, including the checkout-built CLI journey.
 - Record the command, revision, features, exit status and actual test counts.

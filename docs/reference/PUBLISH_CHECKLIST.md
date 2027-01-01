@@ -69,7 +69,8 @@ cargo run -q -p xtask -- print-release-graph
 ```
 
 Do not maintain a separate hand-written crate list in documentation or scripts.
-The graph above is the complete 12-crate release surface for 0.10.0 work.
+The graph above is the complete release surface: the 12 crates of 0.10.0 and
+`adze-engine`, which is not published yet.
 
 ## Check archives before publication
 

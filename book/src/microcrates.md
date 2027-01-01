@@ -34,6 +34,7 @@ These crates form the supported grammar-to-parser pipeline:
 | `adze-ir` | `ir/` | Grammar intermediate representation and normalization |
 | `adze-glr-core` | `glr-core/` | LR/GLR table construction and conflict representation |
 | `adze-tablegen` | `tablegen/` | Table compression, metadata, and ABI-oriented generation |
+| `adze-engine` | `engine/` | Experimental parsing engine with Tree-sitter's C interface; parsers of imported grammars run on it |
 
 These are the crates covered by the supported PR gate.
 

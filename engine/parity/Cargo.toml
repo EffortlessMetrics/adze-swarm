@@ -1,0 +1,36 @@
+# Compares adze-engine with Tree-sitter's own C library. This package is not a
+# member of the workspace: the workspace links an older Tree-sitter, and Cargo
+# allows only one `links = "tree-sitter"` in a build.
+[package]
+name = "adze-engine-parity"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "MIT OR Apache-2.0"
+description = "Tests that compare adze-engine with Tree-sitter's C library"
+publish = false
+
+[workspace]
+
+[dependencies]
+adze-engine = { path = ".." }
+# Exactly the version whose behavior the engine follows.
+tree-sitter = "=0.27.3"
+tree-sitter-json = "0.24"
+
+[build-dependencies]
+# For the scanner of a grammar. Tree-sitter needs it as well.
+cc = "1"
+
+# The tests walk many trees. This still checks for overflow.
+[profile.test]
+opt-level = 2
+debug = 0
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"

@@ -65,6 +65,11 @@ The decision uses the decoded table and the compiled features.
 - If the selected engine fails, the runtime reports the failure. It does
   not retry the input with another engine.
 
+The experimental [`adze-engine`](../../engine/README.md) stands beside these. The
+functions of a parser that was built from a `grammar.js` or `grammar.json` select
+it, because the build writes Tree-sitter's own tables for it. A grammar from Rust
+types never runs on it.
+
 The [engine reference](../reference/parser-engine-ownership.md) also covers
 synthetic tables without a generated lexer. For an ambiguous grammar, see
 [how to inspect the selected parse and its alternatives](../tutorials/glr-quickstart.md#ambiguity-walkthrough).

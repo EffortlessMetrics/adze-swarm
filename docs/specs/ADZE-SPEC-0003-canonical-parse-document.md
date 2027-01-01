@@ -70,6 +70,10 @@ parse metadata.
 Fields live on edges. A field is a parent-child relation, not an intrinsic child
 node property.
 
+A document can keep these facts as the tree of the parser engine that made it,
+and number nodes and edges only when a caller asks for their records. Both ways
+of reading must give the same answers.
+
 ### B6. Nodes expose visible and grammar identity
 
 Nodes must be able to answer visible identity and grammar identity separately so

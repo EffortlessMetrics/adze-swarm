@@ -246,7 +246,7 @@ mod tests {
             cli_bin: DEFAULT_CLI_BIN.to_string(),
         };
 
-        assert_eq!(plan.ordered_crates.len(), 12);
+        assert_eq!(plan.ordered_crates.len(), 13);
         assert_eq!(
             plan.ordered_crates.last().map(String::as_str),
             Some("adze-cli")

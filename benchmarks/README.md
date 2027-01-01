@@ -81,10 +81,13 @@ schema with raw samples. Use the same profile on both runs.
 so they need no fixed runner. They say nothing about time, memory or the cost of
 the first parse, which decodes the tables.
 
-| Engine | Files in `instructions/sources/` |
+The grammars are imported, so all five run on `adze-engine`. No count here covers
+the LR and GLR engines, which parsers from Rust types use.
+
+| Grammar | Files in `instructions/sources/` |
 | --- | --- |
-| LR | `page.css`, `inventory.json`, `queue.lua` |
-| GLR | `Ledger.java`, `report.py` |
+| Without conflicts | `page.css`, `inventory.json`, `queue.lua` |
+| With conflicts | `Ledger.java`, `report.py` |
 
 The grammars come from the published Tree-sitter crates named in
 [`instructions/Cargo.toml`](instructions/Cargo.toml). Each file is parsed 16
@@ -113,7 +116,10 @@ through different inlining. The speedup in #1953 lowered the two GLR counts by
 The C library is what differs between machines. The program brings its own
 allocator, and the script hides AVX2 from glibc, which picks its `memcpy` by
 processor. What is left is glibc's version: 2.39 gave counts up to 1.7 percent
-higher than 2.43 on the hosted runner. The recorded counts come from the runner.
+higher than 2.43 on the hosted runner. The recorded counts come from a machine
+with glibc 2.39, when the five grammars moved to `adze-engine`: they ran 4 to 9
+times more instructions before. The next run on the hosted runner can replace
+them.
 
 ## CI Coverage
 

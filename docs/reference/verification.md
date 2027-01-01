@@ -336,13 +336,13 @@ For a unit-test helper in `runtime/src`, use
 A library-only lint omits the test build. A named integration test compiles
 the library as a dependency, which can also miss the helper.
 
-To reproduce the seven-crate lint from
+To reproduce the eight-crate lint from
 [the supported script](../../scripts/ci-supported.sh), including its feature
 unification, run the following from the repository root.
 
 ```sh
 cargo clippy -p adze -p adze-macro -p adze-tool -p adze-common \
-  -p adze-ir -p adze-glr-core -p adze-tablegen --all-targets -- -D warnings
+  -p adze-ir -p adze-glr-core -p adze-tablegen -p adze-engine --all-targets -- -D warnings
 ```
 
 This runs only the lint. Use `just ci-supported` for the selected local
