@@ -170,16 +170,9 @@ impl Live<'_> {
     /// See [`States::asked_later`], for all of the states that Tree-sitter has
     /// as one.
     fn later(&self, states: &States<'_>, state: StateId) -> Rc<[bool]> {
-        let find = || {
-            let mut asked = states.asked_later(state);
-            for twin in states.twins(state) {
-                let more = states.asked_later(*twin);
-                asked.resize(asked.len().max(more.len()), false);
-                for (asked, more) in asked.iter_mut().zip(more) {
-                    *asked |= more;
-                }
-            }
-            asked.into()
+        let find = || match states.twins(state) {
+            [] => states.asked_later(state).into(),
+            twins => states.asked_later_in(state, twins).into(),
         };
         let mut known = self.later.borrow_mut();
         let first = usize::from(states.primary(state));

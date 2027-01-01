@@ -697,15 +697,24 @@ impl<'a> States<'a> {
     /// found nothing. They follow a token that can match nothing. Empty if there
     /// are none but those of [`States::asked`].
     fn asked_later(&self, state: StateId) -> Vec<bool> {
+        self.asked_later_in(state, &[state])
+    }
+
+    /// [`States::asked_later`] for several of the twins of `state`.
+    fn asked_later_in(&self, state: StateId, twins: &[StateId]) -> Vec<bool> {
         let externals = &self.table.grammar.externals;
         if externals.len() != self.table.external_token_count {
             return Vec::new();
         }
+        // This looks at the actions of all twins.
         let used = |token: &ExternalToken| !self.actions(state, token.symbol_id).is_empty();
         let all: Vec<bool> = externals.iter().map(used).collect();
-        let first = self.asked(state);
-        let more = |(slot, used): (usize, &bool)| *used && first.get(slot) != Some(&true);
-        if all.iter().enumerate().any(more) {
+        let asks_less = |twin: &StateId| {
+            let first = self.asked(*twin);
+            let mut slots = all.iter().enumerate();
+            slots.any(|(slot, used)| *used && first.get(slot) != Some(&true))
+        };
+        if twins.iter().any(asks_less) {
             all
         } else {
             Vec::new()
