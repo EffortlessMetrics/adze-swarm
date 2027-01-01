@@ -21,4 +21,11 @@ pub mod alloc_c;
 pub mod arena;
 pub mod language;
 pub mod length;
+pub mod parser;
 pub mod subtree;
+pub mod unicode;
+pub mod wasm;
+
+mod lexer;
+mod reuse;
+mod stack;
