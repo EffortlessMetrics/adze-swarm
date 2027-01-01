@@ -8,7 +8,7 @@
 //! second one opens, the array stays as it is and all versions begin at its
 //! top. A node for an entry of the array is made when somebody looks at it.
 
-use crate::abi::TSStateId;
+use crate::abi::{TSStateId, TSSymbol};
 use crate::arena::Arena;
 use crate::length::Length;
 use crate::subtree::{ERROR_COST_PER_RECOVERY, Subtree};
@@ -984,9 +984,32 @@ impl Stack {
         self.nodes[index].lex_state = state.unwrap_or(0);
     }
 
-    /// [`Node::lex_state`] of the node that [`Self::linear_entries`] found.
-    pub(crate) fn lex_state_below(&self, below: u32) -> TSStateId {
-        self.nodes[self.known_index(below)].lex_state
+    /// The symbol of the last subtree that is no extra, or 0, and the state
+    /// before it.
+    pub(crate) fn before_top(&self, version: Version) -> (TSSymbol, TSStateId) {
+        self.before_node(self.heads[version].node)
+    }
+
+    /// As [`Self::before_top`], for the node that [`Self::linear_entries`]
+    /// found.
+    pub(crate) fn before_node(&self, number: u32) -> (TSSymbol, TSStateId) {
+        let mut number = number;
+        loop {
+            let tree;
+            if number & FLAT != 0 {
+                tree = self.flat[(number & !FLAT) as usize].tree;
+                number = number.wrapping_sub(1);
+            } else {
+                let first = self.nodes[number as usize].first;
+                (tree, number) = (first.subtree, first.node);
+            }
+            if tree.is_null() {
+                return (0, 0);
+            }
+            if !tree.is_extra() {
+                return (tree.symbol(), self.place(number).1);
+            }
+        }
     }
 
     /// Note that there were other versions when the first token of the subtree
