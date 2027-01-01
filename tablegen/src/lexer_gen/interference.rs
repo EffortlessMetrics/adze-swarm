@@ -7,8 +7,9 @@ use super::{
     fixed_text_len, matched_pattern, pattern_to_candidate, word_terminal,
 };
 use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId, TokenPattern};
+use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 /// Pairs of automaton states to visit for one pair of tokens, and for all of
 /// them. Beyond that, the tokens are assumed to interfere.
@@ -212,10 +213,11 @@ fn pair_states(
     right: &DfaPattern,
 ) -> Option<impl Iterator<Item = (bool, bool)>> {
     let start = (left.start(), right.start());
-    let mut seen = HashSet::from([start]);
+    let mut seen = FxHashSet::from_iter([start]);
     let mut pending = vec![start];
+    let bytes = left.runs_with(right);
     while let Some((a, b)) = pending.pop() {
-        for byte in 0..=u8::MAX {
+        for &byte in &bytes {
             let next = (left.next(a, byte), right.next(b, byte));
             if !DfaPattern::is_dead(next.0) && seen.insert(next) {
                 if seen.len() > MAX_PAIR_STATES {
@@ -274,14 +276,15 @@ fn can_win(
     // Walk both automata over the same input. Record whether each pattern has
     // matched some prefix of it.
     let start = (added.start(), present.start(), false, false);
-    let mut seen = HashSet::from([start]);
+    let mut seen = FxHashSet::from_iter([start]);
     let mut pending = vec![start];
+    let bytes = added.runs_with(present);
     while let Some((left, right, left_matched, right_matched)) = pending.pop() {
         if *budget == 0 || seen.len() > MAX_PAIR_STATES {
             return true;
         }
         *budget -= 1;
-        for byte in 0..=u8::MAX {
+        for &byte in &bytes {
             let next_left = added.next(left, byte);
             let next_right = present.next(right, byte);
             let left_ends = added.matches(next_left);

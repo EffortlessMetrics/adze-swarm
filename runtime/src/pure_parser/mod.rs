@@ -393,18 +393,25 @@ struct Run {
 }
 
 impl Run {
+    /// White space that the root leaves out. Tree-sitter's lexer steps over
+    /// it, so its root starts behind.
+    fn leading_blanks(&self, language: &TSLanguage) -> &[Subtree] {
+        if !language.is_imported() {
+            return &[];
+        }
+        let blank = |node: &&Subtree| node.is_extra && is_separator(language, node.symbol);
+        let blanks = self.before_root.iter().take_while(blank).count();
+        self.before_root.get(..blanks).unwrap_or_default()
+    }
+
     fn into_result(
         self,
         language: &'static TSLanguage,
         kept: &mut [Option<ParsedNode>],
     ) -> ParseResult {
+        let blanks = self.leading_blanks(language).len();
         let (mut before, after) = (self.before_root, self.after_root);
-        // Tree-sitter's lexer steps over white space, so its root starts behind.
-        if language.is_imported() {
-            let blank = |node: &&Subtree| node.is_extra && is_separator(language, node.symbol);
-            let blanks = before.iter().take_while(blank).count();
-            before.drain(..blanks);
-        }
+        before.drain(..blanks);
         let language = Some(language as *const _);
         let root = self.root.map(|root| {
             let mut root = subtree_to_node_with(root, language, kept);

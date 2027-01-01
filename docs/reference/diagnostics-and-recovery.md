@@ -346,6 +346,10 @@ stay in the tree.
   anything. It never names an unexpected token elsewhere, because the error
   would then cover the rest of the file. A string that spans lines does not
   name one either, because a missing quote pairs up with one on a later line.
+- The list of expected tokens shows a literal as it is written. Common patterns
+  for digits, quoted text, names and spaces are called `number`,
+  `decimal number`, `string`, `identifier` and `whitespace`. A pattern that is
+  not recognized is shown between slashes, such as `/[0-9a-f]+/`.
 - Unusable tokens in a row, with nothing usable between them, give one error at
   the first of them.
 - The parser first tries to leave the token out, then to add one missing

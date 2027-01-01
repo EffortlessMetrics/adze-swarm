@@ -802,33 +802,25 @@ module.exports = grammar({
         assert!(
             result
                 .parser_code
-                .contains("field_target (& self . projection , \"left\" ,")
+                .contains("field_handle (self . document , & self . projection , \"left\" ,")
         );
         assert!(
             result
                 .parser_code
-                .contains("field_target (& self . projection , \"operator\" ,")
+                .contains("field_handle (self . document , & self . projection , \"operator\" ,")
         );
         assert!(
             result
                 .parser_code
-                .contains("field_target (& self . projection , \"right\" ,")
+                .contains("field_handle (self . document , & self . projection , \"right\" ,")
         );
-        assert!(
-            result
-                .parser_code
-                .contains("NumberToken { document : self . document")
-        );
-        assert!(
-            result
-                .parser_code
-                .contains("MinusToken { document : self . document")
-        );
+        assert!(result.parser_code.contains("-> Option < NumberToken <"));
+        assert!(result.parser_code.contains("-> Option < MinusToken <"));
 
         let written = fs::read_to_string(&result.parser_path).unwrap();
         assert!(written.contains("pub mod syntax"));
         assert!(written.contains("pub fn parse_document"));
-        assert!(written.contains("field_target(&self.projection, \"left\","));
+        assert!(written.contains("field_handle(self.document, &self.projection, \"left\","));
     }
 
     #[test]
