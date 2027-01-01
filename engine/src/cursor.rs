@@ -72,7 +72,7 @@ const _: () = assert!(
         && align_of::<TreeCursor>() == align_of::<TSTreeCursor>()
 );
 
-/// Enough for most trees, in one page of memory.
+/// Enough for most trees.
 const FIRST_CAPACITY: u32 = 32;
 
 /// `CursorChildIterator`. It works out the place of a child only when somebody
