@@ -5,8 +5,10 @@
 //! others, so a decoded language keeps its cells in [`PackedCells`] instead.
 
 use crate::{Action, ParseTable, StateId, SymbolId};
+use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::OnceLock;
 
 /// The ACTION and GOTO cells of a table whose symbol IDs are its columns.
 ///
@@ -148,6 +150,20 @@ impl PackedCells {
     }
 }
 
+/// What the user of a table found out about it, for the next use.
+///
+/// It must depend on nothing but that table and its language.
+#[derive(Debug, Default)]
+pub struct Notes(OnceLock<Box<dyn Any + Send + Sync>>);
+
+impl Notes {
+    /// The kept value. The first call finds it, and other threads wait for that.
+    /// `None` if a value of another type is kept.
+    pub fn get_or_init<T: Any + Send + Sync>(&self, find: impl FnOnce() -> T) -> Option<&T> {
+        self.0.get_or_init(|| Box::new(find())).downcast_ref()
+    }
+}
+
 /// A parse table and the place of its cells.
 ///
 /// It stands for the [`ParseTable`] in everything else. Read cells only through
@@ -156,6 +172,7 @@ impl PackedCells {
 pub struct Tables<'t> {
     table: &'t ParseTable,
     packed: Option<&'t PackedCells>,
+    notes: Option<&'t Notes>,
 }
 
 impl<'t> From<&'t ParseTable> for Tables<'t> {
@@ -163,6 +180,7 @@ impl<'t> From<&'t ParseTable> for Tables<'t> {
         Self {
             table,
             packed: None,
+            notes: None,
         }
     }
 }
@@ -182,7 +200,21 @@ impl<'t> Tables<'t> {
         Self {
             table,
             packed: Some(packed),
+            notes: None,
         }
+    }
+
+    /// The same table with a place for what its users find out about it.
+    pub fn with_notes(self, notes: &'t Notes) -> Self {
+        Self {
+            notes: Some(notes),
+            ..self
+        }
+    }
+
+    /// The place from [`Self::with_notes`].
+    pub fn notes(self) -> Option<&'t Notes> {
+        self.notes
     }
 
     /// The table, whose own cells may be missing.

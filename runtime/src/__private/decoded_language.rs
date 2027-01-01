@@ -13,7 +13,7 @@ use adze_glr_core::ParseTable;
 use adze_glr_core::conflict_inspection::cell_has_conflict;
 use adze_glr_core::tables::PackedCells;
 #[cfg(feature = "glr")]
-use adze_glr_core::tables::Tables;
+use adze_glr_core::tables::{Notes, Tables};
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
@@ -29,6 +29,9 @@ pub(super) struct DecodedLanguage {
     /// The cells of `execution`, unless it has its own.
     #[cfg(feature = "glr")]
     cells: Option<PackedCells>,
+    /// What the engine keeps about `execution`.
+    #[cfg(feature = "glr")]
+    notes: Notes,
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
@@ -87,6 +90,8 @@ impl DecodedLanguage {
             execution,
             #[cfg(feature = "glr")]
             cells: None,
+            #[cfg(feature = "glr")]
+            notes: Notes::default(),
             dispatch,
             metadata: SharedLanguageMetadata::default(),
         }
@@ -125,6 +130,8 @@ impl DecodedLanguage {
             execution,
             #[cfg(feature = "glr")]
             cells,
+            #[cfg(feature = "glr")]
+            notes: Notes::default(),
             dispatch,
             metadata: SharedLanguageMetadata::default(),
         }
@@ -133,10 +140,11 @@ impl DecodedLanguage {
     /// The table that the GLR driver runs.
     #[cfg(feature = "glr")]
     pub(super) fn execution(&self) -> Tables<'_> {
-        match &self.cells {
+        let tables = match &self.cells {
             Some(cells) => Tables::packed(&self.execution, cells),
             None => (&self.execution).into(),
-        }
+        };
+        tables.with_notes(&self.notes)
     }
 }
 
