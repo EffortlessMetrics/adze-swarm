@@ -33,8 +33,10 @@ adze = { path = "../adze-swarm/runtime", default-features = false, features = ["
 [build-dependencies]
 adze-tool = { path = "../adze-swarm/tool" }
 
-# Without this, building a large grammar takes minutes.
+# Without these, building a large grammar takes minutes.
 [profile.dev.build-override]
+opt-level = 2
+[profile.release.build-override]
 opt-level = 2
 ```
 
@@ -129,7 +131,7 @@ Try the program with a mistake, such as `{"name" "adze"}`. It prints the
 place and what could stand there:
 
 ```text
-unexpected token "\"", expected one of: : at 1:9 (bytes 8..9)
+unexpected token "\"", expected one of: ":" at 1:9 (bytes 8..9)
 {"name" "adze"}
         ^
 ```
@@ -193,7 +195,7 @@ for file in &grammar.files {
 | A warning that the grammar has conflicts, or valid input is rejected or gives an unexpected tree | Add `glr` to the features of `adze`. |
 | A warning that no scanner was found | Copy the scanner, as in [Grammars with a scanner](#grammars-with-a-scanner). Without it, the parser rejects valid text. |
 | `fatal error: ... file not found` from the C compiler | Also copy the header that `scanner.c` includes. |
-| The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`. |
+| The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`, and for `cargo build --release` under `[profile.release.build-override]`. Cargo does not optimize build scripts by default in either profile. |
 | `couldn't read` or `couldn't find file` with `.../parser_json.rs` | Use the `name` from `grammar.js` in the `include!` path. |
 | `adze check` or `adze parse` refuses `grammar.js` | The `adze` command reads grammars written in Rust. Build an imported grammar with `cargo build`. |
 | A query returns `UndefinedNodeType` | Compare the name with `document.language().symbols()`. |

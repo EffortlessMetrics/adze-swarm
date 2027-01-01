@@ -485,7 +485,8 @@ comparison for JSON and for grammars that combine the features below. Add
   `/\s/` and the token is not immediate, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
-  set `opt-level = 2` under `[profile.dev.build-override]`.
+  set `opt-level = 2` under `[profile.dev.build-override]`, and under
+  `[profile.release.build-override]` for release builds.
 
 ### Where Broader Coverage Is Needed
 

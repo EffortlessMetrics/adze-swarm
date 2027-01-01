@@ -33,17 +33,16 @@ shows how to turn captured node IDs into byte ranges.
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
 | Match enumeration | Supported subset | Every way to fit the pattern gives a match, as in Tree-sitter. See [how many matches](#how-many-matches-a-pattern-gives). |
-| Grouped patterns | Supported subset | `((kind) @name (#eq? @name "x"))` holds a pattern and its predicates, `((comment)* @doc . (function))` holds siblings. See [groups](#groups). |
+| Grouped patterns | Supported subset | `((kind) @name (#eq? @name "x"))` holds one pattern and its predicates. A group of sibling patterns is rejected. |
 | Wildcards | Supported subset | `(_)` matches any named node and `_` any node. See [wildcards and alternatives](#wildcards-and-alternatives). |
-| `ERROR` and `MISSING` patterns | `ERROR` only | In checked compilation, `(ERROR)` matches an error node. `(MISSING)` is looked up as an ordinary node kind and rejected if the schema has none. |
-| Supertypes | Supported subset | `(expression)` matches each node that stands for the supertype in its place, and `(expression/identifier)` those of one kind. |
-| Quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
+| `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
+| Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | `"text"` matches an anonymous token, also at the start of a pattern and with a capture or quantifier. Missing source or terminal metadata yields no match. |
-| Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. `!name` asks for a node without the field. |
+| Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
 | Anchors | Supported subset | Covered for first-child, last-child, and adjacent sibling constraints. |
 | Alternatives | Supported subset | `[ ... ]` matches what any of its branches matches. |
 | Predicates | Source-aware subset | Text predicates need source text. A predicate can stand anywhere in its pattern after the captures it names. |
-| Directives | Parsed/advisory | `#set!` and other names are kept with the pattern for the caller. No highlighting or injection semantics claim yet. |
+| Directives | Parsed/advisory | No highlighting or injection semantics claim yet. |
 | Byte-range filtering | Supported subset | Cursor filtering is covered by canaries. |
 | Root-only matching | Supported subset | Cursor root-only matching is covered by canaries. |
 | Execution-time schema binding | Supported subset | `compile_query` records the compiled schema; `matches_document_checked` refuses a mismatch instead of returning empty. |
@@ -57,8 +56,8 @@ shows how to turn captured node IDs into byte ranges.
 ```
 
 Both `compile_query_for_document` and `compile_query_validated` reject
-unknown node kinds. A node can have several captures, as in `(identifier) @a @b`.
-To collect both operands under one name, put `@side` on each child, as in
+unknown node kinds and multiple captures on the same node. To collect both
+operands under one name, put `@side` on each child, as in
 `(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
 On `1+2`, the single-child pattern `(Expr_Add (Expr) @side)` gives two
@@ -80,34 +79,7 @@ its own place in the document.
 A pattern or token function written inside a larger rule has no name, and
 Tree-sitter leaves its text out of the tree. The document keeps such a token,
 but a query does not see it. `_` and quoted text don't match it, and it doesn't
-come between two siblings. In a grammar written in Rust, such a token is still
-seen if it has a field. In an imported grammar it is not, as in Tree-sitter.
-
-### Supertypes
-
-A name can be an expression in one place and a type in another. As in
-Tree-sitter, `(expression) @e` and `(expression/identifier) @e` select it only
-where the grammar reads it as an expression. The fields inside a supertype belong
-to the node around it, so `(chunk local_declaration: (_) @d)` works for Lua. In a grammar without conflicts the
-document does not keep the supertype, and Adze reads it from the rules of the
-parent. Where those rules don't decide, every node of a kind that the supertype
-lists matches.
-
-### Groups
-
-```scheme
-((comment)* @doc . (function name: (_) @name) @def)
-```
-
-A group in checked compilation holds one pattern or several siblings, with their
-anchors and predicates. At the start of a pattern it matches children of any
-node, and a quantifier on such a pattern, as in `(comment)+ @doc`, matches a run
-of siblings. A pattern can also start with a field, as in `name: (_) @n`, for
-every node with that field. An anchor cannot open or close it there. A capture behind a group of
-siblings belongs to the first of them, as in Tree-sitter. A quantifier needs a
-single pattern in the group. An anchor at the end of a group below a node has no
-effect, as in Tree-sitter: put it behind the group. So `(list ((_) @x .))` finds
-every child, and `(list ("," (_) @x)*)` is rejected.
+come between two siblings. A token that has a field is still seen.
 
 ### Wildcards and alternatives
 
@@ -120,8 +92,7 @@ every child, and `(list ("," (_) @x)*)` is rejected.
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
 white space. As a child pattern, neither matches a comment or another extra, so
 `(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Name the
-comment to select it, as in `(comment) @c` or `(array (comment) @c)`. This also
-holds for a comment that is a rule with parts, such as those of Rust. Beside a
+comment to select it, as in `(comment) @c` or `(array (comment) @c)`. Beside a
 pattern that names it, a comment counts like any other child, also for
 wildcards, anchors and runs. Neither matches an error node. Without source text and metadata,
 `query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
@@ -135,13 +106,8 @@ accepts a list when at least one branch can occur in its place. The children of
 each accepted branch are checked as usual, so one impossible pattern inside a
 branch rejects the query, as in Tree-sitter.
 
-The highlight, tag, local and other query files that more than 70 published
-grammars ship were compared with Tree-sitter, on up to 40 real files for each
-language. Of 256 files, 254 load. A quantifier on one branch of a list (Swift
-folds) and one on a group of siblings (MATLAB locals) are refused. Of about 4,600
-patterns, 8 select other nodes. They have an anchor beside a comment (Ada,
-Haskell), an anchor at the end of a list with several names (Protocol Buffers),
-or a field that holds a hidden list (Scala).
+The highlight files that the JSON, Java properties, Python, Go and JavaScript
+grammars publish load and select the same nodes as in Tree-sitter.
 
 A few rare patterns give other matches than Tree-sitter 0.25:
 
@@ -150,7 +116,6 @@ A few rare patterns give other matches than Tree-sitter 0.25:
 | `[(p) @x (q)]` where both occur | only the match with a capture | also an empty match |
 | `[[(p) (q)] "a"] @x`, a list in a list | captures every branch | captures only some branches |
 | `[(p) @x (p) @y]+`, two branches for one node in a repetition | takes the first branch | lists every combination |
-| `(p f: (_) @x)` where a repeated supertype holds the field, as `(chunk local_declaration: (_) @x)` for Lua | every node with the field | only the first one |
 | `[(p) (q)] (p)+ @x`, a repetition after a list without captures | the first run after the first node that fits the list | also the first run after each other branch |
 | `(target name: (_) @n)` where `target` is an alias for a hidden rule | captures the field | can refuse the query as impossible |
 | `(assignment left: (target) @t)` where the field holds a hidden list | every target | only the first |
@@ -225,11 +190,10 @@ The covered quantifiers are:
 - `+`: one or more.
 
 Checked compilation allows a single quantifier on a child or field when the
-schema admits it. Two suffixes such as `+*` raise a syntax error at the
-offending byte. Quantified
+schema admits it. Applying a quantifier to the pattern root or writing two
+suffixes such as `+*` raises a syntax error at the offending byte. Quantified
 children can backtrack to leave input for later siblings. Checked
-compilation requires a repeated child or field for `+` and `*`, and accepts `?`
-on a child that is always there.
+compilation requires a repeated child or field for `+` and `*`.
 The matcher uses the earliest nonempty run that satisfies the remaining
 pattern. It does not go on to later runs, and neither does Tree-sitter. The
 run gives back its last children when the next pattern can take them, and
@@ -287,16 +251,6 @@ Covered source-aware predicates:
 | `#match?` | regex matches anywhere in the captured text; write `^` and `$` to compare all of it |
 | `#not-match?` | regex matches nowhere in the captured text; missing captures fail closed |
 | `#any-of?` | capture text equals one listed literal |
-| `#not-any-of?` | capture text equals none of the listed literals; missing captures fail closed |
-
-A literal can stand without quotes, as in `(#eq? @name main)`.
-
-Adze does not evaluate any other predicate. Checked compilation keeps each name
-that ends in `?` or `!`, such as `#lua-match?`, in the predicates of the pattern,
-and the match is listed. Tree-sitter's own library does the same. A program that
-runs editor queries has to apply them itself. `#any-eq?`, `#any-not-eq?`,
-`#any-match?` and `#any-not-match?`, which that library does evaluate, are
-rejected.
 
 A capture can hold several nodes. Each predicate, negated or not, must then hold
 for every one of them, as in Tree-sitter. With two captures, `#eq?` needs the same
@@ -494,8 +448,8 @@ cargo test -p adze --features query --example query_highlighting -- --nocapture
 These features are not product claims yet:
 
 - full Tree-sitter query parity;
-- `MISSING` node patterns;
-- a quantifier on a group of siblings, such as `("," (_) @x)*`;
+- `ERROR` and `MISSING` node patterns;
+- groups of sibling patterns, such as `((comment)* @doc . (function))`;
 - directive-driven highlighting and injection semantics;
 - query matching over every GLR forest alternative;
 - query JSON schema stability;

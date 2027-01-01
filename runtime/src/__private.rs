@@ -1274,7 +1274,6 @@ fn adze_document_from_streaming_parse_with_schema(
         diagnostics,
         ambiguities,
     )
-    .with_hidden_rules()
 }
 
 /// Keep one failure fact per frontier (#1030/#875).
@@ -2796,7 +2795,7 @@ fn synthetic_document_root_for_errors(
 }
 
 #[cfg(feature = "pure-rust")]
-pub(crate) fn public_symbol_id_for_index(
+fn public_symbol_id_for_index(
     lang: &crate::pure_parser::TSLanguage,
     symbol: crate::pure_parser::TSSymbol,
 ) -> adze_ir::SymbolId {

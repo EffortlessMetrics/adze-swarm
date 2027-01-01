@@ -769,9 +769,9 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
             };
             alternatives.push(program);
         }
-        // A program must agree with the shared facts. The runtime refuses every
-        // document of a language with one that does not.
-        if !program_matches_facts(grammar, &alternatives, facts) {
+        // A multi-alternative program must agree with the shared facts before a
+        // consumer may validate selected nodes against it.
+        if alternatives.len() > 1 && !program_matches_facts(grammar, &alternatives, facts) {
             continue;
         }
         owners.push(OwnerProjection {

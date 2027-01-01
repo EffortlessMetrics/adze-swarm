@@ -7,8 +7,8 @@ change_class = "behavior_change"
 claim_boundary = "On Unix and Windows, adze parse keeps Cargo's compiled dependencies in a private per-user directory. Each parse still generates, compiles and runs a new parser from the current grammar files under a package name no other run uses, then removes it. An unavailable, untrusted or disabled directory falls back to the existing temporary build."
 non_goals = ["No reuse of a compiled parser, no change to dormant cache admission, and no change to process custody, output formats, CI selection, performance guarantees or release qualification."]
 return_conditions = ["Recheck the same-timestamp grammar edit, sibling module edit and dependency reuse controls after changing the runner package name, target directory, cleanup or cache-root rules, including the Windows access-list check."]
-owned_seams = ["cli/src/runner_build_dir.rs", "cli/src/runner_private_root_windows.rs", "cli/tests/runner_build_dir_test.rs"]
-shared_seams = ["cli/Cargo.toml", "cli/src/main.rs", "cli/tests/runner_cache_process_contract.rs", "cli/src/runner_cache.rs", "cli/README.md", "CHANGELOG.md"]
+owned_seams = ["cli/src/runner_private_root_windows.rs", "cli/tests/runner_build_dir_test.rs"]
+shared_seams = ["cli/Cargo.toml", "cli/src/runner_build_dir.rs", "cli/src/main.rs", "cli/tests/runner_cache_process_contract.rs", "cli/src/runner_cache.rs", "cli/README.md", "CHANGELOG.md"]
 forbidden_seams = ["cli/src/runner_cache_store.rs", "cli/src/runner_warden.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

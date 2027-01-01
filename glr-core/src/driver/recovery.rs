@@ -10,7 +10,7 @@ use super::graph::{Arrival, Head, HeadShapes, Mark, Shapes};
 use super::nodes::NodeId;
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, Scan, leaf_actions, some_mode_reads_text,
+    Parked, Scan, Skipped, leaf_actions, some_mode_reads_text,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -112,7 +112,7 @@ struct Rejected {
     found: Option<(SymbolId, usize)>,
     start: usize,
     heads: Vec<Head>,
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
 }
 
 /// Stacks beside those in [`GlrState::heads`]. A stack can read a shorter
@@ -210,7 +210,7 @@ struct Undo {
     repeats: usize,
     roots: usize,
     rejected_accept: Option<String>,
-    skipped: Vec<NodeId>,
+    skipped: Skipped,
 }
 
 impl Undo {
@@ -636,9 +636,14 @@ impl Driver<'_> {
             };
 
             // Describe the mistake before any repair changes the stacks.
+            let eof = self.tables.eof_symbol;
+            // A scanner token without length covers no text of its own. The
+            // mistake is what follows it.
+            let empty = found.is_some_and(|(symbol, end)| symbol != eof && end <= start);
             let (found, end) = match found {
-                Some((symbol, end)) => (Some(symbol), end),
-                None => search.whole_token(self, start),
+                Some((symbol, end)) if !empty => (Some(symbol), end),
+                Some(_) if start >= input.len() => (Some(eof), start),
+                Some(_) | None => search.whole_token(self, start),
             };
             let expected = if search.exhausted() {
                 self.expected_terminals_for_tops(&state.head_states()?)
@@ -652,14 +657,15 @@ impl Driver<'_> {
                 byte_start: start,
                 byte_end: end,
                 found,
-                found_is_eof: found == Some(self.tables.eof_symbol),
+                found_is_eof: found == Some(eof),
                 expected,
             };
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
             let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
+            let found_is_eof = error.found_is_eof;
             state.nodes.trial = true;
-            let repair = if error.found_is_eof {
+            let repair = if found_is_eof {
                 self.repair_end(&mut state, &mut search, &mut error)
             } else if end > start {
                 self.repair_token(&mut state, &mut search, &error)
@@ -698,6 +704,12 @@ impl Driver<'_> {
                 Repair::Complete(symbols) => {
                     for symbol in symbols {
                         self.insert(&mut state, symbol, start)?;
+                    }
+                    if found_is_eof {
+                        // The search showed that the input can end here. A
+                        // scanner asked once more could give the finished stack
+                        // an empty token, and the search would begin again.
+                        break;
                     }
                     start
                 }
@@ -775,7 +787,7 @@ impl Driver<'_> {
         }
         if let Some((pos, parked)) = frontier.ahead.pop_first() {
             state.heads = parked.heads;
-            state.skipped.clear();
+            state.skipped = Skipped::default();
             return Ok(Step::Moved { pos, read });
         }
         let stopped = frontier
@@ -1457,11 +1469,11 @@ impl Driver<'_> {
         steps: &mut usize,
     ) -> Option<Vec<SymbolId>> {
         let undo = Undo::new(state);
-        let depths: FxHashMap<usize, usize> = below
+        let mut depths: FxHashMap<usize, Option<usize>> = below
             .iter()
             .rev()
             .enumerate()
-            .map(|(depth, entry)| (entry.vertex, depth))
+            .map(|(depth, entry)| (entry.vertex, Some(depth)))
             .collect();
         let mut shapes = Shapes::new(&state.graph);
         // The fewest symbols that led to each stack. More of them for the same
@@ -1513,7 +1525,7 @@ impl Driver<'_> {
                 let open = state
                     .heads
                     .first()
-                    .and_then(|head| self.untouched(state, head, &depths))
+                    .and_then(|head| untouched(state, head, &mut depths))
                     .unwrap_or(0)
                     * per_open_entry;
                 let mut symbols = symbols.clone();
@@ -1524,24 +1536,6 @@ impl Driver<'_> {
         }
         undo.restore(state);
         found
-    }
-
-    /// How many entries of the original stack lie below `head`.
-    fn untouched(
-        &self,
-        state: &GlrState,
-        head: &Head,
-        depths: &FxHashMap<usize, usize>,
-    ) -> Option<usize> {
-        let mut at = head.vertex();
-        // Only entries added at this error can come before the original ones.
-        for _ in 0..=CLOSING_STEPS {
-            if let Some(&depth) = depths.get(&at) {
-                return Some(depth);
-            }
-            at = state.graph.first_link(at)?.0;
-        }
-        None
     }
 
     /// The smallest loss, starting with `from` entries, after which the input
@@ -1857,11 +1851,13 @@ impl Driver<'_> {
     ) -> Result<(), GlrError> {
         let chunk = skipped.map(|span| state.nodes.push_skipped(span));
         if lost.is_empty() {
-            state.skipped.extend(chunk);
+            if let Some(chunk) = chunk {
+                state.skipped.push(chunk);
+            }
             return Ok(());
         }
         let mut children: Vec<NodeId> = lost.iter().rev().copied().collect();
-        children.append(&mut state.skipped);
+        children.extend(std::mem::take(&mut state.skipped).into_nodes());
         children.extend(chunk);
         state.heads = vec![Head::new(keep, state.scanner_state())];
         let node = match children.as_slice() {
@@ -1880,6 +1876,33 @@ impl Driver<'_> {
         state.skipped.push(node);
         Ok(())
     }
+}
+
+/// How many entries of the original stack lie below `head`. `depths` holds the
+/// answer for each vertex that is known. Another stack of the parse can share
+/// only the bottom with the original one, so a walk notes what it finds.
+/// Otherwise every trial would go down all of a deep input again.
+fn untouched(
+    state: &GlrState,
+    head: &Head,
+    depths: &mut FxHashMap<usize, Option<usize>>,
+) -> Option<usize> {
+    let mut at = head.vertex();
+    let mut passed = Vec::new();
+    let found = loop {
+        if let Some(&known) = depths.get(&at) {
+            break known;
+        }
+        // Repeated empty symbols can put a vertex below itself.
+        depths.insert(at, None);
+        passed.push(at);
+        match state.graph.first_link(at) {
+            Some((below, _)) => at = below,
+            None => break None,
+        }
+    };
+    depths.extend(passed.into_iter().map(|vertex| (vertex, found)));
+    found
 }
 
 /// Text that starts like `token` and that only a token without an end of its

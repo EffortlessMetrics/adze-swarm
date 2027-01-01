@@ -8,6 +8,9 @@
 #[path = "../src/nesting.rs"]
 #[allow(dead_code)] // The command itself starts the parser stack.
 mod nesting;
+#[path = "../src/runner_build_dir.rs"]
+#[allow(dead_code)] // The ordinary parse path is not part of this target.
+mod runner_build_dir;
 #[path = "../src/runner_build_inputs.rs"]
 mod runner_build_inputs;
 #[path = "../src/runner_cache.rs"]
@@ -44,7 +47,7 @@ mod runner_windows_handles;
 mod runner_windows_request;
 
 use runner_build_inputs::BuildInputs;
-use runner_invocation::{ProcessFailure, ProcessRunner, RunnerInvocation};
+use runner_invocation::{OwnedCleanupReceipt, ProcessFailure, ProcessRunner, RunnerInvocation};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -148,16 +151,20 @@ fn require<T>(result: anyhow::Result<T>, directory: &Path) -> T {
 fn capture_fixture(
     process: &ProcessRunner,
     executable: &Path,
+    owner: [u8; 32],
     args: Vec<OsString>,
     directory: &Path,
-) -> std::process::Output {
-    let captured = require(
-        process.capture(&RunnerInvocation {
-            program: executable.as_os_str().to_owned(),
-            args,
-            environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
-            isolated_in: None,
-        }),
+) -> (std::process::Output, Option<OwnedCleanupReceipt>) {
+    let (captured, receipt) = require(
+        process.capture_owned(
+            &RunnerInvocation {
+                program: executable.as_os_str().to_owned(),
+                args,
+                environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+                isolated_in: None,
+            },
+            owner,
+        ),
         directory,
     );
     let custody = captured.custody();
@@ -168,7 +175,13 @@ fn capture_fixture(
     assert_eq!(custody.is_some(), output.status.success());
     #[cfg(windows)]
     assert_eq!(custody, Some(runner_custody::CustodyEvidence::JobEmpty));
-    output
+    // A failed runner has still been cleaned up.
+    assert!(
+        receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.is_for(&owner))
+    );
+    (output, receipt)
 }
 
 fn native_contract(directory: &Path) {
@@ -193,14 +206,21 @@ fn native_contract(directory: &Path) {
     // needs no registry, so give it an empty Cargo home of its own.
     let environment: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
-            name.to_str().is_none_or(|name| {
+            // Windows names have no fixed case.
+            let name = name.to_str().map(str::to_ascii_uppercase);
+            name.is_none_or(|name| {
                 !name.starts_with("RUSTC")
                     && !name.starts_with("CARGO_BUILD_")
                     && !name.ends_with("_RUNNER")
                     && name != "CARGO_HOME"
             })
         })
-        .chain([("CARGO_HOME".into(), cargo_home.into())])
+        .chain([
+            ("CARGO_HOME".into(), cargo_home.into()),
+            // Neither is listed, so the build must not see them.
+            ("CARGO_REGISTRY_TOKEN".into(), "planted".into()),
+            ("RUST_LOG".into(), "planted".into()),
+        ])
         .collect();
     let grammar = directory.join("grammar space λ.rs");
     std::fs::write(&grammar, "// pinned").unwrap();
@@ -263,7 +283,7 @@ fn native_contract(directory: &Path) {
     // The compiler must read the pinned copy, not the file as it is now.
     std::fs::write(&grammar, "// edited after pinning").unwrap();
     assert!(inputs.recorded_lock(&root).is_none());
-    let staging = runner_cache::claim_staging_dir(&root).expect("owned staging");
+    let staging = runner_cache::Scratch::claim(&root).expect("owned staging");
     let built = require(
         runner_cache::build_and_publish(&inputs, &config, &staging, &process),
         directory,
@@ -275,9 +295,11 @@ fn native_contract(directory: &Path) {
     let edited = acquire(&spec());
     assert_eq!(edited.recorded_lock(&root).as_ref(), Some(&lock));
     assert_ne!(edited.key(&lock), key);
-    let visible = std::fs::read_to_string(staging.join("variables.txt")).unwrap();
+    let visible = std::fs::read_to_string(staging.path().join("variables.txt")).unwrap();
     let visible: Vec<_> = visible.lines().collect();
-    let listed = inputs.cargo(&staging, &[]).environment;
+    let listed = inputs
+        .cargo(staging.path(), staging.path(), &[])
+        .environment;
     let listed: Vec<_> = listed
         .iter()
         .filter_map(|(name, _)| name.to_str())
@@ -304,6 +326,12 @@ fn native_contract(directory: &Path) {
             "the build saw {name}"
         );
     }
+    for planted in ["CARGO_REGISTRY_TOKEN", "RUST_LOG"] {
+        assert!(!visible.contains(&planted), "the build saw {planted}");
+    }
+    let scratch = staging.path().to_owned();
+    drop(staging);
+    assert!(!scratch.exists(), "scratch outlived a finished build");
     assert!(
         std::env::vars_os().any(|(name, _)| {
             name.to_str()
@@ -322,7 +350,13 @@ fn native_contract(directory: &Path) {
             .and_then(|extension| extension.to_str()),
         if cfg!(windows) { Some("exe") } else { None }
     );
-    let output = capture_fixture(&process, &executable, Vec::new(), directory);
+    let (output, other_receipt) = capture_fixture(
+        &process,
+        &executable,
+        active.binding(),
+        Vec::new(),
+        directory,
+    );
     assert!(
         output.status.success(),
         "owned executable failed: {output:?}"
@@ -361,9 +395,10 @@ fn native_contract(directory: &Path) {
         .start()
         .unwrap();
     let framed_executable = framed_lease.executable().unwrap();
-    let mut framed = capture_fixture(
+    let (mut framed, _) = capture_fixture(
         &process,
         &framed_executable,
+        framed_lease.binding(),
         vec![
             "input space λ.txt".into(),
             "ambiguity-json".into(),
@@ -381,28 +416,46 @@ fn native_contract(directory: &Path) {
         directory,
     );
     assert_eq!(framed.stdout, PAYLOAD.as_bytes());
-    assert!(matches!(
-        framed_lease.finish(None),
-        Err(runner_cache_store::StoreError::OwnershipUnknown)
-    ));
+    let error = framed_lease.finish(other_receipt).unwrap_err();
+    assert!(
+        error.to_string().contains("another execution owner"),
+        "{error}"
+    );
+    // The first two executions stay reserved. A receipt for the lease itself
+    // releases it, whether the runner succeeded or failed.
+    let released = require(runner_cache::validate_entry(&config, &key), directory)
+        .expect("released fixture lease")
+        .start()
+        .unwrap();
+    let executable = released.executable().unwrap();
+    let (output, receipt_released) = capture_fixture(
+        &process,
+        &executable,
+        released.binding(),
+        Vec::new(),
+        directory,
+    );
+    let output = require(
+        runner_cache::finalize_execution(released, Ok(output), receipt_released),
+        directory,
+    );
+    assert!(output.status.success());
     let failed_lease = require(runner_cache::validate_entry(&config, &key), directory)
         .expect("failure fixture lease")
         .start()
         .unwrap();
     let failed_executable = failed_lease.executable().unwrap();
-    let failure = capture_fixture(
+    let (failure, receipt) = capture_fixture(
         &process,
         &failed_executable,
+        failed_lease.binding(),
         vec!["--failure".into()],
         directory,
     );
     assert_eq!(failure.status.code(), Some(37));
     assert_eq!(failure.stdout, b"purported success bytes\n");
     assert_eq!(failure.stderr, b"Error: owned fixture failure\n");
-    assert!(matches!(
-        failed_lease.finish(None),
-        Err(runner_cache_store::StoreError::OwnershipUnknown)
-    ));
+    failed_lease.finish(receipt).unwrap();
 
     // A generic zero exit must never authorize admission.
     let unverified = runner_custody::CapturedOutput::unverified(framed);
@@ -478,7 +531,7 @@ fn native_contract(directory: &Path) {
         main_rs: "const _: &str = include_str!(\"../grammar/unpinned.txt\"); fn main() {}".into(),
         ..spec()
     });
-    let bad_staging = runner_cache::claim_staging_dir(&root).expect("second owned staging");
+    let bad_staging = runner_cache::Scratch::claim(&root).expect("second owned staging");
     let failed_key = bad.key(&lock);
     assert_ne!(failed_key, key);
     let outcome = runner_cache::build_and_publish(&bad, &config, &bad_staging, &process);
@@ -490,7 +543,10 @@ fn native_contract(directory: &Path) {
         .expect("original Cargo failure");
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("unpinned.txt"));
-    assert!(!bad_staging.join("entry").exists());
+    assert!(!bad_staging.path().join("entry").exists());
+    let scratch = bad_staging.path().to_owned();
+    drop(bad_staging);
+    assert!(!scratch.exists(), "scratch outlived a failed build");
     assert!(
         require(
             runner_cache::validate_entry(&config, &failed_key),
@@ -510,7 +566,7 @@ fn native_contract(directory: &Path) {
             build_rs: format!("fn main() {{ {write}.unwrap(); }}"),
             ..spec()
         });
-        let staging = runner_cache::claim_staging_dir(&root).expect("owned staging");
+        let staging = runner_cache::Scratch::claim(&root).expect("owned staging");
         let Err(error) = runner_cache::build_and_publish(&changing, &config, &staging, &process)
         else {
             panic!("published a runner whose inputs changed: {write}")
@@ -543,9 +599,7 @@ fn test_cache_process_custody_preserves_refusal_and_owned_publication() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         native_contract(directory.path())
     }));
-    // The actual capture API has no qualified empty-owner receipt yet. Keep
-    // scratch and the three durable execution reservations even on semantic
-    // success; this is explicit test fixture retention, not product cleanup.
+    // Two executions stay reserved on purpose, so keep the fixture.
     let retained = directory.keep();
     if let Err(failure) = result {
         eprintln!(

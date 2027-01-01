@@ -19,8 +19,6 @@ mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
-#[cfg(feature = "query")]
-mod supertypes;
 mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
@@ -137,10 +135,6 @@ struct DocumentSnapshot {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
-    /// Whether the tree has a node for each hidden rule. The LR parser leaves
-    /// out those with a single child.
-    #[cfg(all(feature = "pure-rust", feature = "glr"))]
-    keeps_hidden: bool,
     /// Set if the parse did not look for ambiguities.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     later_ambiguities: Option<LaterAmbiguities>,
@@ -287,8 +281,6 @@ impl AdzeDocument {
                 streaming_rejection: None,
                 ambiguities,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
-                keeps_hidden: false,
-                #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 later_ambiguities: None,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -308,12 +300,6 @@ impl AdzeDocument {
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
-    pub(crate) fn with_hidden_rules(mut self) -> Self {
-        Arc::make_mut(&mut self.snapshot).keeps_hidden = true;
-        self
-    }
-
-    #[cfg(all(feature = "pure-rust", feature = "glr"))]
     pub(crate) fn with_later_ambiguities(
         mut self,
         search: crate::__private::LaterAmbiguities,
@@ -323,26 +309,6 @@ impl AdzeDocument {
             found: std::sync::OnceLock::new(),
         });
         self
-    }
-
-    /// Whether the parser was generated from a Tree-sitter grammar.
-    #[cfg(feature = "query")]
-    pub(crate) fn is_imported(&self) -> bool {
-        #[cfg(feature = "pure-rust")]
-        return (self.pure_language).is_some_and(|language| language.is_imported());
-        #[cfg(not(feature = "pure-rust"))]
-        false
-    }
-
-    /// The extras that are rules with parts, such as a comment with a marker.
-    /// Their kinds have no extra flag, because the rule can also stand elsewhere.
-    #[cfg(feature = "query")]
-    pub(crate) fn extra_rules(&self) -> Vec<SymbolId> {
-        #[cfg(feature = "pure-rust")]
-        if let Some(language) = self.pure_language {
-            return crate::pure_parser::extra::extra_rules(language);
-        }
-        Vec::new()
     }
 
     pub(crate) fn matches_native_language(
@@ -1800,31 +1766,6 @@ impl LanguageMetadata {
             .into_iter()
             .flatten()
             .map(|(name, facts)| (name.as_str(), facts))
-    }
-
-    /// The supertypes whose fields a query finds on `owner`, because the tree
-    /// does not show a supertype. The facts of `owner` leave those fields out.
-    /// Unlike [`Self::supertypes_below`], this counts those that stand in a field.
-    #[cfg(feature = "query")]
-    pub(crate) fn supertypes_with_fields_for(&self, owner: SymbolId) -> BTreeSet<SymbolId> {
-        let mut found = BTreeSet::new();
-        let mut pending = vec![owner];
-        while let Some(kind) = pending.pop() {
-            let fields = self.field_semantics.get(&kind).into_iter().flatten();
-            let children = self.child_semantics.get(&kind);
-            let targets = (fields.map(|(_, facts)| facts).chain(children))
-                .flat_map(|facts| &facts.target_kinds)
-                .chain(self.subtypes.get(&kind).into_iter().flatten());
-            for &target in targets {
-                let supertype = self
-                    .symbol(target)
-                    .is_some_and(|kind| kind.is_supertype() && !kind.is_visible());
-                if supertype && found.insert(target) {
-                    pending.push(target);
-                }
-            }
-        }
-        found
     }
 
     /// Return whether canonical facts are available and how they were obtained.
