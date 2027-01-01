@@ -65,8 +65,14 @@ There is no safe interface yet.
 - There is no support for Wasm. `ts_language_is_wasm` is always false, and the
   functions for Wasm stores do nothing.
 - `ts_parser_print_dot_graphs` closes the file and writes no graphs.
-- The functions of `ts_set_allocator` are used only for memory that the caller
-  or a scanner frees. All other memory comes from Rust's allocator.
+- The functions of `ts_set_allocator` are used for the nodes of a tree and for
+  memory that the caller or a scanner frees. All other memory comes from Rust's
+  allocator.
+- A query can have 1,000 patterns inside each other. A deeper one gives a syntax
+  error, where C can run out of stack.
+- A cursor that goes back to a node before a comment gives the node its right
+  name and field. In C each way there and back shifts them, in the end to a place
+  behind the tables of the grammar.
 - After an edit you get the tree that C gives for the new text alone, parse
   states included. C's own tree after an edit can differ from that, for instance
   behind a mistake. To get that one, call `ts_parser_set_exact_reuse(parser,

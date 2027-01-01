@@ -594,3 +594,47 @@ fn an_old_tree_of_another_text_does_no_harm() {
         }
     }
 }
+
+#[test]
+fn a_tree_can_move_after_somebody_listed_its_nodes() {
+    use crate::view::{Shape, parse};
+    // SAFETY: as above.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    let tree = Box::new(parse(language, "ab cd ef", None).expect("the version is known"));
+    let shapes = [Shape::Raw, Shape::Rules, Shape::Visible];
+    for shape in shapes {
+        assert_eq!(tree.node_at(shape, 0), Some(tree.root()));
+        assert_eq!(tree.number_of(shape, tree.root()), Some(0));
+    }
+    let before = std::ptr::from_ref(&*tree).addr();
+    let moved = *tree;
+    assert_ne!(before, std::ptr::from_ref(&moved).addr());
+    for shape in shapes {
+        assert_eq!(moved.node_at(shape, 0), Some(moved.root()));
+        assert_eq!(moved.number_of(shape, moved.root()), Some(0));
+    }
+}
+
+#[test]
+fn a_search_stays_in_the_tree_of_its_node() {
+    use crate::view::{Limits, Query, Shape, parse};
+    // SAFETY: as above.
+    let language = unsafe { Lang::new(&raw const generated_language().language) };
+    let query = Query::new(language, "(_) @all").expect("the query is right");
+    let limits = Limits {
+        range: None,
+        only_root: false,
+        open_matches: 64,
+        passed: (&[], &[]),
+    };
+    let tree = parse(language, "ab", None).expect("the version is known");
+    let other = parse(language, "ab cd ef gh", None).expect("the version is known");
+    let mut count = 0;
+    tree.search(&query, other.root(), &limits, |_, nodes| {
+        for (node, _) in nodes {
+            assert!(std::ptr::eq(node.tree(), &raw const other));
+            count += 1;
+        }
+    });
+    assert_eq!(count, other.root().children(Shape::Visible).count() + 1);
+}

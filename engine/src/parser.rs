@@ -2644,7 +2644,11 @@ impl TSParser {
             self.parse_state.current_byte_offset = position;
             self.parse_state.has_error = self.has_error;
         }
-        if let (0, Some(callback)) = (self.operation_count, self.options.progress_callback) {
+        if self.operation_count != 0 {
+            return Ok(());
+        }
+        self.lexer.hold.give_way();
+        if let Some(callback) = self.options.progress_callback {
             self.lexer.hold.unlock();
             // SAFETY: the caller of `ts_parser_parse_with_options` vouches for
             // its function.
@@ -3349,14 +3353,18 @@ impl TSParser {
         std::mem::take(&mut self.old_tree).release(arena);
         self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
         self.lexer.hold.replace(old_tree.arena.clone());
-        if self.must_start_again() || !self.exact_reuse && !old_tree.is_useful() {
+        let nodes = old_tree.root.visible_descendant_count();
+        if self.must_start_again()
+            || !self.exact_reuse
+                && (!old_tree.is_useful() || self.lexer.hold.get().is_outgrown(nodes))
+        {
             self.lexer.hold.replace(SharedArena::default());
             self.reusable_node.clear();
             log!(self, "new_parse");
             return;
         }
         let arena = self.lexer.hold.get();
-        arena.expect_edits();
+        arena.expect_edits(nodes);
         old_tree.root.retain(arena);
         self.old_tree = old_tree.root;
         self.edits.clone_from(&old_tree.edits);
@@ -3685,7 +3693,10 @@ fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
         let state = match grandchild.children().last() {
             _ if !child.is_list() || !grandchild.is_list() => STATE_NONE,
             Some(part) if part.child_count() > 0 => part.list_state(),
-            _ => language.next_state(grandchild.list_state(), symbol),
+            _ => match grandchild.list_state() {
+                STATE_NONE => STATE_NONE,
+                state => language.next_state(state, symbol),
+            },
         };
         let is_rival = (grandchild.children().last())
             .is_none_or(|part| part.child_count() == 0 || part.is_rival());

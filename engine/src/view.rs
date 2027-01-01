@@ -126,7 +126,8 @@ impl Hasher for NumberHasher {
 /// A [`Node`] of the same tree.
 #[derive(Clone, Copy)]
 struct Place {
-    place: NonNull<Subtree>,
+    /// `None` for the root, which moves with its tree.
+    place: Option<NonNull<Subtree>>,
     start: Length,
     alias: TSSymbol,
     field: TSFieldId,
@@ -134,8 +135,9 @@ struct Place {
 
 impl Place {
     fn of(node: Node<'_>) -> Self {
+        let is_root = std::ptr::eq(node.place, &raw const node.tree.tree.root);
         Self {
-            place: NonNull::from(node.place),
+            place: (!is_root).then(|| NonNull::from(node.place)),
             start: node.start,
             alias: node.alias,
             field: node.field,
@@ -146,8 +148,12 @@ impl Place {
     fn node(self, tree: &Tree) -> Node<'_> {
         Node {
             tree,
-            // SAFETY: the place is in the tree, which outlives the node.
-            place: unsafe { self.place.as_ref() },
+            place: match self.place {
+                // SAFETY: the place is in the arena of the tree, which outlives
+                // the node. Nothing there moves or changes.
+                Some(place) => unsafe { place.as_ref() },
+                None => &tree.tree.root,
+            },
             start: self.start,
             alias: self.alias,
             field: self.field,
@@ -393,11 +399,12 @@ impl Tree {
     #[must_use]
     pub fn number_of(&self, shape: Shape, node: Node<'_>) -> Option<usize> {
         let order = self.order(shape);
+        let searched = Place::of(node).place;
         let first = order.partition_point(|place| place.start.bytes < node.start.bytes);
         let here = order.get(first..)?.iter();
         let index = here
             .take_while(|place| place.start.bytes == node.start.bytes)
-            .position(|place| place.place.as_ptr().addr() == node.id())?;
+            .position(|place| place.place == searched)?;
         Some(first + index)
     }
 

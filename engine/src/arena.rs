@@ -21,7 +21,8 @@
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::ptr::{NonNull, null_mut};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 /// The allocator that the caller may have set.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
@@ -52,6 +53,8 @@ const FIRST_CHUNK_WORDS: usize = 256;
 const MAX_CHUNK_WORDS: usize = 1 << 17;
 /// How many chunks of the largest size [`SPARE`] keeps.
 const MAX_SPARE_CHUNKS: usize = 32;
+/// An arena with at most this many bytes never counts as outgrown.
+const MIN_OUTGROWN: usize = 1 << 24;
 /// An arena with less than this does not merge its free blocks.
 const MIN_MERGE_WORDS: usize = 1 << 13;
 
@@ -73,12 +76,34 @@ struct Chunk {
 
 /// An arena that several trees can share.
 #[derive(Clone, Default)]
-pub struct SharedArena(Arc<Mutex<Arena>>);
+pub struct SharedArena(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    arena: Mutex<Arena>,
+    /// How many threads wait for the arena.
+    waiting: AtomicUsize,
+}
 
 impl SharedArena {
     /// Lock the arena to make, change, retain or release nodes.
     pub fn lock(&self) -> MutexGuard<'_, Arena> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        match self.0.arena.try_lock() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(error)) => return error.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        self.0.waiting.fetch_add(1, Relaxed);
+        let guard = (self.0.arena.lock()).unwrap_or_else(PoisonError::into_inner);
+        self.0.waiting.fetch_sub(1, Relaxed);
+        guard
+    }
+
+    /// Whether another thread waits for the arena.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.0.waiting.load(Relaxed) > 0
     }
 
     /// Whether nobody else holds this arena. Its nodes need no release then.
@@ -102,6 +127,8 @@ pub struct Arena {
     next_merge: usize,
     /// Whether a parse after an edit uses this arena.
     is_edited: bool,
+    /// How many bytes there were for each visible node before the first edit.
+    first_share: usize,
     chunks: Vec<Chunk>,
     /// Whether the external scanner knew more than it had saved when the parser
     /// read a document of this arena. Then a part of the text that did not
@@ -123,6 +150,7 @@ impl Default for Arena {
             free_large: Vec::new(),
             next_merge: MIN_MERGE_WORDS,
             is_edited: false,
+            first_share: 0,
             chunks: Vec::new(),
             has_forgetful_scanner: false,
             pending: Vec::new(),
@@ -222,12 +250,26 @@ impl Arena {
     }
 
     /// Expect nodes that replace those of an old tree. That leaves more gaps
-    /// than a parse from the start.
-    pub(crate) fn expect_edits(&mut self) {
+    /// than a parse from the start. `nodes` is how many visible nodes the old
+    /// tree has.
+    pub(crate) fn expect_edits(&mut self, nodes: u32) {
         if !self.is_edited {
             self.is_edited = true;
             self.next_merge = MIN_MERGE_WORDS;
+            self.first_share = self.share(nodes);
         }
+    }
+
+    /// Whether the arena is far too large for a tree with so many visible
+    /// nodes. Then most of its memory was for a text that is gone, and only a
+    /// new arena lets the process have that back.
+    pub(crate) fn is_outgrown(&self, nodes: u32) -> bool {
+        self.is_edited && self.size() > MIN_OUTGROWN && self.share(nodes) / 16 > self.first_share
+    }
+
+    /// Bytes for each of so many nodes.
+    fn share(&self, nodes: u32) -> usize {
+        self.size() / (nodes as usize + 1)
     }
 
     /// Put free blocks together that are next to each other.
@@ -423,7 +465,8 @@ impl Drop for Arena {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, SMALL_WORDS, free_spare_memory, spare_chunks,
+        Arena, MAX_CHUNK_WORDS, MAX_SPARE_CHUNKS, MIN_OUTGROWN, SMALL_WORDS, free_spare_memory,
+        spare_chunks,
     };
 
     #[test]
@@ -459,6 +502,24 @@ mod tests {
             }
         }
         assert!(arena.size() <= peak * 3 / 2, "{} {peak}", arena.size());
+    }
+
+    #[test]
+    fn an_arena_for_a_text_that_is_gone_is_outgrown() {
+        let mut arena = Arena::default();
+        while arena.size() <= MIN_OUTGROWN {
+            arena.alloc(SMALL_WORDS);
+        }
+        assert!(!arena.is_outgrown(0));
+        arena.expect_edits(100_000);
+        assert!(!arena.is_outgrown(100_000));
+        assert!(!arena.is_outgrown(10_000));
+        assert!(arena.is_outgrown(1_000));
+        // A small one never is.
+        let mut arena = Arena::default();
+        arena.alloc(1);
+        arena.expect_edits(100_000);
+        assert!(!arena.is_outgrown(0));
     }
 
     #[test]

@@ -351,12 +351,13 @@ impl Lang {
         field!(self.alias_sequences).wrapping_add(usize::from(production) * length)
     }
 
-    /// `ts_language_alias_at`.
+    /// `ts_language_alias_at`. An extra at the end of a node can have the index
+    /// after the last one.
     #[inline]
     #[must_use]
     pub(crate) fn alias_at(self, production: u16, child: u32) -> TSSymbol {
         let sequence = self.alias_sequence(production);
-        if sequence.is_null() {
+        if sequence.is_null() || child >= u32::from(field!(self.max_alias_sequence_length)) {
             return 0;
         }
         at!(sequence, child as usize)

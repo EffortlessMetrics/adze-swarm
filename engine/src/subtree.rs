@@ -1378,7 +1378,7 @@ impl Subtree {
     pub unsafe fn summarize_children(self, language: Lang) {
         // SAFETY: the caller has the only reference. Nobody borrows a header
         // from a child of its own child, so the children are other nodes.
-        let (header, children) = unsafe { (self.header_mut(), self.children()) };
+        let (children, header) = unsafe { (self.children(), self.header_mut()) };
         let mut parent = Parent::default();
         let mut flags = header.flags
             & !(EXTERNAL_TOKENS
@@ -1697,9 +1697,10 @@ pub fn is_same_state(first: &[u8], second: &[u8]) -> bool {
 /// `ts_subtree__error_extent_cost`.
 #[must_use]
 pub fn error_extent_cost(size: Length) -> u32 {
+    // An edit can claim any number of lines.
     ERROR_COST_PER_RECOVERY
-        + ERROR_COST_PER_SKIPPED_CHAR * size.bytes
-        + ERROR_COST_PER_SKIPPED_LINE * size.extent.row
+        .wrapping_add(ERROR_COST_PER_SKIPPED_CHAR.wrapping_mul(size.bytes))
+        .wrapping_add(ERROR_COST_PER_SKIPPED_LINE.wrapping_mul(size.extent.row))
 }
 
 #[cfg(test)]

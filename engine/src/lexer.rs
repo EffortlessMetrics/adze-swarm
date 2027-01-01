@@ -19,14 +19,23 @@ const NEWLINE: i32 = '\n' as i32;
 const NOT_SET: usize = usize::MAX;
 
 /// An arena with its lock. The lock is open while code of the caller runs, for
-/// that code may use other trees in the same arena.
+/// that code may use other trees in the same arena. Other threads may do so at
+/// any time, see [`Self::give_way`].
 #[derive(Default)]
 pub(crate) struct ArenaHold {
     // Dropped first. It borrows from the arena below, which the `Arc` keeps in
     // place.
     guard: Option<MutexGuard<'static, Arena>>,
     arena: SharedArena,
+    /// How often nobody had to give way yet.
+    steps: u32,
 }
+
+/// Two parsers in one arena take turns after so many steps, so that they spend
+/// little of their time on that.
+const STEPS_OF_A_TURN: u32 = 64;
+/// How often a parser lets other threads run before it takes the arena back.
+const MAX_YIELDS: u32 = 100;
 
 impl ArenaHold {
     /// The arena, locked until the next call of `unlock`.
@@ -47,6 +56,31 @@ impl ArenaHold {
     /// Let others use the arena.
     pub(crate) fn unlock(&mut self) {
         self.guard = None;
+    }
+
+    /// Let another thread use the arena if it has waited for some time. To copy
+    /// or delete a tree, it need not wait for the whole parse.
+    #[inline]
+    pub(crate) fn give_way(&mut self) {
+        self.steps += 1;
+        if self.steps >= STEPS_OF_A_TURN {
+            self.steps = 0;
+            if self.arena.is_wanted() {
+                self.let_others_in();
+            }
+        }
+    }
+
+    #[cold]
+    fn let_others_in(&mut self) {
+        self.unlock();
+        // A thread that waits needs a moment to wake up.
+        for _ in 0..MAX_YIELDS {
+            if !self.arena.is_wanted() {
+                break;
+            }
+            std::thread::yield_now();
+        }
     }
 
     /// Use another arena. Returns the old one.
@@ -785,5 +819,24 @@ unsafe extern "C" fn log(lexer: *const TSLexer, format: *const std::ffi::c_char)
     unsafe {
         let text = std::ffi::CStr::from_ptr(format).to_string_lossy();
         (*lexer.cast::<Lexer>().cast_mut()).log(LOG_LEX, &text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArenaHold;
+
+    #[test]
+    fn a_parser_lets_others_use_its_arena() {
+        let mut hold = ArenaHold::default();
+        hold.get();
+        let arena = hold.shared().clone();
+        let other = std::thread::spawn(move || arena.lock().size());
+        // It never ends if the other thread has to wait for the parser.
+        while !other.is_finished() {
+            hold.give_way();
+            hold.get();
+        }
+        assert_eq!(other.join().ok(), Some(0));
     }
 }

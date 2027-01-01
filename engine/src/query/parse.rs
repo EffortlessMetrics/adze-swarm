@@ -282,9 +282,14 @@ const NODE_TYPE: Stop = Stop::Error(QUERY_ERROR_NODE_TYPE);
 const FIELD: Stop = Stop::Error(QUERY_ERROR_FIELD);
 const STRUCTURE: Stop = Stop::Error(QUERY_ERROR_STRUCTURE);
 
+/// How deep patterns can be nested. Each level takes some of the stack.
+const MAX_NESTING: u32 = 1000;
+
 struct Parser<'a> {
     query: TSQuery,
     stream: Stream<'a>,
+    /// How many patterns are open.
+    nesting: u32,
     /// The value of the last string literal.
     string: Vec<u8>,
 }
@@ -294,6 +299,7 @@ pub(super) fn parse(language: Lang, text: &[u8]) -> Result<TSQuery, (TSQueryErro
     let mut parser = Parser {
         query: TSQuery::empty(language),
         stream: Stream::new(text),
+        nesting: 0,
         string: Vec::new(),
     };
     parser.stream.skip_whitespace();
@@ -327,6 +333,7 @@ impl Parser<'_> {
         let first_predicate_step = self.query.predicate_steps.len();
         let start_byte = self.stream.input as u32;
         let mut quantifiers = Quantifiers::new();
+        self.nesting = 0;
         self.pattern(0, false, false, &mut quantifiers)?;
         let query = &mut self.query;
         query.steps.push(Step::new(0, PATTERN_DONE, false));
@@ -465,6 +472,11 @@ impl Parser<'_> {
         if self.stream.is_at(b')') || self.stream.is_at(b']') {
             return Err(Stop::ParentDone);
         }
+        // C goes on until the stack is full.
+        if self.nesting == MAX_NESTING {
+            return Err(SYNTAX);
+        }
+        self.nesting += 1;
         let first_step = self.query.steps.len();
         let offset = StepOffset {
             byte_offset: self.stream.input as u32,
@@ -488,6 +500,7 @@ impl Parser<'_> {
                 self.group(depth, is_immediate, is_inside_alternation, quantifiers)?;
             } else if self.stream.is_at(b'.') || self.stream.is_at(b'#') {
                 self.stream.advance();
+                self.nesting -= 1;
                 return self.predicate();
             } else {
                 self.node(depth, is_immediate, is_inside_alternation, quantifiers)?;
@@ -518,6 +531,7 @@ impl Parser<'_> {
         for own in quantifiers {
             update(own, |own| own.mul(quantifier));
         }
+        self.nesting -= 1;
         Ok(())
     }
 

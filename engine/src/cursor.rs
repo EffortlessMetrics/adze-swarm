@@ -60,6 +60,8 @@ pub(crate) struct TreeCursor {
     size: u32,
     capacity: u32,
     root_alias: TSSymbol,
+    /// The rest of a [`TSTreeCursor`], so that all its bytes have a value.
+    unused: u16,
 }
 
 const _: () = assert!(
@@ -157,11 +159,10 @@ impl<'a> Children<'a> {
     fn go_back(&mut self, child: Subtree) {
         self.position = backtrack(self.position, child.padding());
         self.child_index = self.child_index.wrapping_sub(1);
-        if !child.is_extra() && !self.aliases.is_null() {
-            // As in C. Without aliases, this index stays as it is.
-            self.structural_child_index = self.structural_child_index.saturating_sub(1);
-        }
         if let Some(&previous) = self.current() {
+            // C looks at `child` here. Then the index grows with each way
+            // forth and back over an extra, until it is behind the aliases.
+            self.structural_child_index -= u32::from(!previous.is_extra());
             self.descendant_index = (self.descendant_index)
                 .wrapping_sub(previous.visible_descendant_count())
                 .wrapping_sub(self.is_visible(previous).into());
@@ -213,6 +214,7 @@ impl TreeCursor {
             size: 0,
             capacity: 0,
             root_alias,
+            unused: 0,
         }
     }
 

@@ -267,6 +267,17 @@ fn errors_have_a_kind_and_a_place() {
 }
 
 #[test]
+fn a_query_can_only_be_so_deep() {
+    let nested = |depth: usize| format!("{}(word){}", "(".repeat(depth), ")".repeat(depth));
+    let kind = |text: &str| query(language(), text).err().map(|(kind, _)| kind);
+    assert_eq!(kind(&nested(900)), None);
+    assert_eq!(kind(&nested(900).repeat(3)), None);
+    assert_eq!(kind(&nested(100_000)), Some(QUERY_ERROR_SYNTAX));
+    let branches = |depth: usize| format!("{}(word){}", "[".repeat(depth), "]".repeat(depth));
+    assert_eq!(kind(&branches(100_000)), Some(QUERY_ERROR_SYNTAX));
+}
+
+#[test]
 fn queries_know_their_patterns() {
     let text = "(call name: (word) @a) ((word) (number)) ((number) @b (#eq? @b \"1\"))";
     let Ok(query) = query(language(), text) else {

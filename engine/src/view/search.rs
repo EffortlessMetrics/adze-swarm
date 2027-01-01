@@ -101,7 +101,8 @@ pub struct Limits<'a> {
 }
 
 impl Tree {
-    /// Run a query on a node and all below it, as Tree-sitter does. `found`
+    /// Run a query on a node and all below it, as Tree-sitter does. The search
+    /// is in the tree of the node, whichever tree this is called on. `found`
     /// gets the number of the pattern and each captured node with the number of
     /// its name. Returns whether these are all matches within the limits.
     pub fn search<'t>(
@@ -111,11 +112,13 @@ impl Tree {
         limits: &Limits<'_>,
         mut found: impl FnMut(usize, &mut dyn Iterator<Item = (Node<'t>, u32)>),
     ) -> bool {
+        // A place leads to a node of its own tree only.
+        let tree = node.tree;
         let Length { bytes, extent } = node.start;
         let start = TSNode {
             context: [bytes, extent.row, extent.column, node.alias.into()],
             id: std::ptr::from_ref(node.place).cast(),
-            tree: &raw const self.tree,
+            tree: &raw const tree.tree,
         };
         let owner = Cursor(ts_query_cursor_new());
         // SAFETY: the query and the tree outlive the cursor, which nobody else
@@ -148,7 +151,7 @@ impl Tree {
                 // SAFETY: the id of a node in this tree leads to its slot.
                 let place = unsafe { &*capture.node.id.cast::<Subtree>() };
                 let node = Node {
-                    tree: self,
+                    tree,
                     place,
                     start: Length::new(bytes, row, column),
                     alias: alias as TSSymbol,
@@ -190,7 +193,8 @@ impl Numbers<'_> {
     /// The number of a node, unless the shape leaves it out. This is fast for a
     /// node close to the last one.
     pub fn of(&mut self, node: Node<'_>) -> Option<usize> {
-        let is_same = |place: &Place| place.place.as_ptr().addr() == node.id();
+        let searched = Place::of(node).place;
+        let is_same = |place: &Place| place.place == searched;
         if self.order.get(self.last).is_some_and(is_same) {
             return Some(self.last);
         }
