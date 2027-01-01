@@ -512,7 +512,7 @@ impl TSQueryCursor {
     /// a change.
     fn sort_states(&mut self, from: usize) -> usize {
         let mut first = from;
-        for index in from + 1..self.states.len() {
+        for index in from.max(1)..self.states.len() {
             if !self.precedes(&self.states[index], &self.states[index - 1]) {
                 continue;
             }
@@ -838,10 +838,8 @@ impl TSQueryCursor {
         let mut did_match = false;
         let mut changed = self.add_states(query, place, &mut visit);
         if is_waited_for || changed != usize::MAX {
-            let (first, is_definite) =
-                self.advance_states(query, &mut visit, stop_on_definite_step);
-            changed = changed.min(first);
-            did_match |= is_definite;
+            did_match |=
+                self.advance_states(query, &mut visit, stop_on_definite_step, &mut changed);
         }
         if self.is_stale {
             changed = 0;
@@ -984,15 +982,16 @@ impl TSQueryCursor {
         (matches, later_can_match)
     }
 
-    /// Advance the states that wait for this node. Returns the first place with
-    /// a change, and with `stop_on_definite_step`, whether a match is sure.
+    /// Advance the states that wait for this node. `first_change` is the first
+    /// place with a change, before and after this. Returns whether a match is
+    /// sure, if `stop_on_definite_step` is set.
     fn advance_states(
         &mut self,
         query: &TSQuery,
         visit: &mut Visit,
         stop_on_definite_step: bool,
-    ) -> (usize, bool) {
-        let mut first_change = usize::MAX;
+        first_change: &mut usize,
+    ) -> bool {
         let mut is_definite = false;
         let mut index = 0;
         while index < self.states.len() {
@@ -1009,10 +1008,13 @@ impl TSQueryCursor {
                 } else {
                     self.remove_state(index);
                     self.note_removal();
+                    if index < *first_change && *first_change != usize::MAX {
+                        *first_change -= 1;
+                    }
                 }
                 continue;
             }
-            first_change = first_change.min(index);
+            *first_change = index.min(*first_change);
             let mut copies = 0;
             // The pattern can also match with a later sibling, so keep a state
             // for that.
@@ -1046,7 +1048,7 @@ impl TSQueryCursor {
             copies += self.follow_alternatives(query, index, visit);
             index += 1 + copies;
         }
-        (first_change, is_definite)
+        is_definite
     }
 
     /// The pattern begins with a wildcard that the cursor skipped. Check that
