@@ -7,11 +7,15 @@ change_class = "behavior_change"
 claim_boundary = "validate_fields and validate_children accept valid documents of imported grammars with supertypes, including a supertype that is an anonymous token or holds a field, and hidden rules that an alias shows. They still reject a child that the schema does not grant below a supertype."
 non_goals = ["No change to trees, typed values, field projection, queries, the schema or its descriptor, and no support-tier change."]
 return_conditions = ["Rerun the schema checks when hidden rules, their visibility flags or the child and field facts change."]
-owned_seams = []
+owned_seams = [
+    "tool/tests/fixtures/upstream_grammar_import/choices.js",
+]
 shared_seams = [
     "docs/reference/generated-field-schema-transport.md",
     "runtime/src/document.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
     "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/upstream_grammar_import.rs",
     "CHANGELOG.md",
 ]
 forbidden_seams = [
