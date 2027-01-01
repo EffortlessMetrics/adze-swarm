@@ -39,6 +39,29 @@ use regex_syntax::{
         translate::{Translator, TranslatorBuilder},
     },
 };
+use thiserror::Error;
+
+use crate::tree_sitter_tables::lookup::{InternalError, InternalResult};
+
+#[derive(Debug, Error)]
+pub(super) enum PatternError {
+    #[error(transparent)]
+    Syntax(Box<regex_syntax::Error>),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
+}
+
+impl From<ast::Error> for PatternError {
+    fn from(error: ast::Error) -> Self {
+        Self::Syntax(Box::new(error.into()))
+    }
+}
+
+impl From<hir::Error> for PatternError {
+    fn from(error: hir::Error) -> Self {
+        Self::Syntax(Box::new(error.into()))
+    }
+}
 
 /// The flags that decide whether we fold a scope's leaves.
 #[derive(Clone, Copy)]
@@ -66,14 +89,8 @@ struct Expander<'a> {
 }
 
 /// Parse a token pattern into an [`Hir`], folding any `i` flag manually.
-pub(super) fn parse(
-    pattern: &str,
-    case_insensitive: bool,
-) -> Result<Hir, Box<regex_syntax::Error>> {
-    let mut ast = ParserBuilder::new()
-        .build()
-        .parse(pattern)
-        .map_err(|e| Box::new(e.into()))?;
+pub(super) fn parse(pattern: &str, case_insensitive: bool) -> Result<Hir, PatternError> {
+    let mut ast = ParserBuilder::new().build().parse(pattern)?;
 
     let mut expander = Expander {
         translator: TranslatorBuilder::new()
@@ -87,15 +104,12 @@ pub(super) fn parse(
             unicode: true,
         },
     };
-    expander.expand(&mut ast).map_err(|e| Box::new(e.into()))?;
-    expander
-        .translator
-        .translate(pattern, &ast)
-        .map_err(|e| Box::new(e.into()))
+    expander.expand(&mut ast)?;
+    Ok(expander.translator.translate(pattern, &ast)?)
 }
 
 impl Expander<'_> {
-    fn expand(&mut self, ast: &mut Ast) -> Result<(), hir::Error> {
+    fn expand(&mut self, ast: &mut Ast) -> Result<(), PatternError> {
         match ast {
             Ast::Flags(f) => self.set_flags(&mut f.flags),
             Ast::Repetition(r) => self.expand(&mut r.ast)?,
@@ -190,7 +204,7 @@ impl Expander<'_> {
     /// Fold the leaves of a class expression, leaving its structure alone. The
     /// translator still performs the negations and the `&&`/`--`/`~~` itself, on
     /// operands that are already folded.
-    fn expand_class_set(&mut self, set: &mut ClassSet) -> Result<(), hir::Error> {
+    fn expand_class_set(&mut self, set: &mut ClassSet) -> Result<(), PatternError> {
         match set {
             ClassSet::Item(item) => self.expand_class_item(item),
             ClassSet::BinaryOp(op) => {
@@ -200,7 +214,7 @@ impl Expander<'_> {
         }
     }
 
-    fn expand_class_item(&mut self, item: &mut ClassSetItem) -> Result<(), hir::Error> {
+    fn expand_class_item(&mut self, item: &mut ClassSetItem) -> Result<(), PatternError> {
         // Whether the leaf carries its own negation (`\P{L}, `[:^alpha:]`, `\D`, etc.).
         let (span, negated) = match item {
             ClassSetItem::Bracketed(b) => return self.expand_class_set(&mut b.kind),
@@ -245,7 +259,7 @@ impl Expander<'_> {
     ///
     /// Literals and ranges are read directly from the AST. Everything else goes
     /// back through the translator, which own the property and POSIX tables.
-    fn leaf_set(&mut self, item: &ClassSetItem) -> Result<ClassUnicode, hir::Error> {
+    fn leaf_set(&mut self, item: &ClassSetItem) -> Result<ClassUnicode, PatternError> {
         let range = match item {
             ClassSetItem::Literal(l) => ClassUnicodeRange::new(l.c, l.c),
             ClassSetItem::Range(r) => ClassUnicodeRange::new(r.start.c, r.end.c),
@@ -255,9 +269,8 @@ impl Expander<'_> {
                     negated: false,
                     kind: ClassSet::Item(item.clone()),
                 }));
-                return Ok(Self::class_of(
-                    self.translator.translate(self.pattern, &ast)?,
-                ));
+                let hir = self.translator.translate(self.pattern, &ast)?;
+                return Ok(Self::class_of(hir)?);
             }
         };
         Ok(ClassUnicode::new([range]))
@@ -269,18 +282,19 @@ impl Expander<'_> {
     /// the result: A class, or one of the two shapes it collapses to. The structural
     /// kinds (`Empty`, `Look`, `Repetition`, `Capture`, `Concat`, `Alternation`)
     /// need AST nodes we never construct in [`Self::leaf_set`].
-    fn class_of(hir: Hir) -> ClassUnicode {
-        match hir.into_kind() {
+    fn class_of(hir: Hir) -> InternalResult<ClassUnicode> {
+        Ok(match hir.into_kind() {
             HirKind::Class(Class::Unicode(class)) => class,
             HirKind::Literal(literal) => {
                 // A one character class, translated in unicode mode, so this must
                 // be that character's UTF-8.
-                let literal = str::from_utf8(&literal.0).unwrap();
+                let literal = str::from_utf8(&literal.0)
+                    .map_err(|_| InternalError::Broken("a class of one character is not UTF-8"))?;
                 ClassUnicode::new(literal.chars().map(|c| ClassUnicodeRange::new(c, c)))
             }
             // An empty class collapses to `Hir::fail` (an empty byte class).
             _ => ClassUnicode::empty(),
-        }
+        })
     }
 
     /// Re-encode a class of the AST nodes the tranlator will read back, the inverse

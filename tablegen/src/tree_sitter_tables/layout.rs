@@ -14,6 +14,7 @@ use super::{
     build_tables::Tables,
     grammars::VariableType,
     lexer::{self, LexerTables},
+    lookup::{InternalError, InternalResult},
     node_types::ChildType,
     prepare_grammar::PreparedGrammar,
     rules::{Alias, Symbol, SymbolType, TokenSet},
@@ -24,13 +25,17 @@ use super::{
 /// States with more entries than this have a full row in the parse table.
 const SMALL_STATE_THRESHOLD: usize = 64;
 
-/// A table is too large for the number format it has in a `TSLanguage`.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("the parser has {count} {what}, but Tree-sitter's tables hold at most {limit}")]
-pub(crate) struct LayoutError {
-    what: &'static str,
-    count: usize,
-    limit: usize,
+pub(crate) enum LayoutError {
+    /// A table is too large for the number format it has in a `TSLanguage`.
+    #[error("the parser has {count} {what}, but Tree-sitter's tables hold at most {limit}")]
+    TooLarge {
+        what: &'static str,
+        count: usize,
+        limit: usize,
+    },
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 /// One element of `ts_parse_actions`.
@@ -162,19 +167,21 @@ struct ActionTable {
 }
 
 impl ActionTable {
-    fn offset(&mut self, id: ActionListId, tables: &Tables) -> usize {
-        *self.offsets.entry(id).or_insert_with(|| {
-            let offset = self.length;
-            self.lists.push(id);
-            self.length += 1 + tables.parse_table.action_lists.get(id).len();
-            offset
-        })
+    fn offset(&mut self, id: ActionListId, tables: &Tables) -> InternalResult<usize> {
+        if let Some(offset) = self.offsets.get(&id) {
+            return Ok(*offset);
+        }
+        let offset = self.length;
+        self.offsets.insert(id, offset);
+        self.lists.push(id);
+        self.length += 1 + tables.parse_table.action_lists.get(id)?.len();
+        Ok(offset)
     }
 }
 
 impl LayoutError {
     pub(crate) const fn new(what: &'static str, count: usize, limit: usize) -> Self {
-        Self { what, count, limit }
+        Self::TooLarge { what, count, limit }
     }
 }
 
@@ -233,7 +240,7 @@ impl Layout {
 
         let mut actions = ActionTable::default();
         // The first list says that a symbol is not valid. It is always empty.
-        actions.offset(ActionListId::new(0, false), &self.tables);
+        actions.offset(ActionListId::new(0, false), &self.tables)?;
         let parse_table = self.parse_table(large_state_count, &mut actions)?;
         let (small_parse_table, small_parse_table_map) =
             self.small_parse_table(large_state_count, &mut actions)?;
@@ -541,7 +548,7 @@ impl Layout {
                 set(self.number(*symbol), goto(*action, i)?);
             }
             for (number, _, id) in self.sorted_tokens(state) {
-                set(number, action_offset(actions.offset(id, &self.tables))?);
+                set(number, action_offset(actions.offset(id, &self.tables)?)?);
             }
         }
         Ok(table)
@@ -562,7 +569,7 @@ impl Layout {
             // Many symbols of a state have the same value, which is stored once.
             let mut groups = FxHashMap::<(u16, SymbolType), Vec<Symbol>>::default();
             for (_, symbol, id) in self.sorted_tokens(state) {
-                let value = action_offset(actions.offset(id, &self.tables))?;
+                let value = action_offset(actions.offset(id, &self.tables)?)?;
                 let group = groups.entry((value, SymbolType::Terminal)).or_default();
                 group.push(symbol);
             }
@@ -593,7 +600,7 @@ impl Layout {
         }
         let mut table = Vec::with_capacity(actions.length);
         for id in &actions.lists {
-            let list = self.tables.parse_table.action_lists.get(*id);
+            let list = self.tables.parse_table.action_lists.get(*id)?;
             table.push(ParseActionEntry::List {
                 count: fit(list.len(), "actions for one token", u8::MAX.into())?,
                 reusable: id.reusable(),
@@ -673,8 +680,8 @@ impl Layout {
         let grammar = &self.grammar.syntax_grammar;
         let mut aliases_by_symbol = BTreeMap::<Symbol, BTreeSet<&Id>>::new();
         for i in 0..grammar.variables.len() {
-            for production in grammar.variable_prod_ids(i) {
-                for step in grammar.production(production).steps {
+            for production in grammar.variable_productions(i)? {
+                for step in production?.steps {
                     let symbol = step.symbol();
                     if let Some(alias) = step.alias()
                         && symbol.is_non_terminal()

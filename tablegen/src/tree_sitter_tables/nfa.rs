@@ -6,6 +6,8 @@ use std::{
     ops::{Range, RangeInclusive},
 };
 
+use super::lookup::{InternalError, InternalResult, Lookup};
+
 /// A set of characters represented as a vector of ranges.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CharacterSet {
@@ -87,19 +89,14 @@ impl CharacterSet {
     /// in this character set.
     #[must_use]
     pub(crate) fn negate(mut self) -> Self {
-        let mut i = 0;
         let mut previous_end = 0;
-        while i < self.ranges.len() {
-            let range = &mut self.ranges[i];
-            let start = previous_end;
+        // Each range becomes the gap before it.
+        self.ranges.retain_mut(|range| {
+            let gap = previous_end..range.start;
             previous_end = range.end;
-            if start < range.start {
-                self.ranges[i] = start..range.start;
-                i += 1;
-            } else {
-                self.ranges.remove(i);
-            }
-        }
+            *range = gap;
+            range.start < range.end
+        });
         if previous_end < END {
             self.ranges.push(previous_end..END);
         }
@@ -133,28 +130,34 @@ impl CharacterSet {
         self.ranges.extend_from_slice(&other.ranges);
     }
 
-    fn add_int_range(&mut self, mut i: usize, start: u32, end: u32) -> usize {
-        while i < self.ranges.len() {
-            let range = &mut self.ranges[i];
-            if range.start > end {
-                self.ranges.insert(i, start..end);
-                return i;
-            }
-            if range.end >= start {
-                range.end = range.end.max(end);
-                range.start = range.start.min(start);
-
-                // Join this range with the next range if needed.
-                while i + 1 < self.ranges.len() && self.ranges[i + 1].start <= self.ranges[i].end {
-                    self.ranges[i].end = self.ranges[i].end.max(self.ranges[i + 1].end);
-                    self.ranges.remove(i + 1);
-                }
-
-                return i;
-            }
-            i += 1;
+    /// Add a range that belongs at `from` or later. Returns where it is now.
+    fn add_int_range(&mut self, from: usize, start: u32, end: u32) -> usize {
+        let later = self.ranges.iter().skip(from);
+        let i = from + later.take_while(|range| range.end < start).count();
+        let mut rest = self.ranges.iter_mut().skip(i);
+        let Some(range) = rest.next() else {
+            self.ranges.push(start..end);
+            return i;
+        };
+        if range.start > end {
+            self.ranges.insert(i, start..end);
+            return i;
         }
-        self.ranges.push(start..end);
+        range.end = range.end.max(end);
+        range.start = range.start.min(start);
+
+        // Join this range with the next ranges if needed.
+        let mut joined = 0;
+        for next in rest {
+            if next.start > range.end {
+                break;
+            }
+            range.end = range.end.max(next.end);
+            joined += 1;
+        }
+        if joined > 0 {
+            self.ranges.drain(i + 1..=i + joined);
+        }
         i
     }
 
@@ -184,10 +187,9 @@ impl CharacterSet {
         let mut intersection = Vec::new();
         let mut left_i = 0;
         let mut right_i = 0;
-        while left_i < self.ranges.len() && right_i < other.ranges.len() {
-            let left = &mut self.ranges[left_i];
-            let right = &mut other.ranges[right_i];
-
+        while let (Some(left), Some(right)) =
+            (self.ranges.get_mut(left_i), other.ranges.get_mut(right_i))
+        {
             match left.start.cmp(&right.start) {
                 Ordering::Less => {
                     // [ L ]
@@ -456,10 +458,10 @@ impl Nfa {
         Self { states: Vec::new() }
     }
 
-    #[must_use]
-    pub(crate) fn last_state_id(&self) -> u32 {
-        assert_ne!(self.states, [] as [NfaState; 0]);
-        self.states.len() as u32 - 1
+    pub(crate) fn last_state_id(&self) -> InternalResult<u32> {
+        (self.states.len() as u32)
+            .checked_sub(1)
+            .ok_or(InternalError::Broken("a lexer has no states"))
     }
 }
 
@@ -476,20 +478,19 @@ impl fmt::Debug for Nfa {
 
 impl<'a> NfaCursor<'a> {
     #[must_use]
-    pub(crate) fn new(nfa: &'a Nfa, mut states: Vec<u32>) -> Self {
-        let mut result = Self {
+    pub(crate) const fn new(nfa: &'a Nfa) -> Self {
+        Self {
             nfa,
             state_ids: Vec::new(),
-        };
-        result.add_states(&mut states);
-        result
+        }
     }
 
-    pub(crate) fn reset(&mut self, mut states: Vec<u32>) {
+    pub(crate) fn reset(&mut self, mut states: Vec<u32>) -> InternalResult<()> {
         self.state_ids.clear();
-        self.add_states(&mut states);
+        self.add_states(&mut states)
     }
 
+    /// Go back to `states`, which were the cursor's `state_ids` before.
     pub(crate) fn force_reset(&mut self, states: Vec<u32>) {
         self.state_ids = states;
     }
@@ -517,14 +518,20 @@ impl<'a> NfaCursor<'a> {
         (result, any_sep)
     }
 
+    /// The states of the cursor. `add_states` has checked that they exist.
+    fn states(&self) -> impl Iterator<Item = &NfaState> {
+        let ids = self.state_ids.iter();
+        ids.filter_map(|id| self.nfa.states.get(*id as usize))
+    }
+
     fn raw_transitions(&self) -> impl Iterator<Item = (&CharacterSet, bool, i32, u32)> {
-        self.state_ids.iter().filter_map(move |id| {
+        self.states().filter_map(|state| {
             if let NfaState::Advance {
                 chars,
                 state_id,
                 precedence,
                 is_sep,
-            } = &self.nfa.states[*id as usize]
+            } = state
             {
                 Some((chars, *is_sep, *precedence, *state_id))
             } else {
@@ -544,26 +551,28 @@ impl<'a> NfaCursor<'a> {
         for (input_chars, is_sep, prec, state) in iter {
             chars.assign(input_chars);
             let mut i = 0;
-            while i < result.len() && !chars.is_empty() {
-                let intersection = result[i].characters.remove_intersection(&mut chars);
+            while !chars.is_empty()
+                && let Some(transition) = result.get_mut(i)
+            {
+                let intersection = transition.characters.remove_intersection(&mut chars);
                 if !intersection.is_empty() {
-                    let chars_is_empty = result[i].characters.is_empty();
+                    let chars_is_empty = transition.characters.is_empty();
                     let mut intersection_states = if chars_is_empty {
-                        mem::take(&mut result[i].states)
+                        mem::take(&mut transition.states)
                     } else {
-                        result[i].states.clone()
+                        transition.states.clone()
                     };
                     if let Err(j) = intersection_states.binary_search(&state) {
                         intersection_states.insert(j, state);
                     }
                     let intersection_transition = NfaTransition {
                         characters: intersection,
-                        is_separator: result[i].is_separator && is_sep,
-                        precedence: max(result[i].precedence, prec),
+                        is_separator: transition.is_separator && is_sep,
+                        precedence: max(transition.precedence, prec),
                         states: intersection_states,
                     };
                     if chars_is_empty {
-                        result[i] = intersection_transition;
+                        *transition = intersection_transition;
                     } else {
                         // Push to the tail instead of inserting at i (which
                         // would be O(n)).  After remove_intersection, the new
@@ -586,46 +595,44 @@ impl<'a> NfaCursor<'a> {
             }
         }
 
-        let mut i = 0;
-        while i < result.len() {
-            for j in 0..i {
-                if result[j].states == result[i].states
-                    && result[j].is_separator == result[i].is_separator
-                    && result[j].precedence == result[i].precedence
-                {
-                    let characters = mem::take(&mut result[j].characters);
-                    result[j].characters = characters.add(&result[i].characters);
-                    result.swap_remove(i);
-                    i -= 1;
-                    break;
-                }
+        // Join the transitions that differ only in their characters. Their order
+        // does not matter, because all sets are disjoint and get sorted below.
+        let mut joined = Vec::<NfaTransition>::with_capacity(result.len());
+        for transition in result {
+            if let Some(same) = joined.iter_mut().find(|other| {
+                other.states == transition.states
+                    && other.is_separator == transition.is_separator
+                    && other.precedence == transition.precedence
+            }) {
+                let characters = mem::take(&mut same.characters);
+                same.characters = characters.add(&transition.characters);
+            } else {
+                joined.push(transition);
             }
-            i += 1;
         }
 
-        result.sort_unstable_by(|a, b| a.characters.cmp(&b.characters));
-        result
+        joined.sort_unstable_by(|a, b| a.characters.cmp(&b.characters));
+        joined
     }
 
     pub(crate) fn completions(&self) -> impl Iterator<Item = (usize, i32)> + '_ {
-        self.state_ids.iter().filter_map(move |state_id| {
+        self.states().filter_map(|state| {
             if let NfaState::Accept {
                 variable_index,
                 precedence,
-            } = self.nfa.states[*state_id as usize]
+            } = state
             {
-                Some((variable_index, precedence))
+                Some((*variable_index, *precedence))
             } else {
                 None
             }
         })
     }
 
-    pub(crate) fn add_states(&mut self, new_state_ids: &mut Vec<u32>) {
+    fn add_states(&mut self, new_state_ids: &mut Vec<u32>) -> InternalResult<()> {
         let mut i = 0;
-        while i < new_state_ids.len() {
-            let state_id = new_state_ids[i];
-            let state = &self.nfa.states[state_id as usize];
+        while let Some(&state_id) = new_state_ids.get(i) {
+            let state = self.nfa.states.at(state_id, "lexer state")?;
             if let NfaState::Split(left, right) = state {
                 let mut has_left = false;
                 let mut has_right = false;
@@ -648,6 +655,7 @@ impl<'a> NfaCursor<'a> {
             }
             i += 1;
         }
+        Ok(())
     }
 }
 

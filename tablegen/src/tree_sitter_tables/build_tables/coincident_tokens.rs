@@ -1,35 +1,27 @@
-use crate::tree_sitter_tables::{grammars::LexicalGrammar, rules::Symbol, tables::ParseTable};
+use crate::tree_sitter_tables::{
+    bitvec::BitMatrix, grammars::LexicalGrammar, lookup::InternalResult, rules::Symbol,
+    tables::ParseTable,
+};
 
 pub(crate) struct CoincidentTokenIndex {
-    /// Flat bitset for fast [`contains()`](Self::contains) checks. Indexed as `a * n + b`
-    /// (both `(a,b)` and `(b,a)` bits are set, so no min/max normalization needed).
-    contains_bits: Vec<u64>,
-    /// Flat biset for fast [`Self::all_coincident_states_have_word`] checks.
+    /// Bit `(a, b)` is set iff tokens `a` and `b` are coincident in some parse state.
+    pub(crate) coincident: BitMatrix,
     /// Bit `(a, b)` is set iff tokens `a` and `b` are coincident in some parse state
     /// where the grammar's word token is _not_ a valid lookahead. Allows for fast
     /// answers to "do all states containing this pair also contain the word token?".
-    without_word_bits: Vec<u64>,
-    /// Word-aligned per-row bitsets for vectorized intersection checks.
-    /// Row `a` spans `[a * row_words .. (a+1) * row_words]`.
-    /// Bit `b` is set iff tokens `a` and `b` are coincident in some parse state.
-    pub(crate) row_bits: Vec<u64>,
-    n: usize,
+    without_word: BitMatrix,
 }
 
-impl<'a> CoincidentTokenIndex {
-    #[must_use]
+impl CoincidentTokenIndex {
     pub(crate) fn new<T>(
         table: &ParseTable<T>,
-        lexical_grammar: &'a LexicalGrammar,
+        lexical_grammar: &LexicalGrammar,
         word_token: Option<Symbol>,
-    ) -> Self {
+    ) -> InternalResult<Self> {
         let n = lexical_grammar.variables.len();
-        let row_words = n.div_ceil(64);
         let mut result = Self {
-            n,
-            contains_bits: vec![0u64; (n * n).div_ceil(64)],
-            without_word_bits: vec![0u64; (n * n).div_ceil(64)],
-            row_bits: vec![0u64; n * row_words],
+            coincident: BitMatrix::new(n, n),
+            without_word: BitMatrix::new(n, n),
         };
         // Pre-collect terminal indices up front rather than continuously recomputing within the
         // loop below.
@@ -41,40 +33,29 @@ impl<'a> CoincidentTokenIndex {
                     .terminal_entries
                     .keys()
                     .filter(|s| s.is_terminal())
-                    .map(|s| s.index),
+                    .map(|s| s.index as usize),
             );
             let has_word = word_token.is_some_and(|w| state.terminal_entries.contains_key(&w));
-            for (i, &a) in terminal_indices.iter().enumerate() {
-                for &b in &terminal_indices[i..] {
-                    let (a, b) = (a as usize, b as usize);
-                    // Set both (a,b) and (b,a) bits so `contains()` needs
-                    // no min/max normalization.
-                    let ab = a * n + b;
-                    let ba = b * n + a;
-                    result.contains_bits[ab / 64] |= 1u64 << (ab % 64);
-                    result.contains_bits[ba / 64] |= 1u64 << (ba % 64);
-                    if !has_word {
-                        result.without_word_bits[ab / 64] |= 1u64 << (ab % 64);
-                        result.without_word_bits[ba / 64] |= 1u64 << (ba % 64);
-                    }
-                    // Also populate the word-aligned row bitsets.
-                    result.row_bits[a * row_words + b / 64] |= 1u64 << (b % 64);
-                    result.row_bits[b * row_words + a / 64] |= 1u64 << (a % 64);
+            for &a in &terminal_indices {
+                result.coincident.insert_all(a, &terminal_indices)?;
+                if !has_word {
+                    result.without_word.insert_all(a, &terminal_indices)?;
                 }
             }
         }
-        result
+        Ok(result)
     }
 
-    #[must_use]
-    pub(crate) fn all_coincident_states_have_word(&self, a: Symbol, b: Symbol) -> bool {
-        let bit_index = a.index as usize * self.n + b.index as usize;
-        self.without_word_bits[bit_index / 64] & (1u64 << (bit_index % 64)) == 0
+    pub(crate) fn all_coincident_states_have_word(
+        &self,
+        a: Symbol,
+        b: Symbol,
+    ) -> InternalResult<bool> {
+        let (a, b) = (a.index as usize, b.index as usize);
+        Ok(!self.without_word.contains(a, b)?)
     }
 
-    #[must_use]
-    pub(crate) fn contains(&self, a: Symbol, b: Symbol) -> bool {
-        let bit_index = a.index as usize * self.n + b.index as usize;
-        self.contains_bits[bit_index / 64] & (1u64 << (bit_index % 64)) != 0
+    pub(crate) fn contains(&self, a: Symbol, b: Symbol) -> InternalResult<bool> {
+        self.coincident.contains(a.index as usize, b.index as usize)
     }
 }

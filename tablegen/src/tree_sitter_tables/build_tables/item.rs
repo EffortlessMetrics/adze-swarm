@@ -1,6 +1,7 @@
 use std::{
     cmp::Ordering,
     hash::{BuildHasherDefault, Hash, Hasher},
+    iter,
 };
 
 use indexmap::IndexSet;
@@ -8,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::tree_sitter_tables::{
     grammars::{ProdRef, ProductionStep, ReservedWordSetId, SyntaxGrammar},
+    lookup::{InternalError, InternalResult, Lookup},
     rules::{Associativity, Precedence, Symbol, SymbolType, TokenSet},
     strpool::StrPool,
 };
@@ -46,6 +48,26 @@ pub(crate) struct DotKeys {
     pub(crate) eq_with_syms: u32,
 }
 
+/// The keys of a production from some dot on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ItemKeys<'a> {
+    /// The keys at the dot itself.
+    dot: DotKeys,
+    /// One for each step that is still to come.
+    rest: &'a [DotKeys],
+}
+
+impl<'a> ItemKeys<'a> {
+    fn new(keys: &'a [DotKeys]) -> InternalResult<Self> {
+        match keys.split_first() {
+            Some((&dot, rest)) => Ok(Self { dot, rest }),
+            None => Err(InternalError::Broken(
+                "an item is past the end of its production",
+            )),
+        }
+    }
+}
+
 /// Identity keys for every `(production, dot)` in a grammar (all grammar productions,
 /// every inlined production, and the augmented start production).
 pub(crate) struct ItemKeyMap {
@@ -54,76 +76,75 @@ pub(crate) struct ItemKeyMap {
 }
 
 impl ItemKeyMap {
-    pub(crate) fn new(grammar: &SyntaxGrammar, str_pool: &StrPool) -> Self {
-        let prod = |slot: usize| -> ProdRef {
-            if slot == 0 {
-                start_production()
-            } else {
-                grammar.production(slot as u32 - 1)
-            }
-        };
-        let slot_count = grammar.productions.len() + 1;
+    pub(crate) fn new(grammar: &SyntaxGrammar, str_pool: &StrPool) -> InternalResult<Self> {
+        let productions = iter::once(Ok(start_production()))
+            .chain((0..grammar.productions.len() as u32).map(|id| grammar.production(id)))
+            .collect::<InternalResult<Vec<ProdRef>>>()?;
 
-        let mut contents: Vec<(u32, u32)> = Vec::with_capacity(slot_count);
-        for pi in 0..slot_count {
-            for dot in 0..=prod(pi).steps.len() {
-                contents.push((pi as u32, dot as u32));
-            }
-        }
-        let content = |&(pi, dot): &(u32, u32)| ItemContent {
-            production: prod(pi as usize),
-            dot: dot as usize,
-            str_pool,
-        };
-        contents.sort_unstable_by(|a, b| content(a).cmp(&content(b)));
+        let contents = productions
+            .iter()
+            .enumerate()
+            .flat_map(|(slot, &production)| {
+                let steps = production.steps.iter().copied();
+                let previous = iter::once(None).chain(steps.map(Some));
+                previous
+                    .enumerate()
+                    .map(move |(dot, previous)| ItemContent {
+                        slot,
+                        production,
+                        dot,
+                        previous,
+                        str_pool,
+                    })
+            })
+            .collect::<Vec<_>>();
+        let mut contents = contents.iter().collect::<Vec<_>>();
+        contents.sort_unstable();
 
-        let mut slot_keys: Vec<Box<[DotKeys]>> = (0..slot_count)
-            .map(|pi| vec![DotKeys::default(); prod(pi).steps.len() + 1].into_boxed_slice())
+        let mut slot_keys = productions
+            .iter()
+            .map(|production| vec![DotKeys::default(); production.steps.len() + 1])
+            .map(Vec::into_boxed_slice)
             .collect::<Vec<_>>();
         // Dense ids in sorted order: equal content shares an id, distinct content gets the next up
         let mut cmp_id = 0;
-        let mut prev = None;
-        for &(pi, dot) in &contents {
-            if let Some(p) = prev
-                && content(&p) != content(&(pi, dot))
-            {
-                cmp_id += 1;
-            }
-            slot_keys[pi as usize][dot as usize].cmp = cmp_id;
-            prev = Some((pi, dot));
-        }
-
-        // Refine each cmp class by preceding symbols:  read only under
+        let mut previous = None;
+        // Each cmp class is refined by preceding symbols: read only under
         // `has_preceding_inherited_fields`.
         let mut sym_classes = FxHashMap::default();
-        for &(pi, dot) in &contents {
-            let syms = prod(pi as usize).steps[..dot as usize]
-                .iter()
-                .map(|s| s.symbol())
-                .collect::<Vec<_>>();
+        for content in contents {
+            if previous.is_some_and(|previous| previous != content) {
+                cmp_id += 1;
+            }
+            previous = Some(content);
+
+            let completed_steps = content.production.steps.iter().take(content.dot);
+            let syms = completed_steps.map(|s| s.symbol()).collect::<Vec<_>>();
             let next = sym_classes.len() as u32;
-            let keys = &mut slot_keys[pi as usize][dot as usize];
-            keys.eq_with_syms = *sym_classes.entry((keys.cmp, syms)).or_insert(next);
+            *slot_keys
+                .at_mut(content.slot, "production")?
+                .at_mut(content.dot, "step of a production")? = DotKeys {
+                cmp: cmp_id,
+                eq_with_syms: *sym_classes.entry((cmp_id, syms)).or_insert(next),
+            };
         }
 
-        let start = slot_keys.remove(0);
-        Self {
-            keys: slot_keys,
+        let mut slot_keys = slot_keys.into_iter();
+        let start = slot_keys.next().unwrap_or_default();
+        Ok(Self {
+            keys: slot_keys.collect(),
             start,
-        }
+        })
     }
 
-    /// The keys slice (indexed by `dot`) for a production of this grammar.
-    pub(crate) fn keys_for(&self, id: u32) -> &[DotKeys] {
-        if id == START_PRODUCTION_ID {
+    /// The keys for a production of this grammar with the dot before step `dot`.
+    pub(crate) fn keys_for(&self, id: u32, dot: u32) -> InternalResult<ItemKeys<'_>> {
+        let keys = if id == START_PRODUCTION_ID {
             &self.start
         } else {
-            &self.keys[id as usize]
-        }
-    }
-
-    pub(crate) fn start_keys(&self) -> &[DotKeys] {
-        &self.start
+            self.keys.at(id, "production")?
+        };
+        ItemKeys::new(keys.get(dot as usize..).unwrap_or_default())
     }
 }
 
@@ -132,28 +153,25 @@ impl ItemKeyMap {
 /// the dense `cmp` order-preserving. Item ordering only ever compares same-dot pairs,
 /// and the dot comparison keeps the order total across dots so ranks are well defined.
 struct ItemContent<'a> {
+    /// The number of the production in `ItemKeyMap::new`.
+    slot: usize,
     production: ProdRef<'a>,
     dot: usize,
+    /// The step before the dot.
+    previous: Option<ProductionStep>,
     str_pool: &'a StrPool,
 }
 
 impl Eq for ItemContent<'_> {}
 
 impl ItemContent<'_> {
-    const fn prec(&self) -> Precedence {
-        if self.dot > 0 {
-            self.production.steps[self.dot - 1].precedence()
-        } else {
-            Precedence::None
-        }
+    fn prec(&self) -> Precedence {
+        self.previous
+            .map_or(Precedence::None, ProductionStep::precedence)
     }
 
-    const fn assoc(&self) -> Option<Associativity> {
-        if self.dot > 0 {
-            self.production.steps[self.dot - 1].associativity()
-        } else {
-            None
-        }
+    fn assoc(&self) -> Option<Associativity> {
+        self.previous.and_then(ProductionStep::associativity)
     }
 
     fn prec_cmp(&self, a: Precedence, b: Precedence) -> Ordering {
@@ -251,8 +269,8 @@ pub(crate) struct ParseItem<'a> {
     pub(crate) step_index: u32,
     /// The id of the production being matched.
     pub(crate) prod_id: u32,
-    /// The `production`'s identity keys, indexed by `step_index`.
-    pub(crate) keys: &'a [DotKeys],
+    /// The `production`'s identity keys from `step_index` on.
+    pub(crate) keys: ItemKeys<'a>,
     /// A boolean indicating whether any of the already-matched children were
     /// hidden nodes and had fields. Ordinarily, a parse item's behavior is not
     /// affected by the symbols of its preceding children; it only needs to
@@ -290,7 +308,6 @@ pub(crate) struct LookaheadSetPool {
 impl LookaheadSetPool {
     pub(crate) const EMPTY: LookaheadSetId = LookaheadSetId(0);
 
-    #[must_use]
     pub(crate) fn new() -> Self {
         let mut pool = Self {
             sets: IndexSet::default(),
@@ -302,9 +319,11 @@ impl LookaheadSetPool {
         pool
     }
 
-    #[must_use]
-    pub(crate) fn get(&self, id: LookaheadSetId) -> &TokenSet {
-        &self.sets[id.0 as usize]
+    #[inline]
+    pub(crate) fn get(&self, id: LookaheadSetId) -> InternalResult<&TokenSet> {
+        self.sets
+            .get_index(id.0 as usize)
+            .ok_or(InternalError::Broken("a set of lookaheads is missing"))
     }
 
     pub(crate) fn intern(&mut self, set: TokenSet) -> LookaheadSetId {
@@ -319,40 +338,48 @@ impl LookaheadSetPool {
         self.intern(set.clone())
     }
 
-    pub(crate) fn singleton(&mut self, symbol: Symbol) -> LookaheadSetId {
+    pub(crate) fn singleton(&mut self, symbol: Symbol) -> InternalResult<LookaheadSetId> {
         self.insert(Self::EMPTY, symbol)
     }
 
-    pub(crate) fn insert(&mut self, id: LookaheadSetId, symbol: Symbol) -> LookaheadSetId {
-        if self.get(id).contains(symbol) {
-            return id;
+    pub(crate) fn insert(
+        &mut self,
+        id: LookaheadSetId,
+        symbol: Symbol,
+    ) -> InternalResult<LookaheadSetId> {
+        if self.get(id)?.contains(symbol) {
+            return Ok(id);
         }
         if let Some(&result) = self.insert_memo.get(&(id, symbol)) {
-            return result;
+            return Ok(result);
         }
-        let mut set = self.get(id).clone();
-        set.insert(symbol);
+        let mut set = self.get(id)?.clone();
+        set.insert(symbol)?;
         let result = self.intern(set);
         self.insert_memo.insert((id, symbol), result);
-        result
+        Ok(result)
     }
 
-    pub(crate) fn union(&mut self, left: LookaheadSetId, right: LookaheadSetId) -> LookaheadSetId {
+    pub(crate) fn union(
+        &mut self,
+        left: LookaheadSetId,
+        right: LookaheadSetId,
+    ) -> InternalResult<LookaheadSetId> {
         if left == right || right == Self::EMPTY {
-            return left;
+            return Ok(left);
         }
         if left == Self::EMPTY {
-            return right;
+            return Ok(right);
         }
         let key = (left.min(right), left.max(right));
         if let Some(&result) = self.union_memo.get(&key) {
-            return result;
+            return Ok(result);
         }
-        let mut set = self.get(key.0).clone();
-        set.insert_all(self.get(key.1));
+        let mut set = self.get(key.0)?.clone();
+        set.insert_all(self.get(key.1)?);
         let result = self.intern(set);
         self.union_memo.insert(key, result);
-        result
+        Ok(result)
     }
 }
 
@@ -381,64 +408,59 @@ pub(crate) struct ParseItemSetCore<'a> {
 }
 
 impl<'a> ParseItem<'a> {
-    #[must_use]
-    pub(crate) fn start(key_map: &'a ItemKeyMap) -> Self {
-        ParseItem {
+    pub(crate) fn start(key_map: &'a ItemKeyMap) -> InternalResult<Self> {
+        Ok(ParseItem {
             variable_index: u32::MAX,
             prod_id: START_PRODUCTION_ID,
-            keys: key_map.start_keys(),
+            keys: key_map.keys_for(START_PRODUCTION_ID, 0)?,
             step_index: 0,
             has_preceding_inherited_fields: false,
-        }
+        })
     }
 
     /// The production being matched.
-    #[must_use]
-    pub(crate) fn production<'g>(&self, grammar: &'g SyntaxGrammar) -> ProdRef<'g> {
+    #[inline]
+    pub(crate) fn production<'g>(&self, grammar: &'g SyntaxGrammar) -> InternalResult<ProdRef<'g>> {
         if self.prod_id == START_PRODUCTION_ID {
-            start_production()
+            Ok(start_production())
         } else {
             grammar.production(self.prod_id)
         }
     }
 
-    #[must_use]
-    pub(crate) fn step(&self, grammar: &SyntaxGrammar) -> Option<ProductionStep> {
-        self.production(grammar)
-            .steps
-            .get(self.step_index as usize)
-            .copied()
+    pub(crate) fn step(&self, grammar: &SyntaxGrammar) -> InternalResult<Option<ProductionStep>> {
+        let steps = self.production(grammar)?.steps;
+        Ok(steps.get(self.step_index as usize).copied())
     }
 
-    #[must_use]
-    pub(crate) fn symbol(&self, grammar: &SyntaxGrammar) -> Option<Symbol> {
-        self.step(grammar).map(ProductionStep::symbol)
+    pub(crate) fn symbol(&self, grammar: &SyntaxGrammar) -> InternalResult<Option<Symbol>> {
+        Ok(self.step(grammar)?.map(ProductionStep::symbol))
     }
 
-    #[must_use]
-    pub(crate) fn associativity(&self, grammar: &SyntaxGrammar) -> Option<Associativity> {
-        self.prev_step(grammar)
-            .and_then(ProductionStep::associativity)
+    pub(crate) fn associativity(
+        &self,
+        grammar: &SyntaxGrammar,
+    ) -> InternalResult<Option<Associativity>> {
+        let step = self.prev_step(grammar)?;
+        Ok(step.and_then(ProductionStep::associativity))
     }
 
-    #[must_use]
-    pub(crate) fn precedence(&self, grammar: &SyntaxGrammar) -> Precedence {
-        self.prev_step(grammar)
-            .map_or(Precedence::None, ProductionStep::precedence)
+    pub(crate) fn precedence(&self, grammar: &SyntaxGrammar) -> InternalResult<Precedence> {
+        let step = self.prev_step(grammar)?;
+        Ok(step.map_or(Precedence::None, ProductionStep::precedence))
     }
 
-    #[must_use]
-    pub(crate) fn prev_step(&self, grammar: &SyntaxGrammar) -> Option<ProductionStep> {
-        if self.step_index > 0 {
-            Some(self.production(grammar).steps[self.step_index as usize - 1])
-        } else {
-            None
-        }
+    fn prev_step(&self, grammar: &SyntaxGrammar) -> InternalResult<Option<ProductionStep>> {
+        let Some(index) = self.step_index.checked_sub(1) else {
+            return Ok(None);
+        };
+        let steps = self.production(grammar)?.steps;
+        Ok(Some(*steps.at(index, "step of a production")?))
     }
 
     #[must_use]
     pub(crate) const fn is_done(&self) -> bool {
-        self.step_index as usize + 1 == self.keys.len()
+        self.keys.rest.is_empty()
     }
 
     #[must_use]
@@ -447,38 +469,43 @@ impl<'a> ParseItem<'a> {
     }
 
     /// Create an item like this one, but advanced by one step.
-    #[must_use]
-    pub(crate) const fn successor(&self) -> Self {
-        ParseItem {
+    pub(crate) fn successor(&self) -> InternalResult<Self> {
+        Ok(ParseItem {
             variable_index: self.variable_index,
             prod_id: self.prod_id,
-            keys: self.keys,
+            keys: ItemKeys::new(self.keys.rest)?,
             step_index: self.step_index + 1,
             has_preceding_inherited_fields: self.has_preceding_inherited_fields,
-        }
+        })
     }
 
     /// Create an item identical to this one, but with a different production.
     /// This is used when dynamically "inlining" certain symbols in a production.
-    #[must_use]
-    pub(crate) const fn substitute_production(&self, prod_id: u32, keys: &'a [DotKeys]) -> Self {
+    pub(crate) fn substitute_production(
+        &self,
+        prod_id: u32,
+        key_map: &'a ItemKeyMap,
+    ) -> InternalResult<Self> {
         let mut result = *self;
         result.prod_id = prod_id;
-        result.keys = keys;
-        result
+        result.keys = key_map.keys_for(prod_id, self.step_index)?;
+        Ok(result)
     }
 
     /// This item's identity keys at the current dot.
     #[must_use]
     const fn dot_keys(&self) -> DotKeys {
-        self.keys[self.step_index as usize]
+        self.keys.dot
     }
 }
 
 impl<'a> ParseItemSet<'a> {
     #[inline]
-    pub(crate) fn insert(&mut self, item: ParseItem<'a>) -> &mut ParseItemSetEntry<'a> {
-        match self.entries.binary_search_by(|e| e.item.cmp(&item)) {
+    pub(crate) fn insert(
+        &mut self,
+        item: ParseItem<'a>,
+    ) -> InternalResult<&mut ParseItemSetEntry<'a>> {
+        let index = match self.entries.binary_search_by(|e| e.item.cmp(&item)) {
             Err(i) => {
                 self.entries.insert(
                     i,
@@ -488,10 +515,11 @@ impl<'a> ParseItemSet<'a> {
                         following_reserved_word_set: ReservedWordSetId::default(),
                     },
                 );
-                &mut self.entries[i]
+                i
             }
-            Ok(i) => &mut self.entries[i],
-        }
+            Ok(i) => i,
+        };
+        self.entries.at_mut(index, "item of a state")
     }
 
     #[must_use]

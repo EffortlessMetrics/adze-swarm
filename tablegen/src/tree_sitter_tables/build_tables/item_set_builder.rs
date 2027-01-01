@@ -4,6 +4,7 @@ use super::item::{ItemKeyMap, ParseItem, ParseItemSet, ParseItemSetEntry};
 use crate::tree_sitter_tables::{
     build_tables::item::{LookaheadSetId, LookaheadSetPool},
     grammars::{InlinedProductionMap, LexicalGrammar, ReservedWordSetId, SyntaxGrammar},
+    lookup::{InternalResult, Lookup, for_symbol},
     rules::{Symbol, TokenSet},
 };
 
@@ -45,6 +46,10 @@ pub(crate) struct ParseItemSetBuilder<'a> {
     transitive_closure_additions: Vec<Vec<TransitiveClosureAddition<'a>>>,
 }
 
+// What is missing if a symbol has no such set.
+const FIRST_SET: &str = "set of first tokens for symbol";
+const RESERVED_SET: &str = "set of reserved words for symbol";
+
 fn find_or_push<T: Eq>(vector: &mut Vec<T>, value: T) {
     if !vector.contains(&value) {
         vector.push(value);
@@ -52,13 +57,12 @@ fn find_or_push<T: Eq>(vector: &mut Vec<T>, value: T) {
 }
 
 impl<'a> ParseItemSetBuilder<'a> {
-    #[must_use]
     pub(crate) fn new(
         syntax_grammar: &'a SyntaxGrammar,
         lexical_grammar: &'a LexicalGrammar,
         inlines: &'a InlinedProductionMap,
         key_map: &'a ItemKeyMap,
-    ) -> Self {
+    ) -> InternalResult<Self> {
         let mut result = Self {
             syntax_grammar,
             first_sets: FxHashMap::default(),
@@ -82,7 +86,7 @@ impl<'a> ParseItemSetBuilder<'a> {
         for i in 0..n_terminals {
             let symbol = Symbol::terminal(i);
             let mut set = TokenSet::with_capacity(n_terminals, n_externals);
-            set.insert(symbol);
+            set.insert(symbol)?;
             result.first_sets.insert(symbol, set.clone());
             result.last_sets.insert(symbol, set);
             result
@@ -93,7 +97,7 @@ impl<'a> ParseItemSetBuilder<'a> {
         for i in 0..n_externals {
             let symbol = Symbol::external(i);
             let mut set = TokenSet::with_capacity(n_terminals, n_externals);
-            set.insert(symbol);
+            set.insert(symbol)?;
             result.first_sets.insert(symbol, set.clone());
             result.last_sets.insert(symbol, set);
             result
@@ -119,11 +123,11 @@ impl<'a> ParseItemSetBuilder<'a> {
             symbols_to_process.clear();
             symbols_to_process.push(symbol);
             while let Some(sym) = symbols_to_process.pop() {
-                for prod_id in syntax_grammar.variable_prod_ids(sym.index as usize) {
-                    if let Some(step) = syntax_grammar.production(prod_id).steps.first() {
+                for prod_id in syntax_grammar.variable_prod_ids(sym.index as usize)? {
+                    if let Some(step) = syntax_grammar.production(prod_id)?.steps.first() {
                         let symbol = step.symbol();
                         if symbol.is_terminal() || symbol.is_external() {
-                            first_set.insert(symbol);
+                            first_set.insert(symbol)?;
                         } else if processed_non_terminals.insert(symbol) {
                             symbols_to_process.push(symbol);
                         }
@@ -139,11 +143,11 @@ impl<'a> ParseItemSetBuilder<'a> {
             symbols_to_process.clear();
             symbols_to_process.push(symbol);
             while let Some(sym) = symbols_to_process.pop() {
-                for prod_id in syntax_grammar.variable_prod_ids(sym.index as usize) {
-                    if let Some(step) = syntax_grammar.production(prod_id).steps.last() {
+                for prod_id in syntax_grammar.variable_prod_ids(sym.index as usize)? {
+                    if let Some(step) = syntax_grammar.production(prod_id)?.steps.last() {
                         let symbol = step.symbol();
                         if symbol.is_terminal() || symbol.is_external() {
-                            last_set.insert(symbol);
+                            last_set.insert(symbol)?;
                         } else if processed_non_terminals.insert(symbol) {
                             symbols_to_process.push(symbol);
                         }
@@ -189,7 +193,7 @@ impl<'a> ParseItemSetBuilder<'a> {
         // Rather than computing these additions recursively, we use an explicit stack.
         let empty_lookaheads = TokenSet::new();
         let mut eof_lookaheads = TokenSet::new();
-        eof_lookaheads.insert(Symbol::end());
+        eof_lookaheads.insert(Symbol::end())?;
         let mut stack = Vec::new();
         let mut follow_set_info_by_non_terminal = FxHashMap::<usize, FollowSetInfo>::default();
         for i in 0..syntax_grammar.variables.len() {
@@ -215,16 +219,17 @@ impl<'a> ParseItemSetBuilder<'a> {
                     continue;
                 }
 
-                for prod_id in syntax_grammar.variable_prod_ids(sym_ix) {
-                    let production = syntax_grammar.production(prod_id);
+                for prod_id in syntax_grammar.variable_prod_ids(sym_ix)? {
+                    let production = syntax_grammar.production(prod_id)?;
                     if let Some(symbol) = production.first_symbol()
                         && symbol.is_non_terminal()
                     {
                         if let Some(next_step) = production.steps.get(1) {
+                            let next = next_step.symbol();
                             stack.push((
                                 symbol.index as usize,
-                                &result.first_sets[&next_step.symbol()],
-                                result.reserved_first_sets[&next_step.symbol()],
+                                for_symbol(&result.first_sets, next, FIRST_SET)?,
+                                *for_symbol(&result.reserved_first_sets, next, RESERVED_SET)?,
                                 false,
                             ));
                         } else if production.requires_eof_lookahead {
@@ -261,12 +266,13 @@ impl<'a> ParseItemSetBuilder<'a> {
                         .word_token
                         .is_some_and(|w| follow_set_info.lookaheads.contains(w)),
                 };
-                let additions_for_non_terminal = &mut result.transitive_closure_additions[i];
-                for prod_id in syntax_grammar.variable_prod_ids(variable_index) {
+                let additions_for_non_terminal =
+                    result.transitive_closure_additions.at_mut(i, "rule")?;
+                for prod_id in syntax_grammar.variable_prod_ids(variable_index)? {
                     let item = ParseItem {
                         variable_index: variable_index as u32,
                         prod_id,
-                        keys: key_map.keys_for(prod_id),
+                        keys: key_map.keys_for(prod_id, 0)?,
                         step_index: 0,
                         has_preceding_inherited_fields: false,
                     };
@@ -274,7 +280,7 @@ impl<'a> ParseItemSetBuilder<'a> {
                     if let Some(ids) = inlines.inlined_prod_ids(item.prod_id, item.step_index) {
                         for &id in ids {
                             let mut item_info = info;
-                            if syntax_grammar.production(id).requires_eof_lookahead {
+                            if syntax_grammar.production(id)?.requires_eof_lookahead {
                                 item_info.lookaheads =
                                     result.lookaheads.intern_ref(&eof_lookaheads);
                                 item_info.reserved_lookaheads = ReservedWordSetId::default();
@@ -284,14 +290,14 @@ impl<'a> ParseItemSetBuilder<'a> {
                             find_or_push(
                                 additions_for_non_terminal,
                                 TransitiveClosureAddition {
-                                    item: item.substitute_production(id, key_map.keys_for(id)),
+                                    item: item.substitute_production(id, key_map)?,
                                     info: item_info,
                                 },
                             );
                         }
                     } else {
                         let mut item_info = info;
-                        if syntax_grammar.production(prod_id).requires_eof_lookahead {
+                        if syntax_grammar.production(prod_id)?.requires_eof_lookahead {
                             item_info.lookaheads = result.lookaheads.intern_ref(&eof_lookaheads);
                             item_info.reserved_lookaheads = ReservedWordSetId::default();
                             item_info.propagates_lookaheads = false;
@@ -309,11 +315,13 @@ impl<'a> ParseItemSetBuilder<'a> {
             }
         }
 
-        result
+        Ok(result)
     }
 
-    #[must_use]
-    pub(crate) fn transitive_closure(&mut self, item_set: &ParseItemSet<'a>) -> ParseItemSet<'a> {
+    pub(crate) fn transitive_closure(
+        &mut self,
+        item_set: &ParseItemSet<'a>,
+    ) -> InternalResult<ParseItemSet<'a>> {
         let mut result = ParseItemSet::default();
         for entry in &item_set.entries {
             if let Some(ids) = self
@@ -324,59 +332,65 @@ impl<'a> ParseItemSetBuilder<'a> {
                     self.add_item(
                         &mut result,
                         &ParseItemSetEntry {
-                            item: entry
-                                .item
-                                .substitute_production(id, self.key_map.keys_for(id)),
+                            item: entry.item.substitute_production(id, self.key_map)?,
                             lookaheads: entry.lookaheads,
                             following_reserved_word_set: entry.following_reserved_word_set,
                         },
-                    );
+                    )?;
                 }
             } else {
-                self.add_item(&mut result, entry);
+                self.add_item(&mut result, entry)?;
             }
         }
-        result
+        Ok(result)
     }
 
-    #[must_use]
-    pub(crate) fn first_set(&self, symbol: Symbol) -> &TokenSet {
-        &self.first_sets[&symbol]
+    pub(crate) fn first_set(&self, symbol: Symbol) -> InternalResult<&TokenSet> {
+        for_symbol(&self.first_sets, symbol, FIRST_SET)
     }
 
-    #[must_use]
-    pub(crate) fn reserved_first_set(&self, symbol: Symbol) -> Option<&TokenSet> {
-        let id = *self.reserved_first_sets.get(&symbol)?;
-        Some(&self.syntax_grammar.reserved_word_sets[id.0 as usize])
+    pub(crate) fn reserved_first_set(&self, symbol: Symbol) -> InternalResult<Option<&TokenSet>> {
+        let sets = &self.syntax_grammar.reserved_word_sets;
+        self.reserved_first_sets
+            .get(&symbol)
+            .map(|id| sets.at(id.0, "set of reserved words"))
+            .transpose()
     }
 
-    #[must_use]
-    pub(crate) fn last_set(&self, symbol: Symbol) -> &TokenSet {
-        &self.last_sets[&symbol]
+    pub(crate) fn last_set(&self, symbol: Symbol) -> InternalResult<&TokenSet> {
+        for_symbol(&self.last_sets, symbol, "set of last tokens for symbol")
     }
 
-    fn add_item(&mut self, set: &mut ParseItemSet<'a>, entry: &ParseItemSetEntry<'a>) {
-        if let Some(step) = entry.item.step(self.syntax_grammar)
+    fn add_item(
+        &mut self,
+        set: &mut ParseItemSet<'a>,
+        entry: &ParseItemSetEntry<'a>,
+    ) -> InternalResult<()> {
+        if let Some(step) = entry.item.step(self.syntax_grammar)?
             && step.symbol().is_non_terminal()
         {
-            let next_step = entry.item.successor().step(self.syntax_grammar);
+            let next_step = entry.item.successor()?.step(self.syntax_grammar)?;
 
             // Determine which tokens can follow this non-terminal.
             let (following_tokens, following_reserved_tokens) = if let Some(next_step) = next_step {
+                let next = next_step.symbol();
                 (
-                    self.first_set_ids[&next_step.symbol()],
-                    self.reserved_first_sets[&next_step.symbol()],
+                    *for_symbol(&self.first_set_ids, next, FIRST_SET)?,
+                    *for_symbol(&self.reserved_first_sets, next, RESERVED_SET)?,
                 )
             } else {
                 (entry.lookaheads, entry.following_reserved_word_set)
             };
 
             // Use the pre-computed *additions* to expand the non-terminal.
-            for addition in &self.transitive_closure_additions[step.symbol().index as usize] {
-                let e = set.insert(addition.item);
+            let additions = self
+                .transitive_closure_additions
+                .at(step.symbol().index, "rule")?;
+            for addition in additions {
+                let e = set.insert(addition.item)?;
                 e.lookaheads = self
                     .lookaheads
-                    .union(e.lookaheads, addition.info.lookaheads);
+                    .union(e.lookaheads, addition.info.lookaheads)?;
 
                 if addition.info.contains_word {
                     e.following_reserved_word_set = e
@@ -385,10 +399,10 @@ impl<'a> ParseItemSetBuilder<'a> {
                 }
 
                 if addition.info.propagates_lookaheads {
-                    e.lookaheads = self.lookaheads.union(e.lookaheads, following_tokens);
+                    e.lookaheads = self.lookaheads.union(e.lookaheads, following_tokens)?;
 
                     if let Some(word_token) = self.syntax_grammar.word_token
-                        && self.lookaheads.get(following_tokens).contains(word_token)
+                        && self.lookaheads.get(following_tokens)?.contains(word_token)
                     {
                         e.following_reserved_word_set =
                             e.following_reserved_word_set.max(following_reserved_tokens);
@@ -397,10 +411,11 @@ impl<'a> ParseItemSetBuilder<'a> {
             }
         }
 
-        let e = set.insert(entry.item);
-        e.lookaheads = self.lookaheads.union(e.lookaheads, entry.lookaheads);
+        let e = set.insert(entry.item)?;
+        e.lookaheads = self.lookaheads.union(e.lookaheads, entry.lookaheads)?;
         e.following_reserved_word_set = e
             .following_reserved_word_set
             .max(entry.following_reserved_word_set);
+        Ok(())
     }
 }

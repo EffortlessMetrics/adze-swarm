@@ -3,6 +3,7 @@ use thiserror::Error;
 
 use crate::tree_sitter_tables::{
     grammars::{LexicalGrammar, LexicalVariable},
+    lookup::{InternalError, InternalResult, Lookup},
     nfa::{CharacterSet, Nfa, NfaState},
     prepare_grammar::{extract_tokens::LexicalToken, pattern},
     rules::{Precedence, Rule, RuleId, RulePool, Symbol},
@@ -29,6 +30,8 @@ unless they are used only as the grammar's start rule.
     Processing(ExpandTokensProcessingError),
     #[error(transparent)]
     ExpandRule(ExpandRuleError),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -43,30 +46,30 @@ impl std::fmt::Display for ExpandTokensProcessingError {
     }
 }
 
-fn get_implicit_precedence(pool: &RulePool, root: RuleId) -> i32 {
+fn get_implicit_precedence(pool: &RulePool, root: RuleId) -> InternalResult<i32> {
     let mut id = root;
     let mut boost = 0;
     loop {
-        match pool.node(id) {
-            Rule::String(_) => return 2 + boost,
+        match pool.node(id)? {
+            Rule::String(_) => return Ok(2 + boost),
             Rule::Metadata { params, rule } => {
-                if pool.params(params).is_main_token {
+                if pool.params(params)?.is_main_token {
                     boost += 1;
                 }
                 id = rule;
             }
-            _ => return boost,
+            _ => return Ok(boost),
         }
     }
 }
 
-fn get_completion_precedence(pool: &RulePool, id: RuleId) -> i32 {
-    if let Rule::Metadata { params, .. } = pool.node(id)
-        && let Precedence::Integer(p) = pool.params(params).precedence
+fn get_completion_precedence(pool: &RulePool, id: RuleId) -> InternalResult<i32> {
+    if let Rule::Metadata { params, .. } = pool.node(id)?
+        && let Precedence::Integer(p) = pool.params(params)?.precedence
     {
-        return p;
+        return Ok(p);
     }
-    0
+    Ok(0)
 }
 
 pub(crate) fn expand_tokens(
@@ -79,26 +82,26 @@ pub(crate) fn expand_tokens(
         is_sep: true,
         precedence_stack: vec![0],
     };
-    let separator_root = build_separator(pool, separator_roots);
+    let separator_root = build_separator(pool, separator_roots)?;
 
     let mut variables = Vec::with_capacity(lexical_variables.len());
     for (i, variable) in lexical_variables.iter().enumerate() {
-        if pool.subtree_matches_empty_str(variable.root) {
+        if pool.subtree_matches_empty_str(variable.root)? {
             Err(ExpandTokensError::EmptyString(
                 pool.resolve(variable.name).to_string(),
             ))?;
         }
-        let is_immediate_token = match pool.node(variable.root) {
-            Rule::Metadata { params, .. } => pool.params(params).is_main_token,
+        let is_immediate_token = match pool.node(variable.root)? {
+            Rule::Metadata { params, .. } => pool.params(params)?.is_main_token,
             _ => false,
         };
 
         builder.is_sep = false;
         builder.nfa.states.push(NfaState::Accept {
             variable_index: i,
-            precedence: get_completion_precedence(pool, variable.root),
+            precedence: get_completion_precedence(pool, variable.root)?,
         });
-        let last_state_id = builder.nfa.last_state_id();
+        let last_state_id = builder.nfa.last_state_id()?;
         builder
             .expand_rule(pool, variable.root, last_state_id)
             .map_err(|e| {
@@ -110,7 +113,7 @@ pub(crate) fn expand_tokens(
 
         if !is_immediate_token {
             builder.is_sep = true;
-            let last_state_id = builder.nfa.last_state_id();
+            let last_state_id = builder.nfa.last_state_id()?;
             builder
                 .expand_rule(pool, separator_root, last_state_id)
                 .map_err(ExpandTokensError::ExpandRule)?;
@@ -119,8 +122,8 @@ pub(crate) fn expand_tokens(
         variables.push(LexicalVariable {
             name: variable.name,
             kind: variable.kind,
-            implicit_precedence: get_implicit_precedence(pool, variable.root),
-            start_state: builder.nfa.last_state_id(),
+            implicit_precedence: get_implicit_precedence(pool, variable.root)?,
+            start_state: builder.nfa.last_state_id()?,
         });
     }
 
@@ -130,27 +133,17 @@ pub(crate) fn expand_tokens(
     })
 }
 
-fn build_separator(pool: &mut RulePool, separator_roots: &[RuleId]) -> RuleId {
+fn build_separator(pool: &mut RulePool, separator_roots: &[RuleId]) -> InternalResult<RuleId> {
     let blank = pool.push_node(Rule::Blank);
     if separator_roots.is_empty() {
-        return blank;
+        return Ok(blank);
     }
     let mut elements = Vec::with_capacity(separator_roots.len() + 1);
-    let mut stack = Vec::with_capacity(separator_roots.len() + 1);
-    stack.push(blank);
-    stack.extend(separator_roots.iter().rev().copied());
-    while let Some(id) = stack.pop() {
-        if let Rule::Choice(range) = pool.node(id) {
-            let base = stack.len();
-            stack.extend_from_slice(pool.child_slice(range));
-            stack[base..].reverse();
-        } else if !elements.iter().any(|&e| pool.subtree_eq(e, id)) {
-            elements.push(id);
-        }
-    }
+    pool.push_alternatives(separator_roots, &mut elements)?;
+    pool.push_alternatives(&[blank], &mut elements)?;
     let range = pool.push_children(&elements);
     let choice = pool.push_node(Rule::Choice(range));
-    pool.push_node(Rule::Repeat(choice))
+    Ok(pool.push_node(Rule::Repeat(choice)))
 }
 
 pub(crate) type ExpandRuleResult<T> = Result<T, ExpandRuleError>;
@@ -171,6 +164,8 @@ pub(crate) enum ExpandRuleError {
     Parse(String),
     #[error(transparent)]
     ExpandRegex(ExpandRegexError),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 pub(crate) type ExpandRegexResult<T> = Result<T, ExpandRegexError>;
@@ -183,6 +178,8 @@ pub(crate) enum ExpandRegexError {
     Assertion,
     #[error(transparent)]
     NonAsciiByteClass(NonAsciiByteClassError),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -211,7 +208,7 @@ impl NfaBuilder {
         id: RuleId,
         mut next_state_id: u32,
     ) -> ExpandRuleResult<bool> {
-        match pool.node(id) {
+        match pool.node(id)? {
             Rule::Pattern(s, f) => {
                 // With unicode enabled, `\w`, `\s` and `\d` expand to character sets that are much
                 // larger than intended, so we replace them with the actual
@@ -237,38 +234,39 @@ impl NfaBuilder {
             Rule::String(s) => {
                 let s = pool.resolve(s);
                 for c in s.chars().rev() {
-                    self.push_advance(CharacterSet::from_char(c), next_state_id);
-                    next_state_id = self.nfa.last_state_id();
+                    self.push_advance(CharacterSet::from_char(c), next_state_id)?;
+                    next_state_id = self.nfa.last_state_id()?;
                 }
                 Ok(!s.is_empty())
             }
             Rule::Choice(range) => {
-                let elements = pool.child_slice(range);
+                let elements = pool.child_slice(range)?;
                 let mut alternative_state_ids = Vec::with_capacity(elements.len());
                 let mut did_expand = false;
                 for &element in elements {
                     if self.expand_rule(pool, element, next_state_id)? {
                         did_expand = true;
-                        alternative_state_ids.push(self.nfa.last_state_id());
+                        alternative_state_ids.push(self.nfa.last_state_id()?);
                     } else {
                         alternative_state_ids.push(next_state_id);
                     }
                 }
                 alternative_state_ids.sort_unstable();
                 alternative_state_ids.dedup();
-                alternative_state_ids.retain(|i| *i != self.nfa.last_state_id());
+                let last_state_id = self.nfa.last_state_id()?;
+                alternative_state_ids.retain(|i| *i != last_state_id);
                 for alternative_state_id in alternative_state_ids {
-                    self.push_split(alternative_state_id);
+                    self.push_split(alternative_state_id)?;
                 }
                 Ok(did_expand)
             }
             Rule::Seq(range) => {
                 let mut result = false;
-                for &element in pool.child_slice(range).iter().rev() {
+                for &element in pool.child_slice(range)?.iter().rev() {
                     if self.expand_rule(pool, element, next_state_id)? {
                         result = true;
                     }
-                    next_state_id = self.nfa.last_state_id();
+                    next_state_id = self.nfa.last_state_id()?;
                 }
                 Ok(result)
             }
@@ -277,10 +275,9 @@ impl NfaBuilder {
                     variable_index: 0,
                     precedence: 0,
                 }); // Placeholder for split
-                let split_state_id = self.nfa.last_state_id();
+                let split_state_id = self.nfa.last_state_id()?;
                 if self.expand_rule(pool, rule, split_state_id)? {
-                    self.nfa.states[split_state_id as usize] =
-                        NfaState::Split(self.nfa.last_state_id(), next_state_id);
+                    self.replace_with_split(split_state_id, next_state_id)?;
                     Ok(true)
                 } else {
                     self.nfa.states.pop();
@@ -289,7 +286,7 @@ impl NfaBuilder {
             }
             Rule::Metadata { params, rule } => {
                 let has_precedence =
-                    if let Precedence::Integer(precedence) = pool.params(params).precedence {
+                    if let Precedence::Integer(precedence) = pool.params(params)?.precedence {
                         self.precedence_stack.push(precedence);
                         true
                     } else {
@@ -310,7 +307,9 @@ impl NfaBuilder {
                 pool.resolve(ctx).to_string(),
             ))?,
             // `NamedSymbol` is interned to `Sym` by intern_symbols
-            Rule::NamedSymbol(_) => unreachable!(),
+            Rule::NamedSymbol(_) => Err(InternalError::Broken(
+                "a token refers to a rule by its name",
+            ))?,
         }
     }
 
@@ -323,8 +322,8 @@ impl NfaBuilder {
                     .chars()
                     .rev()
                 {
-                    self.push_advance(CharacterSet::from_char(character), next_state_id);
-                    next_state_id = self.nfa.last_state_id();
+                    self.push_advance(CharacterSet::from_char(character), next_state_id)?;
+                    next_state_id = self.nfa.last_state_id()?;
                 }
 
                 Ok(true)
@@ -335,7 +334,7 @@ impl NfaBuilder {
                     for c in class.ranges() {
                         chars = chars.add_range(c.start(), c.end());
                     }
-                    self.push_advance(chars, next_state_id);
+                    self.push_advance(chars, next_state_id)?;
                     Ok(true)
                 }
                 // Byte classes only come from non-Unicode `(?-u:...)` groups, which
@@ -355,7 +354,7 @@ impl NfaBuilder {
                         }
                         chars = chars.add_range(c.start().into(), c.end().into());
                     }
-                    self.push_advance(chars, next_state_id);
+                    self.push_advance(chars, next_state_id)?;
                     Ok(true)
                 }
             },
@@ -378,7 +377,7 @@ impl NfaBuilder {
                     let mut result = self.expand_count(&repetition.sub, min, next_state_id)?;
                     for _ in min..max {
                         if result {
-                            next_state_id = self.nfa.last_state_id();
+                            next_state_id = self.nfa.last_state_id()?;
                         }
                         if self.expand_zero_or_one(&repetition.sub, next_state_id)? {
                             result = true;
@@ -393,7 +392,7 @@ impl NfaBuilder {
                 for hir in concat.iter().rev() {
                     if self.expand_regex(hir, next_state_id)? {
                         result = true;
-                        next_state_id = self.nfa.last_state_id();
+                        next_state_id = self.nfa.last_state_id()?;
                     }
                 }
                 Ok(result)
@@ -402,16 +401,17 @@ impl NfaBuilder {
                 let mut alternative_state_ids = Vec::with_capacity(alternations.len());
                 for hir in alternations {
                     if self.expand_regex(hir, next_state_id)? {
-                        alternative_state_ids.push(self.nfa.last_state_id());
+                        alternative_state_ids.push(self.nfa.last_state_id()?);
                     } else {
                         alternative_state_ids.push(next_state_id);
                     }
                 }
                 alternative_state_ids.sort_unstable();
                 alternative_state_ids.dedup();
-                alternative_state_ids.retain(|i| *i != self.nfa.last_state_id());
+                let last_state_id = self.nfa.last_state_id()?;
+                alternative_state_ids.retain(|i| *i != last_state_id);
                 for alternative_state_id in alternative_state_ids {
-                    self.push_split(alternative_state_id);
+                    self.push_split(alternative_state_id)?;
                 }
                 Ok(true)
             }
@@ -423,10 +423,9 @@ impl NfaBuilder {
             variable_index: 0,
             precedence: 0,
         }); // Placeholder for split
-        let split_state_id = self.nfa.last_state_id();
+        let split_state_id = self.nfa.last_state_id()?;
         if self.expand_regex(hir, split_state_id)? {
-            self.nfa.states[split_state_id as usize] =
-                NfaState::Split(self.nfa.last_state_id(), next_state_id);
+            self.replace_with_split(split_state_id, next_state_id)?;
             Ok(true)
         } else {
             self.nfa.states.pop();
@@ -436,7 +435,7 @@ impl NfaBuilder {
 
     fn expand_zero_or_one(&mut self, hir: &Hir, next_state_id: u32) -> ExpandRegexResult<bool> {
         if self.expand_regex(hir, next_state_id)? {
-            self.push_split(next_state_id);
+            self.push_split(next_state_id)?;
             Ok(true)
         } else {
             Ok(false)
@@ -445,7 +444,7 @@ impl NfaBuilder {
 
     fn expand_zero_or_more(&mut self, hir: &Hir, next_state_id: u32) -> ExpandRegexResult<bool> {
         if self.expand_one_or_more(hir, next_state_id)? {
-            self.push_split(next_state_id);
+            self.push_split(next_state_id)?;
             Ok(true)
         } else {
             Ok(false)
@@ -462,27 +461,38 @@ impl NfaBuilder {
         for _ in 0..count {
             if self.expand_regex(hir, next_state_id)? {
                 result = true;
-                next_state_id = self.nfa.last_state_id();
+                next_state_id = self.nfa.last_state_id()?;
             }
         }
         Ok(result)
     }
 
-    fn push_advance(&mut self, chars: CharacterSet, state_id: u32) {
-        let precedence = *self.precedence_stack.last().unwrap();
+    fn push_advance(&mut self, chars: CharacterSet, state_id: u32) -> InternalResult<()> {
+        let precedence = self.precedence_stack.last().copied();
+        let precedence = precedence.ok_or(InternalError::Broken("a token has no precedence"))?;
         self.nfa.states.push(NfaState::Advance {
             chars,
             state_id,
             precedence,
             is_sep: self.is_sep,
         });
+        Ok(())
     }
 
-    fn push_split(&mut self, state_id: u32) {
-        let last_state_id = self.nfa.last_state_id();
+    fn push_split(&mut self, state_id: u32) -> InternalResult<()> {
+        let last_state_id = self.nfa.last_state_id()?;
         self.nfa
             .states
             .push(NfaState::Split(state_id, last_state_id));
+        Ok(())
+    }
+
+    /// Put a split between the last state and `state_id` where a placeholder is.
+    fn replace_with_split(&mut self, placeholder: u32, state_id: u32) -> InternalResult<()> {
+        let last_state_id = self.nfa.last_state_id()?;
+        *self.nfa.states.at_mut(placeholder, "lexer state")? =
+            NfaState::Split(last_state_id, state_id);
+        Ok(())
     }
 }
 
@@ -496,7 +506,8 @@ mod tests {
 
     fn simulate_nfa<'a>(grammar: &'a LexicalGrammar, s: &'a str) -> Option<(usize, &'a str)> {
         let start_states = grammar.variables.iter().map(|v| v.start_state).collect();
-        let mut cursor = NfaCursor::new(&grammar.nfa, start_states);
+        let mut cursor = NfaCursor::new(&grammar.nfa);
+        cursor.reset(start_states).unwrap();
 
         let mut result = None;
         let mut result_precedence = i32::MIN;
@@ -518,7 +529,7 @@ mod tests {
                 .into_iter()
                 .find(|t| t.characters.contains(c) && t.precedence >= result_precedence)
             {
-                cursor.reset(states);
+                cursor.reset(states).unwrap();
                 end_char += c.len_utf8();
                 if is_separator {
                     start_char = end_char;
@@ -738,7 +749,7 @@ mod tests {
                 let r1 = p.string(a);
                 let r2 = {
                     let (inner_1, inner_2) = (p.string(b), p.string(c));
-                    p.choice(&[inner_1, inner_2])
+                    p.choice(&[inner_1, inner_2]).unwrap()
                 };
                 let r3 = p.string(d);
                 (vec![p.seq(&[r1, r2, r3])], vec![])
@@ -765,23 +776,23 @@ mod tests {
                         let ch1 = {
                             let (e1, e2) = (p.intern("e"), p.intern("E"));
                             let (e1, e2) = (p.string(e1), p.string(e2));
-                            p.choice(&[e1, e2])
+                            p.choice(&[e1, e2]).unwrap()
                         };
                         let ch2 = {
                             let blank = p.blank();
                             let (plus, minus) = (p.intern("+"), p.intern("-"));
                             let (plus, minus) = (p.string(plus), p.string(minus));
-                            let inner_ch = p.choice(&[plus, minus]);
-                            p.choice(&[blank, inner_ch])
+                            let inner_ch = p.choice(&[plus, minus]).unwrap();
+                            p.choice(&[blank, inner_ch]).unwrap()
                         };
                         let pat = {
                             let (v, f) = (p.intern("[0-9]+"), p.intern(""));
                             p.pattern(v, f)
                         };
                         let sq = p.seq(&[ch1, ch2, pat]);
-                        p.choice(&[sq])
+                        p.choice(&[sq]).unwrap()
                     };
-                    p.choice(&[blank, inner_ch])
+                    p.choice(&[blank, inner_ch]).unwrap()
                 };
                 let seq = p.seq(&[r1, r2]);
                 (vec![seq], vec![])
@@ -1200,7 +1211,7 @@ mod tests {
                 let (a, b) = (p.intern("a"), p.intern("b"));
                 let token_a = p.string(a);
                 let (left, right) = (p.blank(), p.blank());
-                let empty_choice = p.choice(&[left, right]);
+                let empty_choice = p.choice(&[left, right]).unwrap();
                 let repeated_empty = p.repeat(empty_choice);
                 let token_b_suffix = p.string(b);
                 let token_b = p.seq(&[repeated_empty, token_b_suffix]);

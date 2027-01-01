@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use crate::tree_sitter_tables::{
     grammars::{ExternalToken, InputGrammar, VariableType},
+    lookup::{InternalError, InternalResult, Lookup},
     prepare_grammar::intern_symbols::InternedGrammarMeta,
     rules::{MetadataParams, Rule, RuleId, RulePool, Symbol},
     strpool::StrId,
@@ -31,6 +32,8 @@ unless they are used only as the grammar's start rule.
     WordToken(NonTerminalWordTokenError),
     #[error("Reserved word '{0}' must be a token")]
     NonTokenReservedWord(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -101,11 +104,11 @@ impl TokenExtractor {
         aux_token_count: &mut u32,
         is_first: bool,
     ) -> ExtractTokensResult<u32> {
-        let hash = pool.subtree_hash(token_root);
+        let hash = pool.subtree_hash(token_root)?;
         if let Some(candidates) = self.memo.get(&hash) {
             for &i in candidates {
-                if pool.subtree_eq(self.lexical[i as usize].root, token_root) {
-                    self.usage_counts[i as usize] += 1;
+                if pool.subtree_eq(self.token(i)?.root, token_root)? {
+                    *self.usage_counts.at_mut(i, "token")? += 1;
                     return Ok(i);
                 }
             }
@@ -129,7 +132,7 @@ impl TokenExtractor {
         // The original `token_root` slot is overwritten by caller to be a token, but it still
         // points to the subtree. This new node becomes the token's root in the lexical grammar.
         let index = self.lexical.len() as u32;
-        let root = pool.push_node(pool.node(token_root));
+        let root = pool.push_node(pool.node(token_root)?);
         self.lexical.push(LexicalToken { name, kind, root });
         self.usage_counts.push(1);
         self.memo.entry(hash).or_default().push(index);
@@ -152,7 +155,7 @@ impl TokenExtractor {
         stack.clear();
         stack.push(root);
         while let Some(id) = stack.pop() {
-            match pool.node(id) {
+            match pool.node(id)? {
                 Rule::String(sid) => {
                     let i = self.extract_token(
                         pool,
@@ -162,7 +165,7 @@ impl TokenExtractor {
                         &mut aux_token_count,
                         is_first,
                     )?;
-                    pool.set_node(id, Rule::from(Symbol::terminal(i as usize)));
+                    pool.set_node(id, Rule::from(Symbol::terminal(i as usize)))?;
                 }
                 Rule::Pattern(..) => {
                     let i = self.extract_token(
@@ -173,16 +176,16 @@ impl TokenExtractor {
                         &mut aux_token_count,
                         is_first,
                     )?;
-                    pool.set_node(id, Rule::from(Symbol::terminal(i as usize)));
+                    pool.set_node(id, Rule::from(Symbol::terminal(i as usize)))?;
                 }
                 Rule::Metadata { params, rule } => {
-                    let p = pool.params(params);
+                    let p = pool.params(params)?;
                     if p.is_token {
                         let cleaned = MetadataParams {
                             is_token: false,
                             ..p
                         };
-                        let string_name = match pool.node(rule) {
+                        let string_name = match pool.node(rule)? {
                             Rule::String(s) => Some(s),
                             _ => None,
                         };
@@ -199,15 +202,13 @@ impl TokenExtractor {
                             &mut aux_token_count,
                             is_first,
                         )?;
-                        pool.set_node(id, Rule::from(Symbol::terminal(i as usize)));
+                        pool.set_node(id, Rule::from(Symbol::terminal(i as usize)))?;
                     } else {
                         stack.push(rule);
                     }
                 }
                 Rule::Seq(range) | Rule::Choice(range) => {
-                    let base = stack.len();
-                    stack.extend_from_slice(pool.child_slice(range));
-                    stack[base..].reverse();
+                    stack.extend(pool.child_slice(range)?.iter().rev());
                 }
                 Rule::Repeat(inner) | Rule::Reserved { rule: inner, .. } => stack.push(inner),
                 _ => {}
@@ -217,13 +218,18 @@ impl TokenExtractor {
     }
 
     /// Structural lookup
-    fn find(&self, pool: &RulePool, root: RuleId) -> Option<u32> {
-        self.memo.get(&pool.subtree_hash(root)).and_then(|cands| {
-            cands
-                .iter()
-                .copied()
-                .find(|&i| pool.subtree_eq(self.lexical[i as usize].root, root))
-        })
+    fn find(&self, pool: &RulePool, root: RuleId) -> InternalResult<Option<u32>> {
+        let candidates = self.memo.get(&pool.subtree_hash(root)?);
+        for &i in candidates.into_iter().flatten() {
+            if pool.subtree_eq(self.token(i)?.root, root)? {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    fn token(&self, index: u32) -> InternalResult<&LexicalToken> {
+        self.lexical.at(index, "token")
     }
 }
 
@@ -252,25 +258,23 @@ pub(super) fn extract_tokens(
     let mut retained = Vec::with_capacity(old_len);
     let mut kinds = Vec::with_capacity(old_len);
 
-    // The start variable cannot be absorbed
-    retained.push(g.variables[0]);
-    kinds.push(interned.kinds[0]);
-    for (i, v) in g.variables.iter().enumerate().skip(1) {
-        if let Some(sym) = g.pool.node(v.root).symbol()
+    for (i, (v, &kind)) in g.variables.iter().zip(&interned.kinds).enumerate() {
+        // The start variable cannot be absorbed
+        if i > 0
+            && let Some(sym) = g.pool.node(v.root)?.symbol()
             && sym.is_terminal()
-            && extractor.usage_counts[sym.index as usize] == 1
+            && *extractor.usage_counts.at(sym.index, "token")? == 1
         {
-            let lexical = &mut extractor.lexical[sym.index as usize];
-            if lexical.kind == VariableType::Auxiliary || interned.kinds[i] != VariableType::Hidden
-            {
-                lexical.kind = interned.kinds[i];
+            let lexical = extractor.lexical.at_mut(sym.index, "token")?;
+            if lexical.kind == VariableType::Auxiliary || kind != VariableType::Hidden {
+                lexical.kind = kind;
                 lexical.name = v.name;
                 replacements.insert(i as u32, sym.index);
                 continue;
             }
         }
         retained.push(*v);
-        kinds.push(interned.kinds[i]);
+        kinds.push(kind);
     }
     g.variables = retained;
 
@@ -285,19 +289,24 @@ pub(super) fn extract_tokens(
     }
     let replace_symbol = |s: Symbol| {
         if !s.is_non_terminal() {
-            return s;
+            return Ok(s);
         }
-        replacements.get(&s.index).map_or_else(
-            || Symbol::non_terminal(s.index as usize - shift[s.index as usize] as usize),
-            |&r| Symbol::terminal(r as usize),
-        )
+        if let Some(&token) = replacements.get(&s.index) {
+            return Ok(Symbol::terminal(token as usize));
+        }
+        let shift = shift.at(s.index, "rule")?;
+        Ok(Symbol::non_terminal((s.index - shift) as usize))
+    };
+    let replace_symbols = |symbols: &[Symbol]| {
+        let replaced = symbols.iter().map(|&s| replace_symbol(s));
+        replaced.collect::<InternalResult<Vec<Symbol>>>()
     };
 
     for v in &g.variables {
-        renumber_root(&mut g.pool, v.root, &replace_symbol, &mut stack);
+        renumber_root(&mut g.pool, v.root, &replace_symbol, &mut stack)?;
     }
     for &root in &g.external_roots {
-        renumber_root(&mut g.pool, root, &replace_symbol, &mut stack);
+        renumber_root(&mut g.pool, root, &replace_symbol, &mut stack)?;
     }
 
     // Renumber each conflict through absorption, then canonicalize
@@ -305,24 +314,22 @@ pub(super) fn extract_tokens(
         .conflicts
         .iter()
         .map(|c| {
-            let mut result: Vec<Symbol> = c.iter().map(|&s| replace_symbol(s)).collect();
+            let mut result = replace_symbols(c)?;
             result.sort_unstable();
             result.dedup();
-            result
+            Ok(result)
         })
-        .collect();
+        .collect::<InternalResult<Vec<_>>>()?;
 
     let supertypes = interned
         .supertypes
         .iter()
         .map(|&s| {
-            let sym = replace_symbol(s);
+            let sym = replace_symbol(s)?;
             // A supertype that got absorbed into a token isn't allowed
             if sym.is_terminal() {
                 Err(ExtractTokensError::SupertypeTerminal(
-                    g.pool
-                        .resolve(extractor.lexical[sym.index as usize].name)
-                        .to_string(),
+                    g.pool.resolve(extractor.token(sym.index)?.name).to_string(),
                 ))
             } else {
                 Ok(sym)
@@ -330,14 +337,14 @@ pub(super) fn extract_tokens(
         })
         .collect::<ExtractTokensResult<Vec<_>>>()?;
 
-    let inline = interned.inline.iter().map(|&s| replace_symbol(s)).collect();
+    let inline = replace_symbols(&interned.inline)?;
 
     let mut separator_roots = Vec::new();
     let mut extra_symbols = Vec::with_capacity(g.extra_roots.len());
     for &root in &g.extra_roots {
-        if let Some(s) = g.pool.node(root).symbol() {
-            extra_symbols.push(replace_symbol(s));
-        } else if let Some(i) = extractor.find(&g.pool, root) {
+        if let Some(s) = g.pool.node(root)?.symbol() {
+            extra_symbols.push(replace_symbol(s)?);
+        } else if let Some(i) = extractor.find(&g.pool, root)? {
             extra_symbols.push(Symbol::terminal(i as usize));
         } else {
             separator_roots.push(root);
@@ -346,13 +353,13 @@ pub(super) fn extract_tokens(
 
     let mut external_tokens = Vec::with_capacity(g.external_roots.len());
     for (&root, &(name, kind)) in g.external_roots.iter().zip(&interned.external_tokens) {
-        let Some(s) = g.pool.node(root).symbol() else {
+        let Some(s) = g.pool.node(root)?.symbol() else {
             Err(ExtractTokensError::NonSymbolExternalToken)?
         };
         if s.is_non_terminal() {
             Err(ExtractTokensError::ExternalTokenNonTerminal(
                 g.pool
-                    .resolve(g.variables[s.index as usize].name)
+                    .resolve(g.variables.at(s.index, "rule")?.name)
                     .to_string(),
             ))?;
         }
@@ -367,25 +374,25 @@ pub(super) fn extract_tokens(
             }
         } else {
             ExternalToken {
-                name: extractor.lexical[s.index as usize].name,
+                name: extractor.token(s.index)?.name,
                 kind,
                 corresponding_internal_token: Some(s),
             }
         });
     }
 
-    let word = match interned.word.map(replace_symbol) {
+    let word = match interned.word.map(replace_symbol).transpose()? {
         Some(token) if token.is_non_terminal() => {
-            let token_index = token.index as usize;
-            let word_root = g.variables[token_index].root;
-            let conflicting_symbol_name = g
-                .variables
-                .iter()
-                .enumerate()
-                .find(|(i, v)| *i != token_index && g.pool.subtree_eq(v.root, word_root))
-                .map(|(_, v)| g.pool.resolve(v.name).to_string());
+            let word = g.variables.at(token.index, "rule")?;
+            let mut conflicting_symbol_name = None;
+            for (i, v) in g.variables.iter().enumerate() {
+                if i != token.index as usize && g.pool.subtree_eq(v.root, word.root)? {
+                    conflicting_symbol_name = Some(g.pool.resolve(v.name).to_string());
+                    break;
+                }
+            }
             Err(ExtractTokensError::WordToken(NonTerminalWordTokenError {
-                symbol_name: g.pool.resolve(g.variables[token_index].name).to_string(),
+                symbol_name: g.pool.resolve(word.name).to_string(),
                 conflicting_symbol_name,
             }))?
         }
@@ -396,13 +403,13 @@ pub(super) fn extract_tokens(
     for set in &g.reserved_sets {
         let mut symbols = Vec::with_capacity(set.roots.len());
         for &root in &set.roots {
-            if let Some(s) = g.pool.node(root).symbol() {
-                symbols.push(replace_symbol(s));
-            } else if let Some(i) = extractor.find(&g.pool, root) {
+            if let Some(s) = g.pool.node(root)?.symbol() {
+                symbols.push(replace_symbol(s)?);
+            } else if let Some(i) = extractor.find(&g.pool, root)? {
                 symbols.push(Symbol::terminal(i as usize));
             } else {
-                let inner = match g.pool.node(root) {
-                    Rule::Metadata { rule, .. } => g.pool.node(rule),
+                let inner = match g.pool.node(root)? {
+                    Rule::Metadata { rule, .. } => g.pool.node(rule)?,
                     node => node,
                 };
                 let token_name = match inner {
@@ -432,20 +439,20 @@ pub(super) fn extract_tokens(
 fn renumber_root(
     pool: &mut RulePool,
     root: RuleId,
-    replace: &impl Fn(Symbol) -> Symbol,
+    replace: &impl Fn(Symbol) -> InternalResult<Symbol>,
     stack: &mut Vec<RuleId>,
-) {
+) -> InternalResult<()> {
     stack.clear();
     stack.push(root);
     while let Some(id) = stack.pop() {
-        match pool.node(id) {
+        match pool.node(id)? {
             Rule::Sym { kind, index } => {
                 let s = Symbol { kind, index };
-                let replaced = replace(s);
-                pool.set_node(id, Rule::from(replaced));
+                let replaced = replace(s)?;
+                pool.set_node(id, Rule::from(replaced))?;
             }
             Rule::Seq(range) | Rule::Choice(range) => {
-                stack.extend_from_slice(pool.child_slice(range));
+                stack.extend_from_slice(pool.child_slice(range)?);
             }
             Rule::Repeat(inner)
             | Rule::Metadata { rule: inner, .. }
@@ -453,6 +460,7 @@ fn renumber_root(
             _ => {}
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -475,11 +483,11 @@ mod test {
             let (r1, r2) = (n_sym(&mut pool, "rule_1"), n_sym(&mut pool, "rule_2"));
             let tok = {
                 let (c, d) = (str(&mut pool, "c"), str(&mut pool, "d"));
-                let cd = pool.choice(&[c, d]);
+                let cd = pool.choice(&[c, d]).unwrap();
                 let rep = pool.repeat(cd);
                 pool.token(rep)
             };
-            let ch = pool.choice(&[r1, r2, tok]);
+            let ch = pool.choice(&[r1, r2, tok]).unwrap();
             let sq = pool.seq(&[a, b, ch]);
             pool.repeat(sq)
         };
@@ -516,7 +524,7 @@ mod test {
             let p = &mut grammar.pool;
             let ch = {
                 let (a, b, c) = (term(p, 3), non_term(p, 1), term(p, 2));
-                p.choice(&[a, b, c])
+                p.choice(&[a, b, c]).unwrap()
             };
             let sq = {
                 let (a, b) = (term(p, 0), term(p, 1));
@@ -528,12 +536,13 @@ mod test {
             grammar
                 .pool
                 .subtree_eq(grammar.variables[0].root, expected_r0)
+                .unwrap()
         );
 
         // rule_2 is `/b/` -> terminal(1). It is *not* absorbed: `/b/` appears in
         // two places (rule_0 and rule_2), so its terminal is used more than once.
         assert_eq!(
-            grammar.pool.node(grammar.variables[1].root),
+            grammar.pool.node(grammar.variables[1].root).unwrap(),
             Rule::Sym {
                 kind: SymbolType::Terminal,
                 index: 1
@@ -550,6 +559,7 @@ mod test {
             grammar
                 .pool
                 .subtree_eq(grammar.variables[2].root, expected_r3)
+                .unwrap()
         );
 
         // `/e/` is used in exactly one place (as rule_1's whole body), so rule_1
@@ -574,18 +584,18 @@ mod test {
             .map(|v| v.root)
             .collect::<Vec<_>>();
         let e0 = str(&mut grammar.pool, "a");
-        assert!(grammar.pool.subtree_eq(roots[0], e0));
+        assert!(grammar.pool.subtree_eq(roots[0], e0).unwrap());
         let e1 = pat(&mut grammar.pool, "b");
-        assert!(grammar.pool.subtree_eq(roots[1], e1));
+        assert!(grammar.pool.subtree_eq(roots[1], e1).unwrap());
         let e2 = {
             let p = &mut grammar.pool;
             let (c, d) = (str(p, "c"), str(p, "d"));
-            let cd = p.choice(&[c, d]);
+            let cd = p.choice(&[c, d]).unwrap();
             p.repeat(cd)
         };
-        assert!(grammar.pool.subtree_eq(roots[2], e2));
+        assert!(grammar.pool.subtree_eq(roots[2], e2).unwrap());
         let e3 = pat(&mut grammar.pool, "e");
-        assert!(grammar.pool.subtree_eq(roots[3], e3));
+        assert!(grammar.pool.subtree_eq(roots[3], e3).unwrap());
     }
 
     #[test]
@@ -608,7 +618,7 @@ mod test {
             .collect::<Vec<_>>();
         assert_eq!(names, ["rule_0"]);
         assert_eq!(
-            grammar.pool.node(grammar.variables[0].root),
+            grammar.pool.node(grammar.variables[0].root).unwrap(),
             Rule::Sym {
                 kind: SymbolType::Terminal,
                 index: 0
@@ -622,7 +632,12 @@ mod test {
             .collect::<Vec<_>>();
         assert_eq!(lex, [("hello", VariableType::Anonymous)]);
         let e = str(&mut grammar.pool, "hello");
-        assert!(grammar.pool.subtree_eq(ext.lexical_variables[0].root, e));
+        assert!(
+            grammar
+                .pool
+                .subtree_eq(ext.lexical_variables[0].root, e)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -655,7 +670,7 @@ mod test {
         // the " " string routes to separators, not a token symbol
         assert_eq!(ext.separator_roots.len(), 1);
         let e = str(&mut grammar.pool, " ");
-        assert!(grammar.pool.subtree_eq(ext.separator_roots[0], e));
+        assert!(grammar.pool.subtree_eq(ext.separator_roots[0], e).unwrap());
     }
 
     #[test]
@@ -788,12 +803,12 @@ mod test {
         assert_eq!(ext.kinds, [VariableType::Named, VariableType::Hidden]);
         #[rustfmt::skip]
         assert_eq!(
-            grammar.pool.node(grammar.variables[0].root),
+            grammar.pool.node(grammar.variables[0].root).unwrap(),
             Rule::Sym { kind: SymbolType::NonTerminal, index: 1 }
         );
         #[rustfmt::skip]
         assert_eq!(
-            grammar.pool.node(grammar.variables[1].root),
+            grammar.pool.node(grammar.variables[1].root).unwrap(),
             Rule::Sym { kind: SymbolType::Terminal, index: 0 }
         );
 
@@ -804,7 +819,12 @@ mod test {
             .collect::<Vec<_>>();
         assert_eq!(lex, [("a", VariableType::Anonymous)]);
         let e = str(&mut grammar.pool, "a");
-        assert!(grammar.pool.subtree_eq(ext.lexical_variables[0].root, e));
+        assert!(
+            grammar
+                .pool
+                .subtree_eq(ext.lexical_variables[0].root, e)
+                .unwrap()
+        );
     }
 
     #[test]

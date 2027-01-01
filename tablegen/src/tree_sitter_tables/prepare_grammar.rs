@@ -41,6 +41,7 @@ use self::{
 use super::{
     Diagnostic,
     grammars::{InlinedProductionMap, LexicalGrammar, SyntaxGrammar},
+    lookup::{InternalError, Lookup},
     prepare_grammar::flatten_grammar::{FlattenState, assemble_syntax_grammar},
     rules::{AliasMap, Precedence, Rule},
     strpool::StrId,
@@ -59,6 +60,7 @@ pub(crate) enum PrepareGrammarError {
     FlattenGrammar(#[from] FlattenGrammarError),
     ExpandTokens(#[from] ExpandTokensError),
     ProcessInlines(#[from] ProcessInlinesError),
+    Internal(#[from] InternalError),
 }
 
 pub(crate) type ValidatePrecedenceResult<T> = Result<T, ValidatePrecedenceError>;
@@ -68,6 +70,7 @@ pub(crate) type ValidatePrecedenceResult<T> = Result<T, ValidatePrecedenceError>
 pub(crate) enum ValidatePrecedenceError {
     Undeclared(#[from] UndeclaredPrecedenceError),
     Ordering(#[from] ConflictingPrecedenceOrderingError),
+    Internal(#[from] InternalError),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -131,10 +134,10 @@ pub(crate) fn prepare_grammar(
         &ext_meta.separator_roots,
     )?;
 
-    let default_aliases = extract_default_aliases(&g, &ext_meta, &mut out);
+    let default_aliases = extract_default_aliases(&g, &ext_meta, &mut out)?;
     let inlines = process_inlines(&g, &ext_meta, &mut out)?;
 
-    let (syntax_grammar, str_pool) = assemble_syntax_grammar(g, ext_meta, out);
+    let (syntax_grammar, str_pool) = assemble_syntax_grammar(g, ext_meta, out)?;
     Ok(PreparedGrammar {
         syntax_grammar,
         lexical_grammar,
@@ -150,34 +153,37 @@ pub(crate) fn prepare_grammar(
 fn validate_indirect_recursion(
     grammar: &InputGrammar,
     productions: &ProductionStore,
-) -> Result<(), IndirectRecursionError> {
+) -> PrepareGrammarResult<()> {
     let mut epsilon_transitions = IndexMap::new();
-    for (variable, &(start, end)) in grammar.variables.iter().zip(&productions.var_prods) {
-        let symbols = productions.productions[start as usize..end as usize]
-            .iter()
+    for (variable, &range) in grammar.variables.iter().zip(&productions.var_prods) {
+        let mut symbols = BTreeSet::new();
+        for production in productions.productions_in(range)? {
             // Only a production containing exactly one nonterminal adds an edge
-            .filter_map(|p| match productions.steps[p.step_range()] {
-                [step] if step.symbol().is_non_terminal() => Some(step.sym_index as usize),
-                _ => None,
-            })
-            .map(|index| grammar.variables[index].name)
-            // Rules that *directly* reference themselves don't cause a parsing loop.
-            .filter(|&name| name != variable.name)
-            .collect::<BTreeSet<_>>();
+            if let [step] = productions.steps_of(production)?
+                && step.symbol().is_non_terminal()
+            {
+                let name = grammar.variables.at(step.sym_index, "rule")?.name;
+                // Rules that *directly* reference themselves don't cause a parsing loop.
+                if name != variable.name {
+                    symbols.insert(name);
+                }
+            }
+        }
         epsilon_transitions.insert(variable.name, symbols);
     }
 
     let mut visited = BTreeSet::new();
     for &start_symbol in epsilon_transitions.keys() {
         let mut path = Vec::new();
-        if let Some((start_idx, end_idx)) =
+        if let Some(start_idx) =
             get_cycle(start_symbol, &epsilon_transitions, &mut visited, &mut path)
         {
-            let cycle_symbols = path[start_idx..=end_idx]
+            let cycle_symbols = path
                 .iter()
+                .skip(start_idx)
                 .map(|&s| grammar.pool.resolve(s).to_string())
                 .collect();
-            return Err(IndirectRecursionError(cycle_symbols));
+            return Err(IndirectRecursionError(cycle_symbols).into());
         }
     }
 
@@ -185,15 +191,16 @@ fn validate_indirect_recursion(
 }
 
 /// Perform a depth-first search to detect cycles in single state transitions.
+/// Returns where in `path` the cycle starts. It goes to the end of the path.
 fn get_cycle(
     current: StrId,
     transitions: &IndexMap<StrId, BTreeSet<StrId>>,
     visited: &mut BTreeSet<StrId>,
     path: &mut Vec<StrId>,
-) -> Option<(usize, usize)> {
+) -> Option<usize> {
     if let Some(first_idx) = path.iter().position(|s| *s == current) {
         path.push(current);
-        return Some((first_idx, path.len() - 1));
+        return Some(first_idx);
     }
 
     if visited.contains(&current) {
@@ -278,13 +285,13 @@ fn validate_precedences(grammar: &InputGrammar) -> ValidatePrecedenceResult<()> 
         stack.clear();
         stack.push(variable.root);
         while let Some(id) = stack.pop() {
-            match grammar.pool.node(id) {
+            match grammar.pool.node(id)? {
                 Rule::Repeat(inner) => stack.push(inner),
                 Rule::Seq(range) | Rule::Choice(range) => {
-                    stack.extend_from_slice(grammar.pool.child_slice(range));
+                    stack.extend_from_slice(grammar.pool.child_slice(range)?);
                 }
                 Rule::Metadata { params, rule } => {
-                    if let Precedence::Name(sid) = grammar.pool.params(params).precedence
+                    if let Precedence::Name(sid) = grammar.pool.params(params)?.precedence
                         && !precedence_names.contains(&sid)
                     {
                         Err(UndeclaredPrecedenceError {
@@ -328,7 +335,7 @@ mod tests {
             let left = prec_left(&mut pool, "omg", y);
             let z = leaf(&mut pool, "z");
             let right = prec(&mut pool, "c", z);
-            let choice = pool.choice(&[left, right]);
+            let choice = pool.choice(&[left, right]).unwrap();
             pool.repeat(choice)
         };
         let v1_name = pool.intern("v1");
@@ -399,7 +406,7 @@ mod tests {
         let case1 = build_grammar(|p| {
             let b_ref = named(p, "b");
             let x = leaf(p, "x");
-            let a = p.choice(&[b_ref, x]);
+            let a = p.choice(&[b_ref, x]).unwrap();
             let a_ref = named(p, "a");
             let b = p.prec(Precedence::Integer(1), a_ref);
             vec![
@@ -456,12 +463,12 @@ mod tests {
             let b = {
                 let x = leaf(p, "x");
                 let c = named(p, "c");
-                p.choice(&[x, c])
+                p.choice(&[x, c]).unwrap()
             };
             let c = {
                 let pipe = leaf(p, "|");
                 let blank = p.blank();
-                let leading_pipe = p.choice(&[pipe, blank]);
+                let leading_pipe = p.choice(&[pipe, blank]).unwrap();
                 let b = named(p, "b");
                 let rest = {
                     let pipe = leaf(p, "|");
@@ -469,7 +476,7 @@ mod tests {
                     let item = p.seq(&[pipe, b]);
                     let items = p.repeat(item);
                     let blank = p.blank();
-                    p.choice(&[items, blank])
+                    p.choice(&[items, blank]).unwrap()
                 };
                 p.seq(&[leading_pipe, b, rest])
             };

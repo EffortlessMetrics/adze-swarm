@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{
+    lookup::{InternalResult, Lookup},
     nfa::CharacterSet,
     rules::Alias,
     rules::{Symbol, TokenSet},
@@ -88,16 +89,20 @@ impl ActionList {
             actions => Self::Many(actions.to_vec()),
         }
     }
-}
 
-impl std::ops::Deref for ActionList {
-    type Target = [ParseAction];
-    fn deref(&self) -> &[ParseAction] {
+    fn as_slice(&self) -> &[ParseAction] {
         match self {
             Self::Empty => &[],
             Self::One(action) => std::slice::from_ref(action),
             Self::Many(actions) => actions,
         }
+    }
+}
+
+impl std::ops::Deref for ActionList {
+    type Target = [ParseAction];
+    fn deref(&self) -> &[ParseAction] {
+        self.as_slice()
     }
 }
 
@@ -113,13 +118,13 @@ impl std::ops::DerefMut for ActionList {
 
 impl PartialEq for ActionList {
     fn eq(&self, other: &Self) -> bool {
-        self[..] == other[..]
+        self.as_slice() == other.as_slice()
     }
 }
 
 impl std::hash::Hash for ActionList {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self[..].hash(state);
+        self.as_slice().hash(state);
     }
 }
 
@@ -166,6 +171,12 @@ struct ActionListRange {
     len: u32,
 }
 
+impl ActionListRange {
+    const fn as_range(self) -> std::ops::Range<usize> {
+        self.offset as usize..(self.offset + self.len) as usize
+    }
+}
+
 /// De-duped storage for the parse table's terminal action lists.
 ///
 /// Every `(state, terminal)` entry has an action list, but across a grammar typically
@@ -195,13 +206,10 @@ impl ActionListPool {
         index
     }
 
-    pub(crate) fn get(&self, id: ActionListId) -> &[ParseAction] {
-        let range = self.ranges[id.index()];
-        &self.actions[range.offset as usize..(range.offset + range.len) as usize]
-    }
-
-    pub(crate) const fn len(&self) -> usize {
-        self.ranges.len()
+    #[inline]
+    pub(crate) fn get(&self, id: ActionListId) -> InternalResult<&[ParseAction]> {
+        let range = self.ranges.at(id.index(), "list of actions")?;
+        self.actions.part(range.as_range(), "action in a list")
     }
 
     pub(crate) fn intern(
@@ -257,7 +265,7 @@ impl ActionListPool {
         }
     }
 
-    pub(crate) fn canonicalize(&mut self, states: &mut [ParseState]) {
+    pub(crate) fn canonicalize(&mut self, states: &mut [ParseState]) -> InternalResult<()> {
         let old_actions = std::mem::take(&mut self.actions);
         let old_ranges = std::mem::take(&mut self.ranges);
         let mut ids = FxHashMap::default();
@@ -266,20 +274,17 @@ impl ActionListPool {
         let mut old_to_new = vec![u32::MAX; old_ranges.len()];
         for state in states {
             for id in state.terminal_entries.values_mut() {
-                let old_index = id.index();
-                let mut new_index = old_to_new[old_index];
+                let new_index = old_to_new.at_mut(id.index(), "list of actions")?;
                 // INVARIANT: [`ParseTableEntry::index`] can never return `u32::MAX`
-                if new_index == u32::MAX {
-                    let range = old_ranges[old_index];
-                    let list = ActionList::from_slice(
-                        &old_actions[range.offset as usize..(range.offset + range.len) as usize],
-                    );
-                    new_index = self.intern(&mut ids, list);
-                    old_to_new[old_index] = new_index;
+                if *new_index == u32::MAX {
+                    let range = old_ranges.at(id.index(), "list of actions")?;
+                    let list = old_actions.part(range.as_range(), "action in a list")?;
+                    *new_index = self.intern(&mut ids, ActionList::from_slice(list));
                 }
-                *id = ActionListId::new(new_index, id.reusable());
+                *id = ActionListId::new(*new_index, id.reusable());
             }
         }
+        Ok(())
     }
 }
 
@@ -361,35 +366,35 @@ impl<T> ParseState<T> {
 }
 
 impl ParseState<ActionListId> {
-    pub(crate) fn referenced_states<'a>(
-        &'a self,
-        pool: &'a ActionListPool,
-    ) -> impl Iterator<Item = ParseStateId> + 'a {
-        self.terminal_entries
-            .iter()
-            .flat_map(|(_, id)| {
-                pool.get(*id).iter().filter_map(|action| match action {
-                    ParseAction::Shift { state, .. } => Some(*state),
-                    _ => None,
-                })
-            })
-            .chain(self.nonterminal_entries.iter().filter_map(|(_, action)| {
-                if let GotoAction::Goto(state) = action {
-                    Some(*state)
-                } else {
-                    None
+    /// Call `f` with each state that the parser can go to from here.
+    pub(crate) fn for_each_referenced_state(
+        &self,
+        pool: &ActionListPool,
+        mut f: impl FnMut(ParseStateId) -> InternalResult<()>,
+    ) -> InternalResult<()> {
+        for id in self.terminal_entries.values() {
+            for action in pool.get(*id)? {
+                if let ParseAction::Shift { state, .. } = action {
+                    f(*state)?;
                 }
-            }))
+            }
+        }
+        for action in self.nonterminal_entries.values() {
+            if let GotoAction::Goto(state) = action {
+                f(*state)?;
+            }
+        }
+        Ok(())
     }
 
-    pub(crate) fn update_nonterminal_references<F>(&mut self, mut f: F)
+    pub(crate) fn update_nonterminal_references<F>(&mut self, mut f: F) -> InternalResult<()>
     where
-        F: FnMut(ParseStateId, &Self) -> ParseStateId,
+        F: FnMut(ParseStateId, &Self) -> InternalResult<ParseStateId>,
     {
         let mut updates = Vec::new();
         for (symbol, action) in &self.nonterminal_entries {
             if let GotoAction::Goto(other_state) = action {
-                let result = f(*other_state, self);
+                let result = f(*other_state, self)?;
                 if result != *other_state {
                     updates.push((*symbol, result));
                 }
@@ -399,35 +404,38 @@ impl ParseState<ActionListId> {
             self.nonterminal_entries
                 .insert(symbol, GotoAction::Goto(new_state));
         }
+        Ok(())
     }
 }
 
 impl ParseTable<ActionListId> {
     pub(crate) fn remap_terminal_references(
         &mut self,
-        mut f: impl FnMut(ParseStateId) -> ParseStateId,
-    ) {
-        self.action_lists
-            .remap_scratch
-            .resize(self.action_lists.len(), false);
-        self.action_lists.remap_scratch.fill(false);
+        mut f: impl FnMut(ParseStateId) -> InternalResult<ParseStateId>,
+    ) -> InternalResult<()> {
+        let ActionListPool {
+            actions,
+            ranges,
+            remap_scratch: is_used,
+        } = &mut self.action_lists;
+        is_used.clear();
+        is_used.resize(ranges.len(), false);
         for state in &self.states {
             for id in state.terminal_entries.values() {
-                self.action_lists.remap_scratch[id.index()] = true;
+                *is_used.at_mut(id.index(), "list of actions")? = true;
             }
         }
-        for (index, range) in self.action_lists.ranges.iter().copied().enumerate() {
-            if !self.action_lists.remap_scratch[index] {
+        for (range, is_used) in ranges.iter().zip(is_used) {
+            if !*is_used {
                 continue;
             }
-            for action in &mut self.action_lists.actions
-                [range.offset as usize..(range.offset + range.len) as usize]
-            {
+            for action in actions.part_mut(range.as_range(), "action in a list")? {
                 if let ParseAction::Shift { state, .. } = action {
-                    *state = f(*state);
+                    *state = f(*state)?;
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -437,9 +445,9 @@ mod tests {
 
     // `remap_terminal_references` must remap only the pool slots some state references.
     // Dead slots (e.g. left by remove_unit_reductions' COW) can hold Shift targets
-    // outside the remap's domain, so touching them would panic or corrupt. Here, slot 0
+    // outside the remap's domain, so touching them would fail or corrupt. Here, slot 0
     // is live, slot 1 is dead, and the closure is defined only for state 0. A regressed
-    // skip would call `f` on slot 1 and index out of bounds here.
+    // skip would call `f` on slot 1, which is an error here.
     #[test]
     fn terminal_remap_skips_unreferenced_pool_entries() {
         let mut table = ParseTable::default();
@@ -461,17 +469,14 @@ mod tests {
             .insert(Symbol::end(), ActionListId::new(0, true));
         table.states.push(state);
 
-        // Slot 1 is unreferenced, so `f` must never see state 1 (else this indexes out of bounds).
+        // Slot 1 is unreferenced, so `f` must never see state 1.
         let replacement = [7];
-        table.remap_terminal_references(|state| replacement[state as usize]);
+        table
+            .remap_terminal_references(|state| replacement.at(state, "state").copied())
+            .unwrap();
 
-        assert!(matches!(
-            table.action_lists.get(ActionListId::new(0, false))[0],
-            ParseAction::Shift { state: 7, .. }
-        ));
-        assert!(matches!(
-            table.action_lists.get(ActionListId::new(1, false))[0],
-            ParseAction::Shift { state: 1, .. }
-        ));
+        let list = |index| table.action_lists.get(ActionListId::new(index, false));
+        assert!(matches!(list(0), Ok([ParseAction::Shift { state: 7, .. }])));
+        assert!(matches!(list(1), Ok([ParseAction::Shift { state: 1, .. }])));
     }
 }

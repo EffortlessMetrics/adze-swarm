@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::tree_sitter_tables::{
     Diagnostic,
     grammars::{InputGrammar, PrecedenceEntry, ReservedWordContext, Variable},
+    lookup::{InternalError, InternalResult, try_any, try_retain},
     rules::{Precedence, Rule, RuleId, RulePool},
     strpool::StrId,
 };
@@ -126,6 +127,8 @@ pub(crate) enum ParseGrammarError {
     InvalidReservedWordSet,
     #[error("Grammar Error: Unexpected rule `{0}` in `token()` call")]
     UnexpectedRule(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 impl From<serde_json::Error> for ParseGrammarError {
@@ -142,7 +145,7 @@ impl InputGrammar {
     /// A variable is "used" if it is the start rule, the word token, named in
     /// `extras`/`externals`, or transitively reachable via rule references from
     /// any of the above.
-    fn normalize(mut self, diagnostics: &mut Vec<Diagnostic>) -> Self {
+    fn normalize(mut self, diagnostics: &mut Vec<Diagnostic>) -> InternalResult<Self> {
         // Compute the used set via forward DFS from the implicit roots
         // (start rule, word_token, refs in extras and externals).
         //
@@ -161,14 +164,14 @@ impl InputGrammar {
                 stack.push(word);
             }
             for &root in &self.extra_roots {
-                self.pool.collect_referenced_ids(root, false, &mut stack);
+                self.pool.collect_referenced_ids(root, false, &mut stack)?;
             }
             for &root in &self.external_roots {
-                self.pool.collect_referenced_ids(root, true, &mut stack);
+                self.pool.collect_referenced_ids(root, true, &mut stack)?;
             }
             for set in &self.reserved_sets {
                 for &root in &set.roots {
-                    self.pool.collect_referenced_ids(root, false, &mut stack);
+                    self.pool.collect_referenced_ids(root, false, &mut stack)?;
                 }
             }
             while let Some(name) = stack.pop() {
@@ -176,7 +179,7 @@ impl InputGrammar {
                     continue;
                 }
                 if let Some(&root) = by_name.get(&name) {
-                    self.pool.collect_referenced_ids(root, false, &mut stack);
+                    self.pool.collect_referenced_ids(root, false, &mut stack)?;
                 }
             }
             visited
@@ -186,18 +189,16 @@ impl InputGrammar {
             if !used.contains(&v.name) {
                 continue;
             }
-            if !self
-                .extra_roots
-                .iter()
-                .any(|&r| self.pool.rule_is_referenced(r, v.name, false))
-            {
+            if !try_any(&self.extra_roots, |&r| {
+                self.pool.rule_is_referenced(r, v.name, false)
+            })? {
                 continue;
             }
-            let inner_root = match self.pool.node(v.root) {
+            let inner_root = match self.pool.node(v.root)? {
                 Rule::Metadata { rule, .. } => rule,
                 _ => v.root,
             };
-            let matches_empty = match self.pool.node(inner_root) {
+            let matches_empty = match self.pool.node(inner_root)? {
                 Rule::String(s) => self.pool.resolve(s).is_empty(),
                 Rule::Pattern(value, _) => regex_syntax::parse(self.pool.resolve(value))
                     .is_ok_and(|hir| hir.properties().minimum_len() == Some(0)),
@@ -223,10 +224,9 @@ impl InputGrammar {
             self.supertype_names.retain(|&s| s != name);
             self.inline_names.retain(|&s| s != name);
             let pool = &self.pool;
-            self.extra_roots
-                .retain(|&r| !pool.rule_is_referenced(r, name, true));
-            self.external_roots
-                .retain(|&r| !pool.rule_is_referenced(r, name, true));
+            for roots in [&mut self.extra_roots, &mut self.external_roots] {
+                try_retain(roots, |&r| Ok(!pool.rule_is_referenced(r, name, true)?))?;
+            }
             self.precedence_orderings.retain(|o| {
                 !o.iter()
                     .any(|e| matches!(e, PrecedenceEntry::Symbol(s) if *s == name))
@@ -235,12 +235,13 @@ impl InputGrammar {
             // reserved-word context is a meaningful marker that rule bodies
             // may reference by name.
             for set in &mut self.reserved_sets {
-                set.roots
-                    .retain(|&r| !pool.rule_is_referenced(r, name, false));
+                try_retain(&mut set.roots, |&r| {
+                    Ok(!pool.rule_is_referenced(r, name, false)?)
+                })?;
             }
         }
 
-        self
+        Ok(self)
     }
 }
 
@@ -257,7 +258,7 @@ pub(crate) fn parse_grammar(
             .into_iter()
             .try_fold(Vec::<RuleId>::new(), |mut acc, item| {
                 let root = pool.parse_rule(item, false, diagnostics)?;
-                if let Rule::String(s) = pool.node(root)
+                if let Rule::String(s) = pool.node(root)?
                     && pool.resolve(s).is_empty()
                 {
                     Err(ParseGrammarError::InvalidExtra)?;
@@ -341,7 +342,7 @@ pub(crate) fn parse_grammar(
         word_name,
         precedence_orderings,
     }
-    .normalize(diagnostics);
+    .normalize(diagnostics)?;
     Ok(grammar)
 }
 
@@ -398,7 +399,7 @@ impl RulePool {
                     .into_iter()
                     .map(|m| self.parse_rule(m, is_token, diagnostics))
                     .collect::<ParseGrammarResult<Vec<_>>>()?;
-                Ok(self.choice(&members))
+                Ok(self.choice(&members)?)
             }
             RuleJSON::SEQ { members } => {
                 let members = members
@@ -416,7 +417,7 @@ impl RulePool {
                 let content = self.parse_rule(*content, is_token, diagnostics)?;
                 let repeat = self.repeat(content);
                 let blank = self.blank();
-                Ok(self.choice(&[repeat, blank]))
+                Ok(self.choice(&[repeat, blank])?)
             }
             RuleJSON::REPEAT1 { content } => {
                 let content = self.parse_rule(*content, is_token, diagnostics)?;
@@ -512,18 +513,18 @@ mod tests {
         assert_eq!(names, ["file", "statement"]);
 
         // file = repeat(named_symbol "statement")
-        let file_child = grammar.pool.node(grammar.variables[0].root);
+        let file_child = grammar.pool.node(grammar.variables[0].root).unwrap();
         let Rule::Repeat(inner) = file_child else {
             panic!("Expected repeat, got {file_child:#?}");
         };
-        let inner_node = grammar.pool.node(inner);
+        let inner_node = grammar.pool.node(inner).unwrap();
         let Rule::NamedSymbol(name) = inner_node else {
             panic!("Expected named symbol, got {inner_node:#?}");
         };
         assert_eq!(grammar.pool.resolve(name), "statement");
 
         // statement = string "foo"
-        let statement_child = grammar.pool.node(grammar.variables[1].root);
+        let statement_child = grammar.pool.node(grammar.variables[1].root).unwrap();
         let Rule::String(value) = statement_child else {
             panic!("Expected string, got {statement_child:#?}");
         };

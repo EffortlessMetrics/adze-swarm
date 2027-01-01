@@ -2,6 +2,8 @@
 
 use std::hash::{Hash, Hasher};
 
+use super::lookup::{InternalResult, Lookup};
+
 /// A set of small numbers, one bit for each.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BitVec {
@@ -112,6 +114,54 @@ impl Ord for BitVec {
 impl PartialOrd for BitVec {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+/// A table of bits. Each row starts with a new word, so rows can be combined a
+/// word at a time.
+pub(crate) struct BitMatrix {
+    row_words: usize,
+    words: Vec<u64>,
+}
+
+impl BitMatrix {
+    pub(crate) fn new(rows: usize, columns: usize) -> Self {
+        let row_words = columns.div_ceil(64);
+        Self {
+            row_words,
+            words: vec![0; rows * row_words],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn row(&self, row: usize) -> InternalResult<&[u64]> {
+        let start = row * self.row_words;
+        self.words
+            .part(start..start + self.row_words, "word of a bit table")
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, row: usize, column: usize) -> InternalResult<()> {
+        self.insert_all(row, &[column])
+    }
+
+    /// Set the bits of these columns in one row.
+    #[inline]
+    pub(crate) fn insert_all(&mut self, row: usize, columns: &[usize]) -> InternalResult<()> {
+        let start = row * self.row_words;
+        let row = self
+            .words
+            .part_mut(start..start + self.row_words, "word of a bit table")?;
+        for column in columns {
+            *row.at_mut(column / 64, "column of a bit table")? |= 1 << (column % 64);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, row: usize, column: usize) -> InternalResult<bool> {
+        let word = self.row(row)?.at(column / 64, "column of a bit table")?;
+        Ok(word >> (column % 64) & 1 != 0)
     }
 }
 

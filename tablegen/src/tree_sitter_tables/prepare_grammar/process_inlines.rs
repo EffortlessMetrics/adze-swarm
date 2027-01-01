@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::tree_sitter_tables::{
     grammars::{InlinedProductionMap, InputGrammar, Production, ProductionStep, ProductionStore},
+    lookup::{InternalError, InternalResult, Lookup},
     prepare_grammar::extract_tokens::ExtractedGrammarMeta,
     rules::{Precedence, Symbol, SymbolType},
 };
@@ -27,7 +28,7 @@ struct ScratchProd {
 impl InlineBuilder<'_> {
     /// Returns the inline map along with the ids of productions whose every expansion
     /// was dropped.
-    fn build(mut self) -> (InlinedProductionMap, FxHashSet<u32>) {
+    fn build(mut self) -> InternalResult<(InlinedProductionMap, FxHashSet<u32>)> {
         let mut dead = FxHashSet::default();
         let mut worklist = Vec::new();
         for prod_id in 0..self.first_inlined {
@@ -35,14 +36,15 @@ impl InlineBuilder<'_> {
             worklist.push((prod_id, 0u32));
             while !worklist.is_empty() {
                 let mut i = 0;
-                while i < worklist.len() {
-                    let (prod_id, step_index) = worklist[i];
-                    if let Some(step) = self.production_step_for_id(prod_id, step_index) {
+                while let Some(entry) = worklist.get_mut(i) {
+                    let (prod_id, step_index) = *entry;
+                    let steps = self.out.steps_of(self.production(prod_id)?)?;
+                    if let Some(step) = steps.get(step_index as usize) {
                         if self.inline.contains(&step.symbol()) {
-                            let ids = self.inline_production_at_step(prod_id, step_index);
+                            let ids = self.inline_production_at_step(prod_id, step_index)?;
                             worklist.splice(i..=i, ids.into_iter().map(|id| (id, step_index)));
                         } else {
-                            worklist[i].1 += 1;
+                            entry.1 += 1;
                             i += 1;
                         }
                     } else {
@@ -56,46 +58,51 @@ impl InlineBuilder<'_> {
             }
         }
 
-        (InlinedProductionMap { map: self.map }, dead)
+        Ok((InlinedProductionMap { map: self.map }, dead))
     }
 
     /// Expand inlining at one step of one production, dedup, and store the results
-    fn inline_production_at_step(&mut self, prod_id: u32, step_index: u32) -> Vec<u32> {
+    fn inline_production_at_step(
+        &mut self,
+        prod_id: u32,
+        step_index: u32,
+    ) -> InternalResult<Vec<u32>> {
         if let Some(ids) = self.map.get(&(prod_id, step_index)) {
-            return ids.clone();
+            return Ok(ids.clone());
         }
 
         let si = step_index as usize;
-        let src = self.out.productions[prod_id as usize];
+        let src = self.production(prod_id)?;
         let mut scratch = vec![ScratchProd {
-            steps: self.out.steps[src.step_range()].to_vec(),
+            steps: self.out.steps_of(src)?.to_vec(),
             dynamic_precedence: src.dynamic_precedence,
             requires_eof_lookahead: src.requires_eof_lookahead,
         }];
         let mut i = 0;
-        while i < scratch.len() {
-            let symbol = match scratch[i].steps.get(si) {
-                Some(s) if self.inline.contains(&s.symbol()) => s.symbol(),
+        while let Some(production) = scratch.get_mut(i) {
+            let removed_step = match production.steps.get(si) {
+                Some(step) if self.inline.contains(&step.symbol()) => *step,
                 _ => {
                     i += 1;
                     continue;
                 }
             };
 
-            let removed_prod = std::mem::take(&mut scratch[i]);
-            let removed_step = removed_prod.steps[si];
-            let (v_start, v_end) = self.out.var_prods[symbol.index as usize];
-            let replacements = (v_start..v_end)
-                .filter_map(|p_idx| {
-                    let p = self.out.productions[p_idx as usize];
-                    if p.requires_eof_lookahead && si + 1 < removed_prod.steps.len() {
-                        return None;
-                    }
+            let removed_prod = std::mem::take(production);
+            let variable = removed_step.symbol().index;
+            let range = *self.out.var_prods.at(variable, "rule")?;
+            let replacements = self
+                .out
+                .productions_in(range)?
+                .iter()
+                .filter(|p| !p.requires_eof_lookahead || si + 1 == removed_prod.steps.len())
+                .map(|p| {
                     let mut production = removed_prod.clone();
-                    production
+                    let steps = self.out.steps_of(p)?;
+                    production.steps.splice(si..=si, steps.iter().copied());
+                    let inserted = production
                         .steps
-                        .splice(si..=si, self.out.steps[p.step_range()].iter().copied());
-                    let inserted = &mut production.steps[si..si + p.steps_len as usize];
+                        .part_mut(si..si + steps.len(), "step of a production")?;
                     if let Some(removed_alias) = removed_step.alias() {
                         for step in inserted.iter_mut() {
                             step.set_alias(Some(removed_alias));
@@ -118,9 +125,9 @@ impl InlineBuilder<'_> {
                         production.dynamic_precedence = p.dynamic_precedence;
                     }
                     production.requires_eof_lookahead |= p.requires_eof_lookahead;
-                    Some(production)
+                    Ok(production)
                 })
-                .collect::<Vec<_>>();
+                .collect::<InternalResult<Vec<_>>>()?;
             scratch.splice(i..=i, replacements);
         }
 
@@ -131,34 +138,38 @@ impl InlineBuilder<'_> {
             sp.requires_eof_lookahead.hash(&mut hasher);
             sp.steps.hash(&mut hasher);
             let candidates = self.memo.entry(hasher.finish()).or_default();
-            let existing = candidates.iter().copied().find(|&id| {
-                let p = self.out.productions[id as usize];
-                p.dynamic_precedence == sp.dynamic_precedence
+            let mut existing = None;
+            for &id in candidates.iter() {
+                let p = self.out.productions.at(id, "production")?;
+                if p.dynamic_precedence == sp.dynamic_precedence
                     && p.requires_eof_lookahead == sp.requires_eof_lookahead
-                    && self.out.steps[p.step_range()] == sp.steps
-            });
+                    && self.out.steps_of(p)? == sp.steps
+                {
+                    existing = Some(id);
+                    break;
+                }
+            }
             result.push(existing.unwrap_or_else(|| {
                 let steps_start = self.out.steps.len() as u32;
                 self.out.steps.extend_from_slice(&sp.steps);
+                let id = self.out.productions.len() as u32;
                 self.out.productions.push(Production {
                     steps_start,
                     steps_len: sp.steps.len() as u32,
                     dynamic_precedence: sp.dynamic_precedence,
                     requires_eof_lookahead: sp.requires_eof_lookahead,
                 });
-                let id = (self.out.productions.len() - 1) as u32;
                 candidates.push(id);
                 id
             }));
         }
 
         self.map.insert((prod_id, step_index), result.clone());
-        result
+        Ok(result)
     }
 
-    fn production_step_for_id(&self, prod_id: u32, step: u32) -> Option<ProductionStep> {
-        let p = self.out.productions[prod_id as usize];
-        (step < p.steps_len).then(|| self.out.steps[(p.steps_start + step) as usize])
+    fn production(&self, id: u32) -> InternalResult<&Production> {
+        self.out.productions.at(id, "production")
     }
 }
 
@@ -174,6 +185,8 @@ pub(crate) enum ProcessInlinesError {
     FirstRule(String),
     #[error("Rule `{0}` has no reachable productions after inlining")]
     NoReachableProductions(String),
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 pub(super) fn process_inlines(
@@ -188,16 +201,22 @@ pub(super) fn process_inlines(
         match symbol.kind {
             SymbolType::External => Err(ProcessInlinesError::ExternalToken(
                 g.pool
-                    .resolve(meta.external_tokens[symbol.index as usize].name)
+                    .resolve(
+                        meta.external_tokens
+                            .at(symbol.index, "external token")?
+                            .name,
+                    )
                     .to_string(),
             ))?,
             SymbolType::Terminal => Err(ProcessInlinesError::Token(
                 g.pool
-                    .resolve(meta.lexical_variables[symbol.index as usize].name)
+                    .resolve(meta.lexical_variables.at(symbol.index, "token")?.name)
                     .to_string(),
             ))?,
             SymbolType::NonTerminal if symbol.index == 0 => Err(ProcessInlinesError::FirstRule(
-                g.pool.resolve(g.variables[0].name).to_string(),
+                g.pool
+                    .resolve(g.variables.at(symbol.index, "rule")?.name)
+                    .to_string(),
             ))?,
             _ => {}
         }
@@ -210,17 +229,17 @@ pub(super) fn process_inlines(
         map: FxHashMap::default(),
         memo: FxHashMap::default(),
     }
-    .build();
+    .build()?;
 
     if !dead.is_empty() {
-        for (i, &(p_start, p_end)) in out.var_prods.iter().enumerate() {
+        for (i, (v, &(p_start, p_end))) in g.variables.iter().zip(&out.var_prods).enumerate() {
             if p_start == p_end || !(p_start..p_end).all(|p| dead.contains(&p)) {
                 continue;
             }
             let symbol = Symbol::non_terminal(i);
             if i == 0 || out.steps.iter().any(|s| s.symbol() == symbol) {
                 Err(ProcessInlinesError::NoReachableProductions(
-                    g.pool.resolve(g.variables[i].name).to_string(),
+                    g.pool.resolve(v.name).to_string(),
                 ))?;
             }
         }

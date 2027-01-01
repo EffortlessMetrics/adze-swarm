@@ -3,7 +3,9 @@ use std::cmp::Ordering;
 use rustc_hash::FxHashSet;
 
 use crate::tree_sitter_tables::{
-    grammars::LexicalGrammar,
+    bitvec::BitMatrix,
+    grammars::{LexicalGrammar, LexicalVariable},
+    lookup::{InternalError, InternalResult, Lookup},
     nfa::{CharacterSet, NfaCursor, NfaTransition},
     rules::TokenSet,
 };
@@ -50,13 +52,11 @@ pub(crate) struct TokenConflictMap {
     status_matrix: Vec<TokenConflictStatus>,
     #[cfg(test)]
     starting_chars_by_index: Vec<CharacterSet>,
-    /// Per-row bitsets for fast batch conflict checks.
-    /// Row `i` spans `[i * row_words .. (i+1) * row_words]`.
-    /// Bit `j` is set iff [`does_conflict(i, j)`](Self::does_conflict) || [`does_match_prefix(i, j)`](Self::does_match_prefix).
-    pub(crate) conflict_or_prefix_bits: Vec<u64>,
-    /// Bit `j` is set iff [`does_overlap(i, j)`](Self::does_overlap) || [`does_overlap(j, i)`](Self::does_overlap).
-    pub(crate) overlap_either_bits: Vec<u64>,
-    pub(crate) row_words: usize,
+    /// Bits for fast batch conflict checks.
+    /// Bit `(i, j)` is set iff [`does_conflict(i, j)`](Self::does_conflict) || [`does_match_prefix(i, j)`](Self::does_match_prefix).
+    pub(crate) conflict_or_prefix: BitMatrix,
+    /// Bit `(i, j)` is set iff [`does_overlap(i, j)`](Self::does_overlap) || [`does_overlap(j, i)`](Self::does_overlap).
+    pub(crate) overlap_either: BitMatrix,
 }
 
 impl TokenConflictMap {
@@ -66,11 +66,13 @@ impl TokenConflictMap {
     ///
     /// This analyzes the possible kinds of overlap between each pair of tokens and stores
     /// them in a matrix.
-    #[must_use]
-    pub(crate) fn new(grammar: &LexicalGrammar, following_tokens: &[TokenSet]) -> Self {
-        let mut cursor = NfaCursor::new(&grammar.nfa, Vec::new());
-        let starting_chars = get_starting_chars(&mut cursor, grammar);
-        let following_chars = get_following_chars(&starting_chars, following_tokens);
+    pub(crate) fn new(
+        grammar: &LexicalGrammar,
+        following_tokens: &[TokenSet],
+    ) -> InternalResult<Self> {
+        let mut cursor = NfaCursor::new(&grammar.nfa);
+        let starting_chars = get_starting_chars(&mut cursor, grammar)?;
+        let following_chars = get_following_chars(&starting_chars, following_tokens)?;
 
         // Pre-compute O(1) lookup: NFA state ID->owning variable index.
         // Replaces repeated O(log n) binary searches in compute_conflict_status.
@@ -79,24 +81,40 @@ impl TokenConflictMap {
             .collect::<Vec<usize>>();
 
         let n = grammar.variables.len();
-        let mut status_matrix = vec![TokenConflictStatus::empty(); n * n];
-        for i in 0..grammar.variables.len() {
-            for j in 0..i {
-                let status = compute_conflict_status(
-                    &mut cursor,
-                    grammar,
-                    &following_chars,
-                    &nfa_state_to_var,
-                    i,
-                    j,
-                );
-                status_matrix[matrix_index(n, i, j)] = status.0;
-                status_matrix[matrix_index(n, j, i)] = status.1;
+        let mut result = Self {
+            n,
+            status_matrix: vec![TokenConflictStatus::empty(); n * n],
+            #[cfg(test)]
+            starting_chars_by_index: starting_chars,
+            conflict_or_prefix: BitMatrix::new(n, n),
+            overlap_either: BitMatrix::new(n, n),
+        };
+        let tokens = grammar
+            .variables
+            .iter()
+            .zip(&following_chars)
+            .enumerate()
+            .map(|(index, (variable, following_chars))| ComparedToken {
+                index,
+                variable,
+                following_chars,
+            })
+            .collect::<Vec<_>>();
+        if tokens.len() != n {
+            return Err(InternalError::Broken(
+                "a token has no list of tokens after it",
+            ));
+        }
+        for left in &tokens {
+            for right in tokens.iter().take(left.index) {
+                let status =
+                    compute_conflict_status(&mut cursor, grammar, &nfa_state_to_var, left, right)?;
+                result.set_status(left.index, right.index, status.0)?;
+                result.set_status(right.index, left.index, status.1)?;
             }
         }
 
         // Precompute per-row bitsets for vectorized check_token_conflicts.
-        let row_words = n.div_ceil(64);
         let conflict_mask = TokenConflictStatus::DOES_MATCH_VALID_CONT
             | TokenConflictStatus::DOES_MATCH_SEPARATORS
             | TokenConflictStatus::MATCHES_SAME_STRING
@@ -106,116 +124,116 @@ impl TokenConflictMap {
             | TokenConflictStatus::MATCHES_SAME_STRING
             | TokenConflictStatus::DOES_MATCH_CONTINUATION;
 
-        let mut conflict_or_prefix_bits = vec![0u64; n * row_words];
-        let mut overlap_either_bits = vec![0u64; n * row_words];
         for i in 0..n {
-            let row_base = i * row_words;
             for j in 0..n {
-                let entry_ij = status_matrix[matrix_index(n, i, j)];
+                let entry_ij = result.status(i, j)?;
                 if entry_ij.intersects(conflict_mask) {
-                    conflict_or_prefix_bits[row_base + j / 64] |= 1u64 << (j % 64);
+                    result.conflict_or_prefix.insert(i, j)?;
                 }
-                let entry_ji = status_matrix[matrix_index(n, j, i)];
+                let entry_ji = result.status(j, i)?;
                 if entry_ij.intersects(overlap_mask) || entry_ji.intersects(overlap_mask) {
-                    overlap_either_bits[row_base + j / 64] |= 1u64 << (j % 64);
+                    result.overlap_either.insert(i, j)?;
                 }
             }
         }
+        Ok(result)
+    }
 
-        Self {
-            n,
-            status_matrix,
-            #[cfg(test)]
-            starting_chars_by_index: starting_chars,
-            conflict_or_prefix_bits,
-            overlap_either_bits,
-            row_words,
-        }
+    /// What is known about token `i` beside token `j`.
+    #[inline]
+    fn status(&self, i: usize, j: usize) -> InternalResult<TokenConflictStatus> {
+        self.status_matrix
+            .at(self.n * i + j, "pair of tokens")
+            .copied()
+    }
+
+    fn set_status(
+        &mut self,
+        i: usize,
+        j: usize,
+        status: TokenConflictStatus,
+    ) -> InternalResult<()> {
+        *self
+            .status_matrix
+            .at_mut(self.n * i + j, "pair of tokens")? = status;
+        Ok(())
     }
 
     /// Does token `i` match any strings that token `j` also matches, such that token `i`
     /// is preferred over token `j`?
-    #[must_use]
-    pub(crate) fn has_same_conflict_status(&self, a: usize, b: usize, other: usize) -> bool {
-        let left = &self.status_matrix[matrix_index(self.n, a, other)];
-        let right = &self.status_matrix[matrix_index(self.n, b, other)];
-        left == right
+    pub(crate) fn has_same_conflict_status(
+        &self,
+        a: usize,
+        b: usize,
+        other: usize,
+    ) -> InternalResult<bool> {
+        Ok(self.status(a, other)? == self.status(b, other)?)
     }
 
     /// Does token `i` match any strings that token `j` does *not* match?
-    #[must_use]
-    pub(crate) fn does_match_different_string(&self, i: usize, j: usize) -> bool {
-        self.status_matrix[matrix_index(self.n, i, j)]
-            .contains(TokenConflictStatus::MATCHES_DIFFERENT_STRING)
+    pub(crate) fn does_match_different_string(&self, i: usize, j: usize) -> InternalResult<bool> {
+        let status = self.status(i, j)?;
+        Ok(status.contains(TokenConflictStatus::MATCHES_DIFFERENT_STRING))
     }
 
     /// Does token `i` match any strings that token `j` also matches, where
     /// token `i` is preferred over token `j`?
-    #[inline]
-    #[must_use]
-    pub(crate) fn does_match_same_string(&self, i: usize, j: usize) -> bool {
-        self.status_matrix[matrix_index(self.n, i, j)]
-            .contains(TokenConflictStatus::MATCHES_SAME_STRING)
+    pub(crate) fn does_match_same_string(&self, i: usize, j: usize) -> InternalResult<bool> {
+        let status = self.status(i, j)?;
+        Ok(status.contains(TokenConflictStatus::MATCHES_SAME_STRING))
     }
 
     #[inline]
-    #[must_use]
-    pub(crate) fn does_conflict(&self, i: usize, j: usize) -> bool {
+    pub(crate) fn does_conflict(&self, i: usize, j: usize) -> InternalResult<bool> {
         debug_assert!(i < self.n && j < self.n, "token indices out of bounds");
-        let entry = self.status_matrix[matrix_index(self.n, i, j)];
-        entry.intersects(
+        Ok(self.status(i, j)?.intersects(
             TokenConflictStatus::DOES_MATCH_VALID_CONT
                 | TokenConflictStatus::DOES_MATCH_SEPARATORS
                 | TokenConflictStatus::MATCHES_SAME_STRING,
-        )
+        ))
     }
 
     /// Does token `i` match any strings that are *prefixes* of strings matched by `j`?
-    #[inline]
-    #[must_use]
     #[allow(dead_code)]
-    pub(crate) fn does_match_prefix(&self, i: usize, j: usize) -> bool {
-        self.status_matrix[matrix_index(self.n, i, j)].contains(TokenConflictStatus::MATCHES_PREFIX)
+    pub(crate) fn does_match_prefix(&self, i: usize, j: usize) -> InternalResult<bool> {
+        let status = self.status(i, j)?;
+        Ok(status.contains(TokenConflictStatus::MATCHES_PREFIX))
     }
 
-    #[must_use]
-    pub(crate) fn does_match_shorter_or_longer(&self, i: usize, j: usize) -> bool {
-        let entry = self.status_matrix[matrix_index(self.n, i, j)];
-        let reverse_entry = self.status_matrix[matrix_index(self.n, j, i)];
-        entry.intersects(
+    pub(crate) fn does_match_shorter_or_longer(&self, i: usize, j: usize) -> InternalResult<bool> {
+        let entry = self.status(i, j)?;
+        let reverse_entry = self.status(j, i)?;
+        Ok(entry.intersects(
             TokenConflictStatus::DOES_MATCH_VALID_CONT | TokenConflictStatus::DOES_MATCH_SEPARATORS,
-        ) && !reverse_entry.contains(TokenConflictStatus::DOES_MATCH_SEPARATORS)
+        ) && !reverse_entry.contains(TokenConflictStatus::DOES_MATCH_SEPARATORS))
     }
 
     #[inline]
-    #[must_use]
-    pub(crate) fn does_overlap(&self, i: usize, j: usize) -> bool {
-        self.status_matrix[matrix_index(self.n, i, j)].intersects(
+    pub(crate) fn does_overlap(&self, i: usize, j: usize) -> InternalResult<bool> {
+        Ok(self.status(i, j)?.intersects(
             TokenConflictStatus::DOES_MATCH_SEPARATORS
                 | TokenConflictStatus::MATCHES_PREFIX
                 | TokenConflictStatus::MATCHES_SAME_STRING
                 | TokenConflictStatus::DOES_MATCH_CONTINUATION,
-        )
+        ))
     }
 
-    #[must_use]
     pub(crate) fn prefer_token(
         grammar: &LexicalGrammar,
         left: (i32, usize),
         right: (i32, usize),
-    ) -> bool {
-        match left.0.cmp(&right.0) {
+    ) -> InternalResult<bool> {
+        let order = left.0.cmp(&right.0);
+        if order.is_ne() {
+            return Ok(order.is_gt());
+        }
+        let left_precedence = grammar.variable(left.1)?.implicit_precedence;
+        let right_precedence = grammar.variable(right.1)?.implicit_precedence;
+        Ok(match left_precedence.cmp(&right_precedence) {
             Ordering::Less => false,
             Ordering::Greater => true,
-            Ordering::Equal => match grammar.variables[left.1]
-                .implicit_precedence
-                .cmp(&grammar.variables[right.1].implicit_precedence)
-            {
-                Ordering::Less => false,
-                Ordering::Greater => true,
-                Ordering::Equal => left.1 < right.1,
-            },
-        }
+            Ordering::Equal => left.1 < right.1,
+        })
     }
 
     #[must_use]
@@ -245,38 +263,36 @@ impl TokenConflictMap {
     }
 }
 
-#[inline]
-const fn matrix_index(variable_count: usize, i: usize, j: usize) -> usize {
-    variable_count * i + j
-}
-
-fn get_starting_chars(cursor: &mut NfaCursor, grammar: &LexicalGrammar) -> Vec<CharacterSet> {
+fn get_starting_chars(
+    cursor: &mut NfaCursor,
+    grammar: &LexicalGrammar,
+) -> InternalResult<Vec<CharacterSet>> {
     let mut result = Vec::with_capacity(grammar.variables.len());
     for variable in &grammar.variables {
-        cursor.reset(vec![variable.start_state]);
+        cursor.reset(vec![variable.start_state])?;
         let mut all_chars = CharacterSet::empty();
         for (chars, _) in cursor.transition_chars() {
             all_chars = all_chars.add(chars);
         }
         result.push(all_chars);
     }
-    result
+    Ok(result)
 }
 
 fn get_following_chars(
     starting_chars: &[CharacterSet],
     following_tokens: &[TokenSet],
-) -> Vec<CharacterSet> {
+) -> InternalResult<Vec<CharacterSet>> {
     following_tokens
         .iter()
         .map(|following_tokens| {
             let mut chars = CharacterSet::empty();
             for token in following_tokens.iter() {
                 if token.is_terminal() {
-                    chars = chars.add(&starting_chars[token.index as usize]);
+                    chars = chars.add(starting_chars.at(token.index, "token")?);
                 }
             }
-            chars
+            Ok(chars)
         })
         .collect()
 }
@@ -297,31 +313,43 @@ fn hash_state_set(states: &[u32]) -> u64 {
     h.finish()
 }
 
+/// One of the two tokens that `compute_conflict_status` compares.
+struct ComparedToken<'a> {
+    index: usize,
+    variable: &'a LexicalVariable,
+    following_chars: &'a CharacterSet,
+}
+
 fn compute_conflict_status(
     cursor: &mut NfaCursor,
     grammar: &LexicalGrammar,
-    following_chars: &[CharacterSet],
     nfa_state_to_var: &[usize],
-    i: usize,
-    j: usize,
-) -> (TokenConflictStatus, TokenConflictStatus) {
+    left: &ComparedToken,
+    right: &ComparedToken,
+) -> InternalResult<(TokenConflictStatus, TokenConflictStatus)> {
+    let i = left.index;
+    let variable_of_state = |state_id: u32| nfa_state_to_var.at(state_id, "lexer state").copied();
     let mut visited_state_sets = FxHashSet::<u64>::default();
     let mut state_set_queue = Vec::with_capacity(4);
-    state_set_queue.push(vec![
-        grammar.variables[i].start_state,
-        grammar.variables[j].start_state,
-    ]);
+    state_set_queue.push(vec![left.variable.start_state, right.variable.start_state]);
     let mut result = (TokenConflictStatus::empty(), TokenConflictStatus::empty());
 
     while let Some(state_set) = state_set_queue.pop() {
         // If only one of the two tokens could possibly match from this state, then
         // there is no reason to analyze any of its successors. Just record the fact
         // that the token matches a string that the other token does not match.
-        let first_live_variable_index = nfa_state_to_var[state_set[0] as usize];
-        if state_set
-            .iter()
-            .all(|&s| nfa_state_to_var[s as usize] == first_live_variable_index)
-        {
+        let Some((&first_state, other_states)) = state_set.split_first() else {
+            return Err(InternalError::Broken("a lexer transition leads nowhere"));
+        };
+        let first_live_variable_index = variable_of_state(first_state)?;
+        let mut only_one_is_live = true;
+        for &state in other_states {
+            if variable_of_state(state)? != first_live_variable_index {
+                only_one_is_live = false;
+                break;
+            }
+        }
+        if only_one_is_live {
             if first_live_variable_index == i {
                 result
                     .0
@@ -335,7 +363,7 @@ fn compute_conflict_status(
         }
 
         // Don't pursue states where there's no potential for conflict.
-        cursor.reset(state_set);
+        cursor.reset(state_set)?;
 
         // Compute lazily: most BFS states have no completions, so
         // `within_separator` is never needed in those iterations.
@@ -367,7 +395,7 @@ fn compute_conflict_status(
                     grammar,
                     (prev_precedence, prev_id),
                     (precedence, id),
-                ) {
+                )? {
                     preferred_id = prev_id;
                 } else {
                     preferred_id = id;
@@ -396,7 +424,7 @@ fn compute_conflict_status(
                 let mut successor_contains_completed_id = false;
                 let mut prev_var = None;
                 for &state_id in &transition.states {
-                    let var_id = nfa_state_to_var[state_id as usize];
+                    let var_id = variable_of_state(state_id)?;
                     if prev_var == Some(var_id) {
                         continue;
                     }
@@ -423,14 +451,14 @@ fn compute_conflict_status(
                             result
                                 .0
                                 .insert(TokenConflictStatus::DOES_MATCH_CONTINUATION);
-                            if transition.characters.does_intersect(&following_chars[j]) {
+                            if transition.characters.does_intersect(right.following_chars) {
                                 result.0.insert(TokenConflictStatus::DOES_MATCH_VALID_CONT);
                             }
                         } else {
                             result
                                 .1
                                 .insert(TokenConflictStatus::DOES_MATCH_CONTINUATION);
-                            if transition.characters.does_intersect(&following_chars[i]) {
+                            if transition.characters.does_intersect(left.following_chars) {
                                 result.1.insert(TokenConflictStatus::DOES_MATCH_VALID_CONT);
                             }
                         }
@@ -447,7 +475,7 @@ fn compute_conflict_status(
             }
         }
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -485,7 +513,8 @@ mod tests {
         ];
         let grammar = expand_tokens(&mut pool, &vars, &[]).unwrap();
 
-        let token_map = TokenConflictMap::new(&grammar, &Vec::new());
+        let token_map =
+            TokenConflictMap::new(&grammar, &[TokenSet::new(), TokenSet::new()]).unwrap();
 
         assert_eq!(
             token_map.starting_chars_by_index[0],
@@ -537,30 +566,45 @@ mod tests {
         let token_map = TokenConflictMap::new(
             &grammar,
             &[
-                std::iter::once(&Symbol::terminal(var("identifier")))
-                    .copied()
-                    .collect(),
-                std::iter::once(&Symbol::terminal(var("in")))
-                    .copied()
-                    .collect(),
-                std::iter::once(&Symbol::terminal(var("identifier")))
-                    .copied()
-                    .collect(),
+                TokenSet::from_tokens([Symbol::terminal(var("identifier"))]).unwrap(),
+                TokenSet::from_tokens([Symbol::terminal(var("in"))]).unwrap(),
+                TokenSet::from_tokens([Symbol::terminal(var("identifier"))]).unwrap(),
             ],
-        );
+        )
+        .unwrap();
 
         // Given the string "in", the `in` token is preferrred over the `identifier` token
-        assert!(token_map.does_match_same_string(var("in"), var("identifier")));
-        assert!(!token_map.does_match_same_string(var("identifier"), var("in")));
+        assert!(
+            token_map
+                .does_match_same_string(var("in"), var("identifier"))
+                .unwrap()
+        );
+        assert!(
+            !token_map
+                .does_match_same_string(var("identifier"), var("in"))
+                .unwrap()
+        );
 
         // Depending on what character follows, the string "in" may be treated as part of an
         // `identifier` token
-        assert!(token_map.does_conflict(var("identifier"), var("in")));
+        assert!(
+            token_map
+                .does_conflict(var("identifier"), var("in"))
+                .unwrap()
+        );
 
         // Depending on what character follows, the string "instanceof" may be treated as part
         // of an `identifier` token
-        assert!(token_map.does_conflict(var("identifier"), var("instanceof")));
-        assert!(token_map.does_conflict(var("instanceof"), var("in")));
+        assert!(
+            token_map
+                .does_conflict(var("identifier"), var("instanceof"))
+                .unwrap()
+        );
+        assert!(
+            token_map
+                .does_conflict(var("instanceof"), var("in"))
+                .unwrap()
+        );
     }
 
     #[test]
@@ -595,10 +639,10 @@ mod tests {
 
         let var = |name| index_of_var(&pool, &grammar, name);
 
-        let token_map = TokenConflictMap::new(&grammar, &vec![TokenSet::new(); 4]);
+        let token_map = TokenConflictMap::new(&grammar, &vec![TokenSet::new(); 4]).unwrap();
 
-        assert!(token_map.does_conflict(var("newline"), var("x")));
-        assert!(!token_map.does_conflict(var("x"), var("newline")));
+        assert!(token_map.does_conflict(var("newline"), var("x")).unwrap());
+        assert!(!token_map.does_conflict(var("x"), var("newline")).unwrap());
     }
 
     #[test]
@@ -634,10 +678,18 @@ mod tests {
 
         let var = |name| index_of_var(&pool, &grammar, name);
 
-        let token_map = TokenConflictMap::new(&grammar, &vec![TokenSet::new(); 4]);
+        let token_map = TokenConflictMap::new(&grammar, &vec![TokenSet::new(); 4]).unwrap();
 
-        assert!(token_map.does_match_shorter_or_longer(var("anything"), var("x")));
-        assert!(!token_map.does_match_shorter_or_longer(var("x"), var("anything")));
+        assert!(
+            token_map
+                .does_match_shorter_or_longer(var("anything"), var("x"))
+                .unwrap()
+        );
+        assert!(
+            !token_map
+                .does_match_shorter_or_longer(var("x"), var("anything"))
+                .unwrap()
+        );
     }
 
     fn index_of_var(pool: &RulePool, grammar: &LexicalGrammar, name: &str) -> usize {

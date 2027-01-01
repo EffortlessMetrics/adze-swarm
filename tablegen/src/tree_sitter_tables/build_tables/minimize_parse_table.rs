@@ -4,8 +4,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::token_conflicts::TokenConflictMap;
 use crate::tree_sitter_tables::{
+    bitvec::BitMatrix,
     dedup::split_state_id_groups,
     grammars::{LexicalGrammar, SyntaxGrammar, VariableType},
+    lookup::{InternalError, InternalResult, Lookup, try_any},
     rules::{AliasMap, Symbol, SymbolType, TokenSet},
     tables::{
         ActionList, ActionListId, GotoAction, ParseAction, ParseState, ParseStateId, ParseTable,
@@ -77,7 +79,7 @@ pub(crate) fn minimize_parse_table(
     simple_aliases: &AliasMap,
     token_conflict_map: &TokenConflictMap,
     keywords: &TokenSet,
-) {
+) -> InternalResult<()> {
     let mut minimizer = Minimizer {
         parse_table,
         syntax_grammar,
@@ -90,39 +92,22 @@ pub(crate) fn minimize_parse_table(
             .any(|set| !set.is_empty()),
         simple_aliases,
     };
-    minimizer.merge_compatible_states();
-    minimizer.remove_unit_reductions();
-    minimizer.remove_unused_states();
-    minimizer.reorder_states_by_descending_size();
+    minimizer.merge_compatible_states()?;
+    minimizer.remove_unit_reductions()?;
+    minimizer.remove_unused_states()?;
+    minimizer.reorder_states_by_descending_size()
 }
 
-/// Word-aligned bitsets precomputed for `token_conflicts`, all indexed by terminal
-/// index. `state_terminals` and `conflict_rows` are flattened two dimensional vectors:
-/// row `i` spans `[i * row_words, (i + 1) * row_words)`.
+/// Bits precomputed for `token_conflicts`, all with one column for each terminal.
 struct ConflictBits {
-    row_words: usize,
     /// Per state: which terminals have entries
-    state_terminals: Vec<u64>,
+    state_terminals: BitMatrix,
     /// Per token: which terminals it lexically conflicts with
-    conflict_rows: Vec<u64>,
-    /// The keyword set.
-    keywords: Vec<u64>,
-    /// Tokens that are also external tokens.
-    internal_external: Vec<u64>,
-}
-
-impl ConflictBits {
-    #[inline]
-    fn get_conflict_row(&self, token: usize) -> &[u64] {
-        let base = token * self.row_words;
-        &self.conflict_rows[base..base + self.row_words]
-    }
-
-    #[inline]
-    fn get_state_row(&self, state: usize) -> &[u64] {
-        let base = state * self.row_words;
-        &self.state_terminals[base..base + self.row_words]
-    }
+    conflicts: BitMatrix,
+    /// One row, the keyword set.
+    keywords: BitMatrix,
+    /// One row, the tokens that are also external tokens.
+    internal_external: BitMatrix,
 }
 
 struct Minimizer<'a> {
@@ -136,11 +121,11 @@ struct Minimizer<'a> {
 }
 
 impl Minimizer<'_> {
-    fn remove_unit_reductions(&mut self) {
+    fn remove_unit_reductions(&mut self) -> InternalResult<()> {
         let mut aliased_symbols = FxHashSet::default();
         for i in 0..self.syntax_grammar.variables.len() {
-            for prod_id in self.syntax_grammar.variable_prod_ids(i) {
-                for step in self.syntax_grammar.production(prod_id).steps {
+            for production in self.syntax_grammar.variable_productions(i)? {
+                for step in production?.steps {
                     if step.alias().is_some() {
                         aliased_symbols.insert(step.symbol());
                     }
@@ -156,7 +141,7 @@ impl Minimizer<'_> {
             let mut only_unit_reductions = true;
             let mut unit_reduction_symbol = None;
             for (_, id) in &state.terminal_entries {
-                for action in self.parse_table.action_lists.get(*id) {
+                for action in self.parse_table.action_lists.get(*id)? {
                     match action {
                         ParseAction::ShiftExtra => continue,
                         ParseAction::Reduce {
@@ -168,7 +153,7 @@ impl Minimizer<'_> {
                             && !self.syntax_grammar.supertype_symbols.contains(symbol)
                             && !self.syntax_grammar.extra_symbols.contains(symbol)
                             && !aliased_symbols.contains(symbol)
-                            && self.syntax_grammar.variables[symbol.index as usize].kind
+                            && self.syntax_grammar.variable(symbol.index)?.kind
                                 != VariableType::Named
                             && (unit_reduction_symbol.is_none()
                                 || unit_reduction_symbol == Some(symbol)) =>
@@ -195,37 +180,32 @@ impl Minimizer<'_> {
         }
 
         if unit_reduction_symbols_by_state.is_empty() {
-            return;
+            return Ok(());
         }
 
         let mut action_list_ids = FxHashMap::default();
-        for state_index in 0..self.parse_table.states.len() {
+        let ParseTable {
+            states,
+            action_lists,
+            ..
+        } = &mut *self.parse_table;
+        for state in states {
             let mut done = false;
             while !done {
                 done = true;
-                let ParseTable {
-                    states,
-                    action_lists,
-                    ..
-                } = self.parse_table;
-                let state = &mut states[state_index];
-
                 state.update_nonterminal_references(|other_state_id, state| {
-                    unit_reduction_symbols_by_state.get(&other_state_id).map_or(
-                        other_state_id,
-                        |symbol| {
-                            done = false;
-                            match state.nonterminal_entries.get(symbol) {
-                                Some(GotoAction::Goto(state_id)) => *state_id,
-                                _ => other_state_id,
-                            }
-                        },
-                    )
-                });
+                    let Some(symbol) = unit_reduction_symbols_by_state.get(&other_state_id) else {
+                        return Ok(other_state_id);
+                    };
+                    done = false;
+                    Ok(match state.nonterminal_entries.get(symbol) {
+                        Some(GotoAction::Goto(state_id)) => *state_id,
+                        _ => other_state_id,
+                    })
+                })?;
 
-                for i in 0..state.terminal_entries.len() {
-                    let old_id = state.terminal_entries.get_index(i).unwrap().1;
-                    let mut actions = ActionList::from_slice(action_lists.get(*old_id));
+                for id in state.terminal_entries.values_mut() {
+                    let mut actions = ActionList::from_slice(action_lists.get(*id)?);
                     let mut changed = false;
                     for action in &mut *actions {
                         // A Shift onto a unit-reduction state (one whose only action reduces a
@@ -244,22 +224,22 @@ impl Minimizer<'_> {
                     }
                     if changed {
                         let index = action_lists.intern(&mut action_list_ids, actions);
-                        *state.terminal_entries.get_index_mut(i).unwrap().1 =
-                            ActionListId::new(index, old_id.reusable());
+                        *id = ActionListId::new(index, id.reusable());
                     }
                 }
             }
         }
+        Ok(())
     }
 
-    fn merge_compatible_states(&mut self) {
+    fn merge_compatible_states(&mut self) -> InternalResult<()> {
         let core_count = 1 + self
             .parse_table
             .states
             .iter()
             .map(|state| state.core_id)
             .max()
-            .unwrap();
+            .ok_or(InternalError::Broken("the parser has no states"))?;
 
         // Initially group the states by their parse item set core.
         let mut group_ids_by_state_id = Vec::with_capacity(self.parse_table.states.len());
@@ -268,7 +248,9 @@ impl Minimizer<'_> {
         let mut state_ids_by_group_id = Vec::with_capacity(self.parse_table.states.len());
         state_ids_by_group_id.resize(core_count as usize, Vec::new());
         for (i, state) in self.parse_table.states.iter().enumerate() {
-            state_ids_by_group_id[state.core_id as usize].push(i as u32);
+            state_ids_by_group_id
+                .at_mut(state.core_id, "group of states")?
+                .push(i as u32);
             group_ids_by_state_id.push(state.core_id);
         }
 
@@ -296,52 +278,34 @@ impl Minimizer<'_> {
         //   - per token: which terminal indices it lexically conflicts with
         //   - the keyword set as bits
         let n_terminals = self.lexical_grammar.variables.len();
-        let row_words = n_terminals.div_ceil(64);
-        let set = |bits: &mut [u64], index: usize| bits[index / 64] |= 1 << (index % 64);
-
-        let mut state_terminals = vec![0u64; self.parse_table.states.len() * row_words];
+        let mut bits = ConflictBits {
+            state_terminals: BitMatrix::new(self.parse_table.states.len(), n_terminals),
+            conflicts: BitMatrix::new(n_terminals, n_terminals),
+            keywords: BitMatrix::new(1, n_terminals),
+            internal_external: BitMatrix::new(1, n_terminals),
+        };
         for (s, state) in self.parse_table.states.iter().enumerate() {
-            let base = s * row_words;
-            let row = &mut state_terminals[base..base + row_words];
             for symbol in state.terminal_entries.keys() {
                 if symbol.is_terminal() {
-                    set(row, symbol.index as usize);
+                    bits.state_terminals.insert(s, symbol.index as usize)?;
                 }
             }
         }
-
-        let mut conflict_rows = vec![0u64; n_terminals * row_words];
         for i in 0..n_terminals {
-            let base = i * row_words;
-            let row = &mut conflict_rows[base..base + row_words];
             for j in 0..n_terminals {
-                if self.token_conflict_map.does_conflict(i, j) {
-                    set(row, j);
+                if self.token_conflict_map.does_conflict(i, j)? {
+                    bits.conflicts.insert(i, j)?;
                 }
             }
         }
-
-        let mut keywords = vec![0u64; row_words];
-        for symbol in self.keywords.iter() {
-            if symbol.is_terminal() {
-                set(&mut keywords, symbol.index as usize);
-            }
+        for symbol in self.keywords.terminals() {
+            bits.keywords.insert(0, symbol.index as usize)?;
         }
-
-        let mut internal_external = vec![0u64; row_words];
         for external in &self.syntax_grammar.external_tokens {
             if let Some(token) = external.corresponding_internal_token {
-                set(&mut internal_external, token.index as usize);
+                bits.internal_external.insert(0, token.index as usize)?;
             }
         }
-
-        let bits = ConflictBits {
-            row_words,
-            state_terminals,
-            conflict_rows,
-            keywords,
-            internal_external,
-        };
 
         split_state_id_groups(
             &self.parse_table.states,
@@ -349,7 +313,7 @@ impl Minimizer<'_> {
             &mut group_ids_by_state_id,
             0,
             |left, right, groups| self.states_conflict(left, right, groups, &entry_maps, &bits),
-        );
+        )?;
 
         // Precompute per-state sorted shift actions and nonterminal goto actions.
         // State actions are stable across loop iterations; only group assignments change.
@@ -359,22 +323,17 @@ impl Minimizer<'_> {
             .states
             .iter()
             .map(|state| {
-                let mut shifts = state
-                    .terminal_entries
-                    .iter()
-                    .filter_map(|(sym, entry)| {
-                        let action = self.parse_table.action_lists.get(*entry).last()?;
-                        if let ParseAction::Shift { state: s, .. } = action {
-                            Some((SymbolKey::new(*sym), *s))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<(SymbolKey, ParseStateId)>>();
+                let mut shifts = Vec::<(SymbolKey, ParseStateId)>::new();
+                for (sym, entry) in &state.terminal_entries {
+                    let action = self.parse_table.action_lists.get(*entry)?.last();
+                    if let Some(ParseAction::Shift { state: s, .. }) = action {
+                        shifts.push((SymbolKey::new(*sym), *s));
+                    }
+                }
                 shifts.sort_unstable_by_key(|&(key, _)| key);
-                shifts
+                Ok(shifts)
             })
-            .collect::<Vec<_>>();
+            .collect::<InternalResult<Vec<_>>>()?;
 
         // Store only the symbol index: all nonterminal entries share the same kind,
         // so index alone is sufficient for sorting and comparison.
@@ -401,16 +360,18 @@ impl Minimizer<'_> {
             |left, right, groups| {
                 self.state_successors_differ(left, right, groups, &shift_maps, &nonterminal_maps)
             },
-        ) {}
+        )? {}
 
-        let error_group_index = state_ids_by_group_id
-            .iter()
-            .position(|g| g.contains(&0))
-            .unwrap();
-        let start_group_index = state_ids_by_group_id
-            .iter()
-            .position(|g| g.contains(&1))
-            .unwrap();
+        let group_of = |state: u32| {
+            state_ids_by_group_id
+                .iter()
+                .position(|group| group.contains(&state))
+                .ok_or(InternalError::Broken(
+                    "the parser has no error state or no start state",
+                ))
+        };
+        let error_group_index = group_of(0)?;
+        let start_group_index = group_of(1)?;
         state_ids_by_group_id.swap(error_group_index, 0);
         state_ids_by_group_id.swap(start_group_index, 1);
 
@@ -418,12 +379,16 @@ impl Minimizer<'_> {
         let mut new_states = Vec::with_capacity(state_ids_by_group_id.len());
         for state_ids in &state_ids_by_group_id {
             // Initialize the new state based on the first old state in the group.
-            let mut parse_state = mem::take(&mut self.parse_table.states[state_ids[0] as usize]);
+            let Some((first_state_id, other_state_ids)) = state_ids.split_first() else {
+                return Err(InternalError::Broken("a group of states is empty"));
+            };
+            let old_states = &mut self.parse_table.states;
+            let mut parse_state = mem::take(old_states.at_mut(*first_state_id, "state")?);
 
             // Extend the new state with all of the actions from the other old states
             // in the group.
-            for state_id in &state_ids[1..] {
-                let other_parse_state = mem::take(&mut self.parse_table.states[*state_id as usize]);
+            for state_id in other_state_ids {
+                let other_parse_state = mem::take(old_states.at_mut(*state_id, "state")?);
 
                 parse_state.has_eof_gated_reduce |= other_parse_state.has_eof_gated_reduce;
                 parse_state
@@ -442,14 +407,14 @@ impl Minimizer<'_> {
 
             // Update the new state's outgoing references using the new grouping.
             parse_state.update_nonterminal_references(|state_id, _| {
-                group_ids_by_state_id[state_id as usize]
-            });
+                group_ids_by_state_id.at(state_id, "state").copied()
+            })?;
             new_states.push(parse_state);
         }
 
         self.parse_table.states = new_states;
         self.parse_table
-            .remap_terminal_references(|state_id| group_ids_by_state_id[state_id as usize]);
+            .remap_terminal_references(|id| group_ids_by_state_id.at(id, "state").copied())
     }
 
     /// Whether merging would newly reserve a word that one state accepts as an identifier.
@@ -489,14 +454,14 @@ impl Minimizer<'_> {
         group_ids_by_state_id: &[ParseStateId],
         entry_maps: &[Vec<(SymbolKey, ActionListId)>],
         bits: &ConflictBits,
-    ) -> bool {
+    ) -> InternalResult<bool> {
         if self.has_reserved_words && self.reserved_words_conflict(state1, state2) {
-            return true;
+            return Ok(true);
         }
 
-        let entries1 = &entry_maps[state1.id as usize];
-        let entries2 = &entry_maps[state2.id as usize];
-        merge(entries1, entries2).any(|(key, entry1, entry2)| {
+        let entries1 = entry_maps.at(state1.id, "state")?;
+        let entries2 = entry_maps.at(state2.id, "state")?;
+        try_any(merge(entries1, entries2), |(key, entry1, entry2)| {
             let token = key.symbol();
             match (entry1, entry2) {
                 (Some(entry1), Some(entry2)) => {
@@ -515,20 +480,31 @@ impl Minimizer<'_> {
         group_ids_by_state_id: &[ParseStateId],
         shift_maps: &[Vec<(SymbolKey, ParseStateId)>],
         nonterminal_maps: &[Vec<(NonterminalIndex, GotoAction)>],
-    ) -> bool {
+    ) -> InternalResult<bool> {
         let differ = |state1: ParseStateId, state2: ParseStateId| {
-            group_ids_by_state_id[state1 as usize] != group_ids_by_state_id[state2 as usize]
+            let group1 = group_ids_by_state_id.at(state1, "state")?;
+            let group2 = group_ids_by_state_id.at(state2, "state")?;
+            Ok(group1 != group2)
         };
-        let shifts1 = &shift_maps[state1.id as usize];
-        let shifts2 = &shift_maps[state2.id as usize];
-        let nonterms1 = &nonterminal_maps[state1.id as usize];
-        let nonterms2 = &nonterminal_maps[state2.id as usize];
-        merge(shifts1, shifts2).any(
-            |(_, next1, next2)| matches!((next1, next2), (Some(s1), Some(s2)) if differ(s1, s2)),
-        ) || merge(nonterms1, nonterms2).any(|(_, next1, next2)| match (next1, next2) {
-            (Some(GotoAction::Goto(s1)), Some(GotoAction::Goto(s2))) => differ(s1, s2),
-            (Some(action1), Some(action2)) => action1 != action2,
-            _ => false,
+        let shifts1 = shift_maps.at(state1.id, "state")?;
+        let shifts2 = shift_maps.at(state2.id, "state")?;
+        let shifts_differ = try_any(merge(shifts1, shifts2), |(_, next1, next2)| {
+            match (next1, next2) {
+                (Some(s1), Some(s2)) => differ(s1, s2),
+                _ => Ok(false),
+            }
+        })?;
+        if shifts_differ {
+            return Ok(true);
+        }
+        let nonterms1 = nonterminal_maps.at(state1.id, "state")?;
+        let nonterms2 = nonterminal_maps.at(state2.id, "state")?;
+        try_any(merge(nonterms1, nonterms2), |(_, next1, next2)| {
+            match (next1, next2) {
+                (Some(GotoAction::Goto(s1)), Some(GotoAction::Goto(s2))) => differ(s1, s2),
+                (Some(action1), Some(action2)) => Ok(action1 != action2),
+                _ => Ok(false),
+            }
         })
     }
 
@@ -537,15 +513,15 @@ impl Minimizer<'_> {
         id1: ActionListId,
         id2: ActionListId,
         group_ids_by_state_id: &[ParseStateId],
-    ) -> bool {
+    ) -> InternalResult<bool> {
         // To be compatible, entries need to have the same actions.
         if id1.index() == id2.index() {
-            return false;
+            return Ok(false);
         }
-        let actions1 = self.parse_table.action_lists.get(id1);
-        let actions2 = self.parse_table.action_lists.get(id2);
+        let actions1 = self.parse_table.action_lists.get(id1)?;
+        let actions2 = self.parse_table.action_lists.get(id2)?;
         if actions1.len() != actions2.len() {
-            return true;
+            return Ok(true);
         }
 
         for (action1, action2) in actions1.iter().zip(actions2.iter()) {
@@ -561,19 +537,19 @@ impl Minimizer<'_> {
                 },
             ) = (action1, action2)
             {
-                let group1 = group_ids_by_state_id[*s1 as usize];
-                let group2 = group_ids_by_state_id[*s2 as usize];
+                let group1 = group_ids_by_state_id.at(*s1, "state")?;
+                let group2 = group_ids_by_state_id.at(*s2, "state")?;
                 if group1 == group2 && is_repetition1 == is_repetition2 {
                     continue;
                 }
 
-                return true;
+                return Ok(true);
             } else if action1 != action2 {
-                return true;
+                return Ok(true);
             }
         }
 
-        false
+        Ok(false)
     }
 
     #[inline]
@@ -582,30 +558,30 @@ impl Minimizer<'_> {
         right_state: &ParseState,
         bits: &ConflictBits,
         new_token: Symbol,
-    ) -> bool {
+    ) -> InternalResult<bool> {
         if new_token == Symbol::end_of_nonterminal_extra() {
-            return true;
+            return Ok(true);
         }
 
         // Do not add external tokens; they could conflict lexically with any of the state's
         // existing lookahead tokens.
         if new_token.is_external() {
-            return true;
+            return Ok(true);
         }
 
         if right_state.reserved_words.contains(new_token) {
-            return false;
+            return Ok(false);
         }
 
         // Do not add tokens which are both internal and external. Their validity could
         // influence the behavior of the external scanner. `bits.internal_external` is
         // indexed by terminal index only, so gate on the kind
         if new_token.is_terminal()
-            && bits.internal_external[new_token.index as usize / 64]
-                & (1 << (new_token.index as usize % 64))
-                != 0
+            && bits
+                .internal_external
+                .contains(0, new_token.index as usize)?
         {
-            return true;
+            return Ok(true);
         }
 
         let word_token = self.syntax_grammar.word_token;
@@ -614,10 +590,12 @@ impl Minimizer<'_> {
         // Do not add a token if it conflicts with an existing token. Test the candidate's
         // conflict row against the state's terminal bits, masking out the word/keyword
         // exemptions.
-        let row = bits.get_conflict_row(new_token.index as usize);
-        let right_terminal_bits = bits.get_state_row(right_state.id as usize);
-        for (w, &row_word) in row.iter().enumerate() {
-            let mut candidates = right_terminal_bits[w] & row_word;
+        let conflicts = bits.conflicts.row(new_token.index as usize)?;
+        let right_terminals = bits.state_terminals.row(right_state.id as usize)?;
+        let keywords = bits.keywords.row(0)?;
+        let words = conflicts.iter().zip(right_terminals).zip(keywords);
+        for (w, ((&conflicts, &terminals), &keywords)) in words.enumerate() {
+            let mut candidates = terminals & conflicts;
             if new_token_is_keyword
                 && let Some(word) = word_token
                 && word.is_terminal()
@@ -626,85 +604,89 @@ impl Minimizer<'_> {
                 candidates &= !(1u64 << (word.index as usize % 64));
             }
             if new_token_is_word {
-                candidates &= !bits.keywords[w];
+                candidates &= !keywords;
             }
             if candidates != 0 {
-                return true;
+                return Ok(true);
             }
         }
 
-        false
+        Ok(false)
     }
 
-    fn remove_unused_states(&mut self) {
-        let mut state_usage_map = vec![false; self.parse_table.states.len()];
-
-        state_usage_map[0] = true;
-        state_usage_map[1] = true;
-
-        for state in &self.parse_table.states {
-            for referenced_state in state.referenced_states(&self.parse_table.action_lists) {
-                state_usage_map[referenced_state as usize] = true;
-            }
+    fn remove_unused_states(&mut self) -> InternalResult<()> {
+        let ParseTable {
+            states,
+            action_lists,
+            ..
+        } = &mut *self.parse_table;
+        // States 0 (the error state) and 1 (the start state) are always used.
+        let mut is_used = (0..states.len()).map(|id| id <= 1).collect::<Vec<_>>();
+        for state in states.iter() {
+            state.for_each_referenced_state(action_lists, |referenced_state| {
+                *is_used.at_mut(referenced_state, "state")? = true;
+                Ok(())
+            })?;
         }
-        let mut removed_predecessor_count = 0;
-        let mut state_replacement_map = vec![0; self.parse_table.states.len()];
-        for state_id in 0..self.parse_table.states.len() {
-            state_replacement_map[state_id] = (state_id - removed_predecessor_count) as u32;
-            if !state_usage_map[state_id] {
-                removed_predecessor_count += 1;
-            }
-        }
-        let mut state_id = 0;
-        let mut original_state_id = 0;
-        while state_id < self.parse_table.states.len() {
-            if state_usage_map[original_state_id] {
-                self.parse_table.states[state_id].update_nonterminal_references(
-                    |other_state_id, _| state_replacement_map[other_state_id as usize],
-                );
-                state_id += 1;
-            } else {
-                self.parse_table.states.remove(state_id);
-            }
-            original_state_id += 1;
+        let mut next_id = 0;
+        let new_ids = is_used
+            .iter()
+            .map(|&is_used| {
+                let id = next_id;
+                next_id += u32::from(is_used);
+                id
+            })
+            .collect::<Vec<u32>>();
+        let mut used = is_used.into_iter();
+        states.retain(|_| used.next() == Some(true));
+        for state in states {
+            state.update_nonterminal_references(|id, _| new_ids.at(id, "state").copied())?;
         }
         self.parse_table
-            .remap_terminal_references(|state_id| state_replacement_map[state_id as usize]);
+            .remap_terminal_references(|id| new_ids.at(id, "state").copied())
     }
 
-    fn reorder_states_by_descending_size(&mut self) {
+    fn reorder_states_by_descending_size(&mut self) -> InternalResult<()> {
         // Get a mapping of old state index -> new_state_index
-        let mut old_ids_by_new_id = (0..self.parse_table.states.len()).collect::<Vec<_>>();
-        old_ids_by_new_id.sort_unstable_by_key(|i| {
-            // Don't change states 0 (the error state) or 1 (the start state).
-            if *i <= 1 {
-                return *i as i64 - 1_000_000;
-            }
-
-            // Reorder all the other states by descending symbol count.
-            let state = &self.parse_table.states[*i];
-            -((state.terminal_entries.len() + state.nonterminal_entries.len()) as i64)
-        });
+        let mut old_ids_by_new_id = self
+            .parse_table
+            .states
+            .iter()
+            .enumerate()
+            .map(|(i, state)| {
+                // Don't change states 0 (the error state) or 1 (the start state).
+                // Reorder all the other states by descending symbol count.
+                let size = state.terminal_entries.len() + state.nonterminal_entries.len();
+                let key = if i <= 1 {
+                    i32::MIN + i as i32
+                } else {
+                    -(size as i32)
+                };
+                (key, i as u32)
+            })
+            .collect::<Vec<_>>();
+        old_ids_by_new_id.sort_unstable_by_key(|(key, _)| *key);
 
         // Get the inverse mapping
         let mut new_ids_by_old_id = vec![0; old_ids_by_new_id.len()];
-        for (id, old_id) in old_ids_by_new_id.iter().enumerate() {
-            new_ids_by_old_id[*old_id] = id as u32;
+        for (id, (_, old_id)) in old_ids_by_new_id.iter().enumerate() {
+            *new_ids_by_old_id.at_mut(*old_id, "state")? = id as u32;
         }
 
         // Reorder the parse states and update their references to reflect
         // the new ordering.
         self.parse_table.states = old_ids_by_new_id
             .iter()
-            .map(|old_id| {
-                let mut state = ParseState::default();
-                mem::swap(&mut state, &mut self.parse_table.states[*old_id]);
-                state.update_nonterminal_references(|id, _| new_ids_by_old_id[id as usize]);
-                state
+            .map(|(_, old_id)| {
+                let mut state = mem::take(self.parse_table.states.at_mut(*old_id, "state")?);
+                state.update_nonterminal_references(|id, _| {
+                    new_ids_by_old_id.at(id, "state").copied()
+                })?;
+                Ok(state)
             })
-            .collect();
+            .collect::<InternalResult<_>>()?;
         self.parse_table
-            .remap_terminal_references(|id| new_ids_by_old_id[id as usize]);
+            .remap_terminal_references(|id| new_ids_by_old_id.at(id, "state").copied())
     }
 }
 
