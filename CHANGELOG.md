@@ -103,6 +103,21 @@ Changes for the release after 0.10.0.
   of them, as they do before the limit. Each of them used to be its own error,
   so 100 KB could list tens of thousands. This applies with and without `glr`.
   Trees and valid input are unchanged.
+- Errors for broken source files point at the mistake more often, in imported
+  and in Rust grammars, with and without `glr` (#875):
+  - A missing bracket, a stray comma or a quote without a partner gives one error
+    instead of one on many later lines. The parser prefers a repair after which
+    it can read 24 more tokens.
+  - A stray `,` or `;` is marked alone. A token for the text of a macro or of an
+    unquoted value no longer names it together with the rest of the line.
+  - A list of more than 12 expected tokens shows the 8 that are most often
+    missing and the number of the others. The `expected` field keeps them all.
+  - The pattern of a line break is called `newline`.
+
+  Of about 3,500 broken files in 15 languages, with one mistake each, 577 give
+  fewer errors or keep more of the tree than before, and 70 give more errors or
+  keep less. Heavily damaged files can take up to twice as long and list more
+  errors, because fewer lines are skipped.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. For the eleven of them with real files at hand, all
@@ -242,6 +257,8 @@ Changes for the release after 0.10.0.
 - A supertype in a query, such as `(expression) @e` or
   `(type/identifier) @t`, selects a node only where the grammar reads it as that
   supertype. It selected every node of the kinds that the supertype lists (#876).
+- `adze::parser_v4::Parser` creates a registered scanner for each parse. It kept
+  one for all its parses, so state from one text reached the next (#879).
 - A query pattern with a field finds its nodes in imported grammars where
   several forms of a rule fit the same children, or where a field holds a
   supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
@@ -306,6 +323,10 @@ Changes for the release after 0.10.0.
   `unsafe` block" and "should have a snake case name" (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
+- Unfinished text in imported Python and TypeScript grammars, such as
+  `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
+  parse failed with the internal error "too many zero-width tokens" and kept no
+  tree (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
   its siblings. The parser could refuse valid input when they were merged
   (#876).

@@ -152,6 +152,18 @@ fn main() {
         reference(name, &document.to_string(), &out);
     }
 
+    // A second rule reads a word and a bracket.
+    let marked = (
+        "choice($.name, $.call)",
+        "choice($.name, $.call, seq($.name, '(', '!', ')'))",
+    );
+    forked(
+        "blocks",
+        "blocks/grammar.js",
+        "blocks/scanner.c",
+        marked,
+        &out,
+    );
     let pair = ("$.item, '=', $.item", "$.item, ':', $.item");
     forked("comments", "comments.js", "comments.c", pair, &out);
     let angle = ("$.right, ':', '>'", "$.right, '>', ':'");

@@ -405,8 +405,8 @@ fn parse_document_glr_bad_input_returns_consistent_diagnostic_document() {
         "GLR parse() error span should match document diagnostic span"
     );
 
-    // The input is repaired, so the structured message, including JSON, is the
-    // short summary. The document display supplies the location once.
+    // The structured message, including JSON, is the short summary. The display
+    // is the sentence that a parse error gives, with the location once.
     assert_eq!(first_diag.message, "@; expected one of: number");
     #[cfg(feature = "serialization")]
     assert_eq!(

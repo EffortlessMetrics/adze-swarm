@@ -54,6 +54,7 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
+    std::fs::create_dir(path.join("blocks"))?;
     std::fs::create_dir(path.join("parts"))?;
     std::fs::create_dir(path.join("calls"))?;
     std::fs::create_dir(path.join("stars"))?;
@@ -175,6 +176,14 @@ opt-level = 2
         (
             "parts/scanner.c",
             include_str!("fixtures/upstream_grammar_import/parts_scanner.c"),
+        ),
+        (
+            "blocks/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/blocks.js"),
+        ),
+        (
+            "blocks/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/blocks_scanner.c"),
         ),
         (
             "ties.js",
@@ -398,7 +407,21 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
     let path = project.path();
     // A backslash starts an escape in TOML, so Windows paths need slashes.
     let checkout = repository.display().to_string().replace('\\', "/");
-    let tables = tables.replace("../adze-swarm", &checkout);
+    // The guide names the released packages. Build it against this checkout.
+    let mut tables = tables.to_string();
+    for (released, local) in [
+        (
+            concat!("adze = { version = \"", env!("CARGO_PKG_VERSION"), "\""),
+            format!("adze = {{ path = \"{checkout}/runtime\""),
+        ),
+        (
+            concat!("adze-tool = \"", env!("CARGO_PKG_VERSION"), "\""),
+            format!("adze-tool = {{ path = \"{checkout}/tool\" }}"),
+        ),
+    ] {
+        anyhow::ensure!(tables.contains(released), "the guide must use {released}");
+        tables = tables.replace(released, &local);
+    }
     std::fs::create_dir(path.join("src"))?;
     std::fs::write(
         path.join("Cargo.toml"),
