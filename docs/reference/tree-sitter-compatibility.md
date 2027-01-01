@@ -130,7 +130,7 @@ subset:
 | Area | Supported surface |
 | --- | --- |
 | Tree entry | `Tree::root_node()`, `Tree::language()`, document-backed tree creation |
-| Child traversal | `child(i)`, `named_child(i)`, `child_count()`, `named_child_count()` |
+| Child traversal | `child(i)`, `named_child(i)`, `children(cursor)`, `named_children(cursor)`, `child_count()`, `named_child_count()` |
 | Sibling and parent traversal | `parent()`, `next_sibling()`, `prev_sibling()`, named sibling filtering |
 | Cursor traversal | forward, reverse/end, reset/reuse, depth, descendant indexing |
 | Ranges | `start_byte()`, `end_byte()`, `start_position()`, `end_position()` |
@@ -151,16 +151,31 @@ table and the source differ.
 | --- | --- |
 | `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
 | `Parser` | `new`, `set_language`, `language`, `parse` |
-| `Tree` | `from_document`, `language`, `root_node`, `root_kind`, `edit`, `error_count`, `has_errors` |
-| `Node` | `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
+| `Tree` | `from_document`, `language`, `root_node`, `walk`, `root_kind`, `edit`, `error_count`, `has_errors` |
+| `Node` | `id`, `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `child_with_descendant`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_name_for_named_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
 | `TreeCursor` | `node`, `depth`, `descendant_index`, `goto_descendant`, `goto_first_child`, `goto_last_child`, `goto_first_child_for_byte`, `goto_first_child_for_point`, `goto_next_sibling`, `goto_previous_sibling`, `goto_parent`, `field_name`, `field_id`, `reset`, `reset_to` |
 
 `from_generated`, `from_ts_language`, `Language::new`, `node_types_json`,
 `from_document`, `root_kind`, `error_count`, `has_errors`, `text`,
 `Node::field_name` and `Node::field_id_for_child` are Adze additions.
 
+A `Node` is a small copy that can be compared with `==` and kept in a `HashSet`
+or a `HashMap`. Two nodes are equal only if they are the same node of the same
+document. `{:?}` writes the kind and the positions, as in Tree-sitter.
+Clippy's `mutable_key_type` warns about such keys, because a node refers to its
+tree. You can allow it there: the hash and `==` use only the node's
+number, which does not change.
+
 These methods exist but behave differently:
 
+- `child`, `named_child` and the counts use `usize`, as in version 0.25 of the
+  binding. Versions from 0.26 take a `u32` index. `field_name_for_child` takes a
+  `usize` here and a `u32` there.
+- `Point` has `u32` fields and no `new`. In Tree-sitter they are `usize`.
+- `child_with_descendant` returns `None` for a node that is not below this one.
+  Tree-sitter can return an unrelated child.
+- The root node of a cloned tree equals the root of the original. In
+  Tree-sitter only the nodes below it do.
 - `Tree::edit` only records the edit. The nodes keep their old positions, and
   `parse` ignores the old tree and reads the whole source.
 - `is_error` is also true for a missing node. In Tree-sitter it is false.
@@ -178,7 +193,6 @@ that calls them does not compile:
 | Partial and other input | `included_ranges`, `set_included_ranges`, `parse_with_options`, `parse_custom_encoding`, the UTF-16 functions, `root_node_with_offset` |
 | Time limits and cancellation | `set_timeout_micros`, `timeout_micros`, `set_cancellation_flag`, `cancellation_flag`, `Parser::reset` |
 | Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
-| Other node access | `Node::id`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `field_name_for_named_child`, `child_with_descendant`, `Tree::walk` |
 | Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
 ### Generated compatibility matrix
