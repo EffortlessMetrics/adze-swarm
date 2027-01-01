@@ -72,6 +72,9 @@ Changes for the release after 0.10.0.
   HTML, JSON, Lua and Ruby, take 20 to 35 % less time in optimized builds and a
   sixth to a quarter less memory on the way. Trees and messages are the same
   (#876).
+- Files with syntax errors in an ambiguous imported grammar parse faster. Large C
+  files full of macros take less than half the time, some an eighth. Results are
+  the same (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
