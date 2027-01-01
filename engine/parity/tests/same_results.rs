@@ -155,6 +155,29 @@ fn edit_texts(
     }
 }
 
+/// After an edit the tree is that of a fresh parse. What the parser does at a
+/// mistake depends on more than the text there, so this needs many mistakes that
+/// stay, and edits before and between them.
+#[test]
+fn edited_texts_with_mistakes_have_the_tree_of_a_fresh_parse() {
+    let mut both = Both::default();
+    // In the last three, a version that lost has read a token first.
+    for seed in (0..1500).chain([11_033, 37_316, 47_398]) {
+        let mut random = Random::new(2_000_000 + seed);
+        let mistakes = 2 + random.below(14);
+        let mut text = small_text(&mut random, mistakes);
+        let mut old = both.engine.parse(&text, Input::Whole, None);
+        for _ in 0..12 {
+            old.edit(&Change::random(&mut random, &mut text));
+            let fresh = both.c.parse(&text, Input::Whole, None);
+            let new = both.engine.parse(&text, Input::Whole, Some(&old));
+            let trees = (fresh, new);
+            compare(&trees, &text);
+            old = trees.1;
+        }
+    }
+}
+
 #[test]
 fn other_inputs_have_the_same_tree() {
     let mut both = Both::default();
