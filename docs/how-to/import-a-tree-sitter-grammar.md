@@ -13,7 +13,7 @@ Run `cargo new json-app` beside your Adze checkout. Copy `grammar.js` from the
 grammar's repository into the project, next to `Cargo.toml`. For JSON it is
 [this file](https://github.com/tree-sitter/tree-sitter-json/blob/v0.24.8/grammar.js).
 You don't need Node.js or the `tree-sitter` command. If the file loads others
-with `require`, see [Grammars that load other files](#grammars-that-load-other-files).
+with `require` or `import`, see [Grammars that load other files](#grammars-that-load-other-files).
 
 ```text
 json-app/
@@ -236,8 +236,16 @@ of each `inline` node with the second.
 To build from the JavaScript files, call `build_parser_from_grammar_js` with the
 path of `grammar.js`. The packages that it loads must be in `node_modules`, and
 their versions must fit. If you have npm, `npm install --ignore-scripts
-tree-sitter-typescript` puts the grammar and its base there. Let Cargo watch every
-file that `adze_tool::grammar_js::evaluate_grammar_js_file` lists.
+tree-sitter-typescript` puts the grammar and its base there. Replace the
+`rerun-if-changed` line, so that Cargo also watches the files that the grammar
+loads:
+
+```rust,ignore
+let grammar = adze_tool::grammar_js::evaluate_grammar_js_file(Path::new("grammar.js"))?;
+for file in &grammar.files {
+    println!("cargo::rerun-if-changed={}", file.display());
+}
+```
 
 ## When something fails
 

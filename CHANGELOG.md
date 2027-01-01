@@ -23,6 +23,13 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- The crates of this release do not build together with those of 0.10.0. Update
+  `adze` and `adze-tool` in one step. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
+  to check in an existing project (#1139).
+- With `glr`, empty text that an ambiguous grammar does not accept gives the
+  outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
+  missing tokens (#875).
 - The parser of an imported grammar takes Tree-sitter's own steps on valid text
   instead of keeping every reading and choosing among them. In optimized builds,
   large files of Go, C++, Kotlin, Java and Python parse 2 to 13 times faster, and
@@ -174,6 +181,10 @@ Changes for the release after 0.10.0.
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
   are unchanged (#863).
+- `validate_fields` and `validate_children` accept valid documents of imported
+  grammars with supertypes or renamed hidden rules. They reported a missing child
+  or a wrong field for most Go and Rust files, and for some C, Lua and Ruby files
+  (#863).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
@@ -246,14 +257,14 @@ Changes for the release after 0.10.0.
   in container files, and a precedence behind an alias inside `token(...)`
   counts, as for the `class` of PowerShell (#876).
 
-## [0.10.0] - In development
+## [0.10.0] - 2026-12-31
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,
 document outcomes and diagnostics, and fixes to the CLI starter and runner.
 [Support tiers](./docs/status/SUPPORT_TIERS.md) describes which paths are supported.
-This changelog is not a release announcement or a crates.io install receipt.
-See [the release tracker](https://github.com/EffortlessMetrics/adze-swarm/issues/325)
-for publication and install verification.
+All 12 packages are on crates.io. The
+[release record](./docs/release/release-handoff-0.10.0.md) has the install check and
+the limits found after the freeze.
 
 ### Upgrading a parser
 
@@ -883,7 +894,10 @@ for publication and install verification.
   (#876).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.
-- Installation of the 0.10.0 packages from crates.io is not verified.
+- `validate_fields()` and `validate_children()` can report errors for valid
+  documents, with `glr` when an optional part is used and with imported grammars.
+  Parsing, trees and values are right (#863).
+- The install from crates.io was checked on Linux only.
 
 ---
 
