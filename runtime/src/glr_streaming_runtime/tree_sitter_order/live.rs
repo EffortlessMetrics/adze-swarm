@@ -24,6 +24,7 @@ use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// Position, scanner state and parser state of a read.
 type Place = (u32, u32, u16);
@@ -48,6 +49,8 @@ struct Live<'a> {
     keywords: Vec<SymbolId>,
     /// What [`Live::lexes_elsewhere`] found.
     elsewhere: RefCell<HashMap<u32, (bool, bool)>>,
+    /// What [`Live::later`] found, by primary state.
+    later: RefCell<Vec<Option<Rc<[bool]>>>>,
     /// The last place where the lexer found nothing, behind white space.
     stalled: Cell<usize>,
     /// Where the lexer or the scanner did what they must not do. No tree can be
@@ -80,6 +83,7 @@ impl Live<'_> {
         let mut scanner = self.scanner.as_ref()?.borrow_mut();
         let scanner: &mut dyn BranchExternalScanner = &mut *scanner;
         let before = self.states.borrow().get(before as usize)?.clone();
+        // The lexer reads extras with parts from the restored state.
         if !scanner.restore(&before) || !asked.contains(&true) {
             return None;
         }
@@ -163,6 +167,31 @@ impl Live<'_> {
         found
     }
 
+    /// See [`States::asked_later`], for all of the states that Tree-sitter has
+    /// as one.
+    fn later(&self, states: &States<'_>, state: StateId) -> Rc<[bool]> {
+        let find = || match states.twins(state) {
+            [] => states.asked_later(state).into(),
+            twins => states.asked_later_in(state, twins).into(),
+        };
+        let mut known = self.later.borrow_mut();
+        let first = usize::from(states.primary(state));
+        if known.len() <= first {
+            known.resize(first + 1, None);
+        }
+        let known = known.get_mut(first);
+        known.map_or_else(Rc::default, |known| {
+            Rc::clone(known.get_or_insert_with(find))
+        })
+    }
+
+    /// Whether the line goes on for more than 2,000 bytes behind `at`.
+    fn in_long_line(&self, at: u32) -> bool {
+        let rest = self.input.as_bytes().get(at as usize..);
+        let next = rest.and_then(|rest| rest.get(..=2_000));
+        next.is_some_and(|next| !next.contains(&b'\n'))
+    }
+
     fn lex_in(&self, mode: LexMode, at: u32) -> Option<NextToken> {
         let trivia = Trivia::new(self.adjacency, Extras::Return);
         let skipped = |symbol, span| self.extras.lexed(self.input, symbol, span);
@@ -204,8 +233,20 @@ impl Live<'_> {
         let mut lexed = None;
         if scanned.is_none() {
             lexed = self.lex(states, state, at);
-            if lexed.is_none() {
-                // `ts_parser__lex` in error mode: any token of the scanner.
+            // Tree-sitter takes the empty token before the end of the input, and
+            // before a token behind white space.
+            let end = u32::from(states.table.eof_symbol.0);
+            if lexed.is_none_or(|token| token.kind == end || token.start > at) {
+                let later = self.later(states, state);
+                if !later.is_empty() {
+                    scanned = self.scan(states, state, at, (first, &later));
+                }
+            }
+            // `ts_parser__lex` in error mode: any token of the scanner, unless
+            // the lexer finds one. It takes longer to ask, except where a
+            // scanner can read on for a long time.
+            let useless = || self.lexes_useless_token(states, state, at);
+            if scanned.is_none() && lexed.is_none() && !(self.in_long_line(at) && useless()) {
                 let any = vec![true; states.table.external_token_count];
                 scanned = self.scan(states, state, at, (first, &any));
                 // A token without a use ends the stack in any case.
@@ -216,9 +257,7 @@ impl Live<'_> {
                             || !states.actions(state, symbol).is_empty()
                     })
                 };
-                scanned = scanned.filter(|(token, _)| {
-                    !used(token.kind) || !self.lexes_useless_token(states, state, at)
-                });
+                scanned = scanned.filter(|(token, _)| !used(token.kind) || !useless());
             }
         }
         let (token, after) = match scanned {
@@ -352,6 +391,7 @@ pub(in super::super) fn follow(
         modes: modes.into_iter().map(mode).collect(),
         keywords: keywords.collect(),
         elsewhere: RefCell::default(),
+        later: RefCell::default(),
         stalled: Cell::new(0),
         broken: RefCell::default(),
     };
