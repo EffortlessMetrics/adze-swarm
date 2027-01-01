@@ -7,7 +7,7 @@ use super::{
     lexer::LexerTables,
 };
 
-/// How [`LanguageTables::to_rust`](super::LanguageTables::to_rust) writes a module.
+/// How [`LanguageTables::to_rust`] writes a module.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RustOptions {

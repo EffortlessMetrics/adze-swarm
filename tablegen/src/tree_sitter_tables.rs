@@ -4,8 +4,10 @@
 //! `TSLanguage`: states, actions, lexers and names. The tables equal the ones
 //! that `tree-sitter generate` writes for the same document, number by number,
 //! so a parser that follows Tree-sitter's algorithm builds the same trees from
-//! them, also for text with mistakes. [`LanguageTables::to_rust`] writes them as
-//! Rust source for the `adze-engine` crate.
+//! them, also for text with mistakes. [`LanguageTables::to_rust`][to_rust] writes
+//! them as Rust source for the `adze-engine` crate.
+//!
+//! [to_rust]: crate::tree_sitter_tables::LanguageTables::to_rust
 //!
 //! The modules below, except `endless`, `layout`, `lexer`, `lookup` and `emit`, are a port
 //! of `tree-sitter-generate` 0.27.3 by Max Brunsfeld, Amaan Qureshi and
