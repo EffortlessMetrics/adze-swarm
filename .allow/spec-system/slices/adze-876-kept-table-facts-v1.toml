@@ -5,7 +5,7 @@ source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0012#streaming-glr"
 change_class = "behavior_change"
 claim_boundary = "The table of a decoded language keeps what the replay of Tree-sitter's stack order needs to know of it, so a parse of a short text does not find it again. Trees, errors and the order of stacks are unchanged."
-non_goals = ["No change to the replay, to parse results, to public API or to support tiers."]
+non_goals = ["No change to the replay, to parse results, to the documented API or to support tiers. The hidden module adze_glr_core::tables, which only the runtime uses, gains a place for notes."]
 return_conditions = ["Compare documents and kept memory again when a fact that depends on the input is added."]
 owned_seams = [
     ".allow/spec-system/slices/adze-876-kept-table-facts-v1.toml",
