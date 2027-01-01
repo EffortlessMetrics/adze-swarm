@@ -9,7 +9,7 @@ use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod graph;
 mod nodes;
@@ -154,6 +154,9 @@ pub trait BranchExternalScanner {
 enum Scan {
     /// Those that the parse table marks for the state.
     Valid,
+    /// Those with an action in the state, if the parse table marks fewer. The
+    /// others follow a token that can match nothing, which the lexer reads first.
+    Later,
     /// All of them. Tree-sitter asks like this once more when neither the
     /// scanner nor the lexer has found a token. Some scanners only then give
     /// one that the state has an action for. A token that the lexer reads in
@@ -266,6 +269,8 @@ pub struct Driver<'t> {
     shared_link_cap: usize,
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
+    /// The tokens of [`Scan::Later`] by state, as far as known.
+    later: Mutex<HashMap<StateId, Arc<[bool]>>>,
     /// Set by [`Self::join_across`].
     joining_extras: Vec<SymbolId>,
     /// Stacks that read again after a reduction, while [`Self::reduce_heads`]
@@ -542,6 +547,7 @@ impl<'t> Driver<'t> {
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             shared_link_cap: usize::MAX,
             tokens_per_stack: false,
+            later: Mutex::default(),
             joining_extras: Vec::new(),
             rereading: None,
             first_byte: 0,
@@ -905,6 +911,25 @@ impl<'t> Driver<'t> {
         mask
     }
 
+    /// The tokens of [`Scan::Later`]. None if the state marks all of them.
+    fn later_external_for_top(&self, top: StateId) -> Arc<[bool]> {
+        let externals = &self.tables.grammar.externals;
+        if !self.tokens_per_stack || externals.len() != self.tables.external_token_count {
+            return Arc::default();
+        }
+        let mut known = self.later.lock().unwrap_or_else(PoisonError::into_inner);
+        let find = || {
+            let used = |token: &adze_ir::ExternalToken| {
+                !self.tables.actions(top, token.symbol_id).is_empty()
+            };
+            let used: Arc<[bool]> = externals.iter().map(used).collect();
+            let first = self.valid_external_for_top(top);
+            let more = used.iter().zip(first).any(|(used, first)| *used && !first);
+            if more { used } else { Arc::default() }
+        };
+        Arc::clone(known.entry(top).or_insert_with(find))
+    }
+
     /// Scan for one stack, starting from its own scanner state. Returns the
     /// token and the state that a stack shifting it must keep.
     fn scan_branch(
@@ -920,6 +945,7 @@ impl<'t> Driver<'t> {
         let valid = match scan {
             Scan::Valid if mode.external_lex_state == 0 => return None,
             Scan::Valid => self.valid_external_for_top(top),
+            Scan::Later => self.later_external_for_top(top).to_vec(),
             Scan::Any => vec![true; self.tables.external_token_count],
         };
         if !valid.contains(&true) || !scanner.restore(head.snapshot.as_ref()?) {
@@ -1056,7 +1082,7 @@ impl<'t> Driver<'t> {
                         let Some(ext) = external_scanner.as_deref_mut() else {
                             continue;
                         };
-                        let found = self.scan_branch(ext, head, top, input, pos, Scan::Valid);
+                        let mut found = self.scan_branch(ext, head, top, input, pos, Scan::Valid);
                         if found.is_none() && !internal.contains(&reader) {
                             internal.push(reader);
                             ext.before_internal_lexer(reader.1);
@@ -1074,6 +1100,17 @@ impl<'t> Driver<'t> {
                                 Some(_) => {}
                                 None => unread = true,
                             }
+                        }
+                        if found.is_none()
+                            && (by_mode.iter().find(|(known, _)| *known == reader)).is_some_and(
+                                |(_, own)| {
+                                    let behind = |start| start as usize > pos;
+                                    own.iter()
+                                        .all(|own| own.token == eof || behind(own.token.start))
+                                },
+                            )
+                        {
+                            found = self.scan_branch(ext, head, top, input, pos, Scan::Later);
                         }
                         if let Some((token, post)) = found {
                             branch_posts.insert(idx, (token, post));

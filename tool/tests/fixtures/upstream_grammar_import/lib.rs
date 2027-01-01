@@ -36,6 +36,8 @@ imported!(
     forked_breaks,
     "/grammar_forked_breaks/parser_forked_breaks.rs"
 );
+imported!(tails, "/grammar_tails/parser_tails.rs");
+imported!(forked_tails, "/grammar_forked_tails/parser_forked_tails.rs");
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
@@ -76,6 +78,8 @@ unsafe extern "C" {
     fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
     fn tree_sitter_forked_breaks() -> *const ();
+    fn tree_sitter_tails() -> *const ();
+    fn tree_sitter_forked_tails() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
@@ -1732,6 +1736,29 @@ fn a_reading_asks_the_scanner_again_after_a_reduction() {
         "{x a. b.",
         "{x a. b.}---",
         "{x a. {y b. c.}--- a - b;",
+    );
+}
+
+#[test]
+fn a_scanner_token_behind_an_empty_one_waits_for_it() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_tails) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_tails) };
+            same!(tails, plain, $($source),+);
+            same!(forked_tails, forked, $($source),+);
+        };
+    }
+    both!(
+        "a: b;\nEND\nrest\n= rest\n",
+        "a: b;\nEND\n\n= note\nrest\n",
+        "a: b;\nEND\n= note\n= note\n\n# rest",
+        "a: b; = note\nEND line\n= rest",
+        "a: b;\nEND # line\n\n# rest",
+        "a: b;\nEND\n\n# rest\n",
+        "END\n",
+        "END",
+        "END\n= note",
     );
 }
 

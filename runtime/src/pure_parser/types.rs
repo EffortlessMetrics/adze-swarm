@@ -7,6 +7,7 @@ use super::reuse::NodeReuse;
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
 use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
 use crate::lex::native_callback::InvalidToken;
+use std::collections::HashMap;
 
 /// Stack entry for LR parsing
 #[derive(Debug, Clone)]
@@ -65,6 +66,10 @@ pub(super) struct ExternalState {
     /// Where the last skipped separator ended. The scanner declined the
     /// position in front of it and is not asked again there.
     pub(super) declined: Option<usize>,
+    /// The slots that a state asks for once the lexer has found nothing, as far
+    /// as known. They follow a token that can match nothing, so the lex mode
+    /// does not mark them. Empty if there are none.
+    pub(super) later: HashMap<u16, Vec<bool>>,
 }
 
 impl ExternalState {
@@ -112,6 +117,25 @@ impl ExternalState {
         if !self.scanner.is_unread(source, position..token.end) {
             return None;
         }
+        self.token(source, position, token)
+    }
+
+    /// Scan for the slots in [`ExternalState::later`].
+    pub(super) fn scan_later(
+        &mut self,
+        source: &[u8],
+        position: usize,
+        state: u16,
+    ) -> Option<super::Token> {
+        let later = self.later.get(&state).filter(|later| !later.is_empty())?;
+        if self.declined == Some(position) {
+            return None;
+        }
+        let token = self.scan(source, position, &later.clone()).ok()??;
+        self.token(source, position, token)
+    }
+
+    fn token(&self, source: &[u8], position: usize, token: ScannedToken) -> Option<super::Token> {
         let text = std::str::from_utf8(source).ok()?;
         text.get(token.start..token.end)?;
         Some(super::Token {

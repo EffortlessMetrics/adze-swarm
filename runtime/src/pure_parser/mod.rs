@@ -45,6 +45,7 @@ pub(crate) use types::Subtree;
 use types::{ExternalState, Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -661,6 +662,7 @@ impl Parser {
                     scanner,
                     pending: None,
                     declined: None,
+                    later: HashMap::new(),
                 }
             }),
         });
@@ -1266,6 +1268,61 @@ impl Parser {
 
     /// Lex a token at the current position
     fn lex_token(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
+        self.find_later(language, state);
+        let token = self.lex_first(language, state, position);
+        // Tree-sitter takes an empty token before white space, and before the
+        // end of the input. The scanner tokens behind it come next.
+        let behind = token.symbol == language.eof_symbol || is_separator(language, token.symbol);
+        if token.is_external || token.is_invalid || !behind {
+            return token;
+        }
+        let found = self.lexer.as_mut().and_then(|lexer| {
+            let source = lexer.input.split_last()?.1;
+            (lexer.external.as_mut())?.scan_later(source, position, state)
+        });
+        found.map_or(token, |found| Token {
+            is_extra: self.is_extra_symbol(language, found.symbol),
+            ..found
+        })
+    }
+
+    /// Work out [`ExternalState::later`] for `state`.
+    fn find_later(&mut self, language: &TSLanguage, state: TSStateId) {
+        let external = self
+            .lexer
+            .as_ref()
+            .and_then(|lexer| lexer.external.as_ref());
+        let Some(external) = external.filter(|_| language.is_imported()) else {
+            return;
+        };
+        if external.later.contains_key(&state) || language.lex_modes.is_null() {
+            return;
+        }
+        // SAFETY: `lex_modes` holds one entry for each of `state_count` states.
+        let mode = (u32::from(state) < language.state_count)
+            .then(|| unsafe { *language.lex_modes.add(usize::from(state)) });
+        let first = mode.map(|mode| (external.scanner).valid_slots(state, mode.external_lex_state));
+        let used = |slot| {
+            let action = self.get_action(language, state, external.scanner.column(slot));
+            !matches!(action, Action::Error)
+        };
+        let slots = 0..language.external_token_count as usize;
+        let mut later: Vec<bool> = slots.map(used).collect();
+        let more = |first: Vec<bool>| later.iter().zip(first).any(|(used, first)| *used && !first);
+        if !first.is_some_and(more) {
+            later.clear();
+        }
+        let external = self
+            .lexer
+            .as_mut()
+            .and_then(|lexer| lexer.external.as_mut());
+        if let Some(external) = external {
+            external.later.insert(state, later);
+        }
+    }
+
+    /// A token of the scanner for the state, or else one of the lexer.
+    fn lex_first(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
         let lexer = match self.lexer.as_mut() {
             Some(l) => l,
             None => {
@@ -1363,8 +1420,11 @@ impl Parser {
             ) else {
                 let invalid = Token::invalid(language.eof_symbol, &source[position..]);
                 let external = lexer.external.as_mut().filter(|_| language.is_imported());
-                let Some(found) = external.and_then(|known| known.scan_any(source, position))
-                else {
+                let scan = |known: &mut ExternalState| {
+                    let later = known.scan_later(source, position, state);
+                    later.or_else(|| known.scan_any(source, position))
+                };
+                let Some(found) = external.and_then(scan) else {
                     return invalid;
                 };
                 return match self.get_action(language, state, found.symbol) {

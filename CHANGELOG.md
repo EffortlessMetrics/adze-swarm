@@ -55,8 +55,8 @@ Changes for the release after 0.10.0.
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
   accepts, two are refused and all other trees are equal. The block grammar of Markdown is
-  accepted too, with equal trees for 400 of 400 files. Perl remains refused,
-  with the reason. The [compatibility
+  accepted too, with equal trees for 400 of 400 files. The older of the two Perl
+  grammars remains refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - The parser of an imported grammar no longer mixes up a named token of the
@@ -66,8 +66,17 @@ Changes for the release after 0.10.0.
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
-  468 have an equal tree. A grammar is refused only if an external scanner could
-  find a token behind the empty one, as in Perl (#876).
+  468 have an equal tree. A grammar is refused only if both the lexer and an
+  external scanner could find a token behind the empty one, as in the older Perl
+  grammar (#876).
+- Where a token of an imported grammar can match nothing, the parser asks the
+  external scanner first only for tokens that fit in front of it, and for those
+  behind it once the lexer has found no text, as Tree-sitter does. In the
+  maintained Perl grammar, documentation behind `__END__` is now a `pod` node, and
+  all of 1,487 real files have an equal tree (#876).
+- Text in an imported grammar with a scanner no longer takes quadratic time on a
+  very long line where a state has no use for the scanner. A line of 56 KB in
+  Scala takes 0.2 s (#876).
 - The import accepts the published grammar of SystemVerilog. The lexer merges
   equal states before it checks the size of a token, also in patterns with a
   loop. Of 1,970 real files that Tree-sitter accepts, 1,964 have an equal tree
