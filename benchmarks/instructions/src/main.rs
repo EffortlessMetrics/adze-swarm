@@ -4,6 +4,10 @@
 
 include!(concat!(env!("OUT_DIR"), "/grammars.rs"));
 
+/// The allocator of the C library changes with the system, and with it the count.
+#[global_allocator]
+static ALLOCATOR: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+
 /// How often the source is repeated, so that the parse outweighs its setup.
 const COPIES: usize = 16;
 

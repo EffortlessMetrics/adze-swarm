@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 adze = { path = "../../runtime", default-features = false, features = ["pure-rust", "glr"] }
+dlmalloc = { version = "=0.2.14", features = ["global"] }
 
 [build-dependencies]
 adze-tool = { path = "../../tool" }

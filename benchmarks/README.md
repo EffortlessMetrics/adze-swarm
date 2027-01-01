@@ -106,7 +106,7 @@ same after a speedup: until then a later slowdown of the same size goes unseen.
 
 The limit comes from measurements on 2027-01-01. Repeated runs of one program
 differed by at most 0.02 percent, because hash maps start with random seeds.
-Commits that were not about speed moved a count by up to 1.7 percent, probably
+Commits that were not about speed moved a count by up to 2.2 percent, partly
 through different inlining. The speedup in #1953 lowered the two GLR counts by 31
 and 39 percent. Hiding AVX2 from glibc, which picks its `memcpy` by processor,
 changed counts by up to 2.4 percent, so the script hides it on every machine.
