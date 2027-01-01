@@ -328,7 +328,7 @@ Current canaries:
 
 Notes:
 - This lane intentionally does not provide full product proof; it is bounded canary signal only.
-- Compile-only canaries remain only where the current truthful claim is compile/no-run signal, notably benchmarks and WASM.
+- Compile-only canaries remain only where the current truthful claim is compile/no-run signal, notably benchmarks and WASM. The required supported proof also runs the WASM demo's parser under Node.js.
 - `Product Proof Result` is the required README-stable claim gate; do not
   require the path-selected `ci-product stable canaries` implementation job
   directly.
