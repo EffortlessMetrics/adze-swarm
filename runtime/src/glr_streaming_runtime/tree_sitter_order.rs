@@ -12,7 +12,8 @@
 //! the preference. The comments name the functions of Tree-sitter's
 //! `parser.c` and `stack.c` that each step follows.
 
-use super::{ERROR_SYMBOL, ExtraReader, SkippedExtras, fields_for_production};
+use self::facts::Facts;
+use super::{ERROR_SYMBOL, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
@@ -23,7 +24,9 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
+mod facts;
 pub(super) mod live;
 mod rows;
 
@@ -91,7 +94,8 @@ impl<'a> TreeSitterOrder<'a> {
         extras: &'a SkippedExtras,
     ) -> Option<Self> {
         let tokens = Tokens::new(forest, root, &table, extras)?;
-        let mut replay = Self::replay(language, table, primary_states, tokens);
+        let facts = Facts::of(language, table, primary_states);
+        let mut replay = Self::replay(facts, table, primary_states, tokens);
         let tree = replay.run()?;
         let nodes = replay.nodes_below(tree)?;
         Some(Self {
@@ -102,27 +106,13 @@ impl<'a> TreeSitterOrder<'a> {
     }
 
     fn replay<S: Source>(
-        language: &'static TSLanguage,
+        facts: Arc<Facts>,
         table: Tables<'a>,
         primary_states: PrimaryStates,
         tokens: S,
     ) -> Replay<'a, S> {
-        let rules = 0..table.rules.len();
-        let continues = rules.clone().map(|rule| language.continues(rule));
-        // Tree-sitter has the rule for the first element of a repetition in
-        // place of the one that adds an element.
-        let units = rules.map(|rule| {
-            let own = rule - usize::from(language.continues(rule));
-            let own = own.try_into().map(RuleId).ok()?;
-            language.is_unit(own.0.into()).then_some(own)
-        });
-        // Where an extra has parts, each state can also shift the token that
-        // opens one, so Tree-sitter leaves out no state.
-        let reader = ExtraReader::new(language);
-        let parts = (table.extras.iter()).any(|extra| reader.opens(extra.0));
-        let units = if parts { Vec::new() } else { units.collect() };
-        let states = States::new(table, primary_states, units);
-        Replay::new(table, states, continues.collect(), tokens)
+        let states = States::new(table, primary_states, facts);
+        Replay::new(table, states, tokens)
     }
 
     /// Compare Tree-sitter's version of `node` with a derivation.
@@ -590,57 +580,16 @@ struct Empties {
 /// The parse table with the states that Tree-sitter has.
 struct States<'a> {
     table: Tables<'a>,
-    /// `ParseTable::symbol_to_index` as a list. `usize::MAX` stands for none.
-    columns: Vec<usize>,
+    facts: Arc<Facts>,
     primary: PrimaryStates,
-    /// The states behind each primary state, itself included, where there are
-    /// several. `twin_ends` says where each one's part of the list ends.
-    twins: Vec<StateId>,
-    twin_ends: Vec<usize>,
-    /// For each rule that only gives its one part another hidden name in
-    /// Tree-sitter, the rule that does so.
-    units: Vec<Option<RuleId>>,
-    /// The rule of each state that Tree-sitter's tables leave out, once a stack
-    /// has asked for it.
-    skipped: Vec<Cell<Option<Option<RuleId>>>>,
 }
 
 impl<'a> States<'a> {
-    fn new(table: Tables<'a>, primary: PrimaryStates, units: Vec<Option<RuleId>>) -> Self {
-        let mut later: Vec<(u16, u16)> = (0u16..)
-            .zip(primary.first)
-            .filter(|&(state, &first)| state != first)
-            .map(|(state, &first)| (first, state))
-            .collect();
-        later.sort_unstable();
-        let mut later = later.into_iter().peekable();
-        let mut twins = Vec::with_capacity(2 * later.len());
-        let mut twin_ends = Vec::with_capacity(primary.first.len());
-        for state in 0..primary.first.len() {
-            let is_first = |pair: &(u16, u16)| usize::from(pair.0) == state;
-            if let Some(&(first, _)) = later.peek().filter(|pair| is_first(pair)) {
-                twins.push(StateId(first));
-            }
-            while let Some((_, twin)) = later.next_if(is_first) {
-                twins.push(StateId(twin));
-            }
-            twin_ends.push(twins.len());
-        }
-        let last = table.symbol_to_index.keys().map(|symbol| symbol.0).max();
-        let mut columns = vec![usize::MAX; last.map_or(0, |last| usize::from(last) + 1)];
-        for (symbol, column) in &table.symbol_to_index {
-            if let Some(known) = columns.get_mut(usize::from(symbol.0)) {
-                *known = *column;
-            }
-        }
+    fn new(table: Tables<'a>, primary: PrimaryStates, facts: Arc<Facts>) -> Self {
         Self {
             table,
-            columns,
-            skipped: vec![Cell::new(None); primary.first.len()],
+            facts,
             primary,
-            twins,
-            twin_ends,
-            units,
         }
     }
 
@@ -648,20 +597,18 @@ impl<'a> States<'a> {
     /// what is before it, Tree-sitter goes straight to the state behind that.
     fn skipped(&self, state: StateId) -> Option<RuleId> {
         let first = self.primary(state);
-        let known = self.skipped.get(usize::from(first));
-        if let Some(rule) = known.and_then(Cell::get) {
-            return rule;
-        }
-        let own = [StateId(first)];
-        let states = match self.twins(state) {
-            [] => &own,
-            twins => twins,
+        let find = || {
+            let own = [StateId(first)];
+            let states = match self.twins(state) {
+                [] => &own,
+                twins => twins,
+            };
+            self.only_unit(states)
         };
-        let rule = self.only_unit(states);
-        if let Some(known) = known {
-            known.set(Some(rule));
+        match self.facts.skipped.get(usize::from(first)) {
+            Some(known) => *known.get_or_init(find),
+            None => find(),
         }
-        rule
     }
 
     fn only_unit(&self, states: &[StateId]) -> Option<RuleId> {
@@ -674,7 +621,7 @@ impl<'a> States<'a> {
                 while let Some(action) = pending.pop() {
                     match action {
                         Action::Reduce(rule) => {
-                            let unit = (*self.units.get(usize::from(rule.0))?)?;
+                            let unit = (*self.facts.units.get(usize::from(rule.0))?)?;
                             if only.is_some_and(|known| self.lhs(known) != self.lhs(unit)) {
                                 return None;
                             }
@@ -707,10 +654,10 @@ impl<'a> States<'a> {
     fn twins(&self, state: StateId) -> &[StateId] {
         let first = usize::from(self.primary(state));
         let start = first.checked_sub(1);
-        let start = start.map_or(Some(0), |before| self.twin_ends.get(before).copied());
-        let end = self.twin_ends.get(first).copied();
+        let start = start.map_or(Some(0), |before| self.facts.twin_ends.get(before).copied());
+        let end = self.facts.twin_ends.get(first).copied();
         let part = start.zip(end).map(|(start, end)| start..end);
-        part.and_then(|part| self.twins.get(part))
+        part.and_then(|part| self.facts.twins.get(part))
             .unwrap_or_default()
     }
 
@@ -759,7 +706,7 @@ impl<'a> States<'a> {
 
     /// `ParseTable::actions`.
     fn cell(&self, state: StateId, symbol: SymbolId) -> &'a [Action] {
-        let column = self.columns.get(usize::from(symbol.0));
+        let column = self.facts.columns.get(usize::from(symbol.0));
         column.map_or(&[], |column| self.table.cell(state, *column))
     }
 
@@ -873,23 +820,9 @@ struct Refused {
 struct Replay<'a, S> {
     table: Tables<'a>,
     states: States<'a>,
-    /// Place of each rule's left side in the grammar, by symbol.
-    places: Vec<Option<usize>>,
-    /// The left sides in that order.
-    names: Vec<SymbolId>,
-    /// Whether each rule adds an element to a repetition. Adze reads `r: r x`
-    /// there, after `r: x` for the first element. Tree-sitter reduces every
-    /// element by `r: x`, and then joins two parts by `r: r r`. The replay does
-    /// the same, because stacks can meet in between.
-    continues: Vec<bool>,
-    /// Whether another rule for the same name has as many parts but gives them
-    /// other names. Where a part has one alias everywhere, Tree-sitter keeps
-    /// the alias out of its rules, so one of its states can stand for both.
-    rivals: Vec<bool>,
+    facts: Arc<Facts>,
     /// What [`Replay::reduction_like`] found.
     own_rules: RefCell<HashMap<(StateId, RuleId), Option<RuleId>>>,
-    /// A rule of each repetition that adds an element.
-    repetitions: HashMap<SymbolId, RuleId>,
     /// Their state numbers follow those from [`Self::joined`].
     nested: Vec<Nested>,
     tokens: S,
@@ -908,34 +841,13 @@ struct Replay<'a, S> {
 }
 
 impl<'a, S: Source> Replay<'a, S> {
-    fn new(table: Tables<'a>, states: States<'a>, continues: Vec<bool>, tokens: S) -> Self {
-        let mut places = Vec::new();
-        let mut names = Vec::new();
-        for rule in &table.rules {
-            let symbol = usize::from(rule.lhs.0);
-            if places.len() <= symbol {
-                places.resize(symbol + 1, None);
-            }
-            if let Some(place @ None) = places.get_mut(symbol) {
-                *place = Some(names.len());
-                names.push(rule.lhs);
-            }
-        }
-        let rules = (0u16..).zip(&table.rules).zip(&continues);
-        let repetitions = rules
-            .filter(|(_, continues)| **continues)
-            .map(|((rule, syntax), _)| (syntax.lhs, RuleId(rule)))
-            .collect();
+    fn new(table: Tables<'a>, states: States<'a>, tokens: S) -> Self {
         let steps = MAX_STEPS_PER_TOKEN.saturating_mul(tokens.count().saturating_add(1));
         Self {
             table,
+            facts: states.facts.clone(),
             states,
-            places,
-            names,
-            continues,
-            rivals: rivals(&table),
             own_rules: RefCell::default(),
-            repetitions,
             nested: Vec::new(),
             tokens,
             trees: Vec::new(),
@@ -961,7 +873,11 @@ impl<'a, S: Source> Replay<'a, S> {
 
     /// The place of a rule's left side. `None` for a token.
     fn place_of(&self, symbol: SymbolId) -> Option<usize> {
-        self.places.get(usize::from(symbol.0)).copied().flatten()
+        self.facts
+            .places
+            .get(usize::from(symbol.0))
+            .copied()
+            .flatten()
     }
 
     /// Count work whose amount the input does not limit. `None` also if the
@@ -1162,7 +1078,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 pending.extend(self.states.actions(nested.inner, symbol));
             }
             if joins {
-                reductions.extend(self.repetitions.get(&nested.repetition).copied());
+                reductions.extend(self.facts.repetitions.get(&nested.repetition).copied());
             }
         } else {
             pending.extend(self.states.actions(state, symbol));
@@ -1312,14 +1228,14 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     fn continues(&self, rule: RuleId) -> bool {
-        let known = self.continues.get(usize::from(rule.0));
+        let known = self.facts.continues.get(usize::from(rule.0));
         known.copied().unwrap_or(false)
     }
 
     /// The rule that has `children` as its parts, if a state of Tree-sitter
     /// that stands for several reduces by `rule` on top of `base`.
     fn own_rule(&self, base: u32, rule: RuleId, children: &[u32]) -> Option<RuleId> {
-        if self.rivals.get(usize::from(rule.0)) != Some(&true) {
+        if self.facts.rivals.get(usize::from(rule.0)) != Some(&true) {
             return Some(rule);
         }
         let below = self.table_state(self.stack_node(base)?.state);
@@ -1407,7 +1323,7 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     fn nested(&self, state: StateId) -> Option<Nested> {
-        let own = self.table.state_count + self.names.len();
+        let own = self.table.state_count + self.facts.names.len();
         let index = usize::from(state.0).checked_sub(own)?;
         self.nested.get(index).copied()
     }
@@ -1432,7 +1348,7 @@ impl<'a, S: Source> Replay<'a, S> {
         };
         // Below the first tree there are at most extras.
         let below = || self.counted(base).map(|(symbol, _)| symbol);
-        if !self.repetitions.contains_key(&lhs) || below() != Some(u32::from(lhs.0)) {
+        if !self.facts.repetitions.contains_key(&lhs) || below() != Some(u32::from(lhs.0)) {
             return Some(Some(inner));
         }
         // A third repetition beside two others has another state behind it.
@@ -1457,14 +1373,14 @@ impl<'a, S: Source> Replay<'a, S> {
         };
         let known = self.nested.get_mut(index)?;
         known.element = known.element.or(element);
-        let state = self.table.state_count + self.names.len() + index;
+        let state = self.table.state_count + self.facts.names.len() + index;
         Some(Some(StateId(u16::try_from(state).ok()?)))
     }
 
     /// The repetition whose parts a state from [`Self::joined`] is behind.
     fn joining(&self, state: StateId) -> Option<SymbolId> {
         let place = usize::from(state.0).checked_sub(self.table.state_count)?;
-        self.names.get(place).copied()
+        self.facts.names.get(place).copied()
     }
 
     /// `ts_parser__reduce`. Returns the first stack it added, if any is left.
@@ -1884,8 +1800,9 @@ mod tests {
             first: &[],
             counted: &[],
         };
-        let states = States::new(table, primary, Vec::new());
-        let mut replay = Replay::new(table, states, Vec::new(), tokens);
+        let facts = Facts::of_rules(table, primary, Vec::new(), Vec::new());
+        let states = States::new(table, primary, Arc::new(facts));
+        let mut replay = Replay::new(table, states, tokens);
         let leaf = || Tree {
             key: (1, 0, 0),
             rule: None,

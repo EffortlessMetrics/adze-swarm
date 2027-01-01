@@ -6,6 +6,7 @@
 //! choice among finished trees repeats that. So here the stacks of
 //! [`Replay`] read the text themselves.
 
+use super::facts::{Facts, plain_mode};
 use super::{After, Empties, Next, Refused, Replay, Source, States, Token, TreeSitterOrder};
 use crate::glr_streaming_external_scanner::{
     GeneratedExternalStreamingScanner, make_generated_external_streaming_scanner,
@@ -22,11 +23,12 @@ use adze_glr_core::driver::{
 };
 use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, LexMode, SymbolMetadata};
+use adze_glr_core::{Action, LexMode};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How many reads to remember.
 const KNOWN_READS: usize = 64;
@@ -62,18 +64,13 @@ pub(super) struct Live<'a> {
     asked: Vec<OnceCell<Box<[bool]>>>,
     /// All tokens of the scanner.
     any: Vec<bool>,
-    /// The modes of the lexer, each one once.
-    modes: Vec<LexMode>,
-    /// Fixed texts that begin like a word.
-    keywords: Vec<SymbolId>,
+    facts: Arc<Facts>,
     /// What [`Live::lexes_elsewhere`] found.
     elsewhere: RefCell<HashMap<(u32, bool), bool>>,
     /// The mode that last read a fixed text, by the text's first byte.
     last_text: Vec<Cell<Option<LexMode>>>,
     /// The mode that last read a word.
     last_word: Cell<Option<LexMode>>,
-    /// Which symbols are fixed texts.
-    texts: Vec<bool>,
     /// The tokens of the scanner.
     scanned_symbols: Vec<u16>,
     /// What [`Live::later`] found, by primary state.
@@ -83,18 +80,6 @@ pub(super) struct Live<'a> {
     /// Where the lexer or the scanner did what they must not do. No tree can be
     /// trusted then.
     broken: RefCell<Option<(usize, String)>>,
-}
-
-/// A mode of the lexer alone.
-fn plain_mode(lex_state: u16) -> LexMode {
-    LexMode {
-        lex_state,
-        external_lex_state: 0,
-    }
-}
-
-fn is_text(symbol: &&SymbolMetadata) -> bool {
-    symbol.is_visible && !symbol.is_named
 }
 
 impl Live<'_> {
@@ -163,7 +148,7 @@ impl Live<'_> {
         let place = (at, self.takes_keyword(states, state));
         let known = self.elsewhere.borrow().get(&place).copied();
         known.unwrap_or_else(|| {
-            let mut modes = self.modes.iter();
+            let mut modes = self.facts.modes.iter();
             let found = modes.any(|mode| self.lexes_text(*mode, at, place.1));
             self.elsewhere.borrow_mut().insert(place, found);
             found
@@ -186,7 +171,7 @@ impl Live<'_> {
     }
 
     fn takes_keyword(&self, states: &States<'_>, state: StateId) -> bool {
-        (self.keywords.iter()).any(|keyword| !states.actions(state, *keyword).is_empty())
+        (self.facts.keywords.iter()).any(|keyword| !states.actions(state, *keyword).is_empty())
     }
 
     /// Whether the lexer reads a fixed text at `at` in this mode, or a word if
@@ -217,7 +202,7 @@ impl Live<'_> {
     }
 
     fn is_text(&self, symbol: u32) -> bool {
-        self.texts.get(symbol as usize) == Some(&true)
+        self.facts.texts.get(symbol as usize) == Some(&true)
     }
 
     fn lex_in(&self, mode: LexMode, at: u32) -> Option<NextToken> {
@@ -488,20 +473,10 @@ pub(in super::super) fn follow<'a, T>(
         .ok_or_else(|| stop("the external scanner cannot save its state"))?;
     let primary_states = primary_states(language, &table)
         .ok_or_else(|| stop("the generated table has no primary states"))?;
-    let modes: BTreeSet<_> = table.lex_modes.iter().map(|mode| mode.lex_state).collect();
-    let fixed = table.symbol_metadata.iter().filter(is_text);
-    let mut texts = vec![false; language.symbol_count as usize];
-    for symbol in fixed.clone() {
-        if let Some(text) = texts.get_mut(usize::from(symbol.symbol_id.0)) {
-            *text = true;
-        }
-    }
+    let facts = Facts::of(language, table, primary_states);
     let scanned_symbols = (scanner.as_ref())
         .map(GeneratedExternalStreamingScanner::symbols)
         .unwrap_or_default();
-    let keywords = fixed
-        .filter(|symbol| symbol.name.starts_with(char::is_alphabetic))
-        .map(|symbol| symbol.symbol_id);
     let live = Live {
         language,
         input,
@@ -514,17 +489,15 @@ pub(in super::super) fn follow<'a, T>(
         known: RefCell::new(vec![None; KNOWN_READS]),
         asked: vec![OnceCell::new(); primary_states.first.len()],
         any: vec![true; table.external_token_count],
-        modes: modes.into_iter().map(plain_mode).collect(),
-        keywords: keywords.collect(),
+        facts: facts.clone(),
         elsewhere: RefCell::default(),
         last_text: vec![Cell::new(None); 256],
         last_word: Cell::new(None),
-        texts,
         scanned_symbols,
         stalled: Cell::new(0),
         broken: RefCell::default(),
     };
-    let mut replay = TreeSitterOrder::replay(language, table, primary_states, live);
+    let mut replay = TreeSitterOrder::replay(facts, table, primary_states, live);
     if let Some(first) = replay.nodes.first_mut() {
         first.end = language.text_start(input.as_bytes()) as u32;
     }
