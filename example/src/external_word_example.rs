@@ -232,7 +232,12 @@ mod tests {
             // A bare `:` would read as part of the sentence, so the heading
             // renders this list from the structured names.
             if diagnostic.expected == [":"] {
-                visible = r#"unexpected end of input, expected one of: ":" at "#.to_owned();
+                visible = visible
+                    .replace(
+                        "end of input; expected",
+                        "unexpected end of input, expected",
+                    )
+                    .replace("one of: :", r#"one of: ":""#);
             }
             assert!(
                 !visible.is_empty() && heading.starts_with(&visible),

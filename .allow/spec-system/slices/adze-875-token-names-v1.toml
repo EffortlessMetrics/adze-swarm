@@ -16,6 +16,8 @@ shared_seams = [
     "runtime/src/diagnostic_format.rs",
     "runtime/src/lib.rs",
     "example/src/lib.rs",
+    "example/src/external_word_example.rs",
+    "runtime/tests/generated_parse_errors.rs",
     "docs/how-to/handle-precedence.md",
     "docs/reference/diagnostics-and-recovery.md",
     "docs/reference/parser-cookbook.md",

@@ -131,6 +131,7 @@ fn number_form(part: &str) -> Option<NumberForm> {
     let mut depth = 0_usize;
     let mut points = 0_usize;
     let mut previous = None;
+    let mut has_digits = false;
     while let Some(c) = chars.next() {
         let item = match c {
             '\\' => match chars.next()? {
@@ -180,9 +181,15 @@ fn number_form(part: &str) -> Option<NumberForm> {
         if item == Item::Exponent {
             skip_sign(&mut chars);
         }
+        has_digits |= item == Item::Digits;
         previous = Some(item);
     }
-    (previous.is_some() && points <= 1).then_some(form)
+    // `1_`, `1e` and `0x` are the start of a number, not all of it.
+    let unfinished = matches!(
+        previous,
+        Some(Item::Separator | Item::Exponent | Item::Prefix)
+    );
+    (has_digits && !unfinished && points <= 1).then_some(form)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +295,7 @@ mod tests {
                 r"0|[1-9][0-9]*",
                 r"0x[0-9a-fA-F_]+|\d[\d_]*",
                 r"\d+\.?\d*",
+                r"\d(?:_?\d)*",
             ],
         );
         check(
@@ -332,6 +340,11 @@ mod tests {
                 r"\d+(\.\d+)*",
                 r"\d+px",
                 r"[-+*/]",
+                r"\.",
+                r"\.?",
+                r"\d+e",
+                r"\d+_",
+                r"\d+|0x",
                 r"-?",
                 "_+",
                 ".*",
