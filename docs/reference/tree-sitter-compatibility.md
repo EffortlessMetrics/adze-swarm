@@ -419,10 +419,10 @@ comparison for JSON and for grammars that combine the features below. Add
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
   functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`,
-  optional chaining and common array, string and `Object` methods. An object can
-  change after its construction only through `Object.assign`, and `module.exports`
-  also through an assignment to one of its properties. Anything else is an error
-  that names the line. The finished `grammar.json` avoids such errors.
+  optional chaining and common array, string and `Object` methods. After its
+  construction, an array can change through `push`, an object through
+  `Object.assign`, and `module.exports` also through an assignment to one of its
+  properties. Anything else is an error that names the line. The finished `grammar.json` avoids such errors.
 - `require` and `import` load other `.js` and `.mjs` files, and
   `grammar(base, { ... })` extends the grammar that one of them exports. A relative
   name starts at the file that loads it. Any other name is looked up in
