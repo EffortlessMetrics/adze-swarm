@@ -189,6 +189,20 @@ produce several diagnostics. See
 [the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
 for diagnostic spans and both parser routes.
 
+A keyword is only special where the grammar allows it. In a grammar with
+`let` and `return`, `let return = 3;` declares a variable named `return`. To
+refuse such names, check them in the conversion of the identifier:
+
+```rust
+#[adze::word]
+#[adze::leaf(pattern = r"[a-zA-Z_]\w*", try_transform = |s| super::name(s))]
+pub text: String,
+```
+
+Here `name` returns an error for each keyword. The syntax stays complete, and
+typed extraction reports `ConversionFailed` at the name. The
+[block grammar](../../example/src/block_values.rs) does this for `let`.
+
 For keywords in any letter case, use a pattern such as `(?i)select` or
 `[Ii][Nn]`. A pattern that leaves only the letter case open keeps the same
 boundary as a text leaf: in the [SQL-like grammar](../../example/src/words.rs), `select x

@@ -124,13 +124,15 @@ impl BuildInputs {
             identity.field("source path", path.as_bytes());
             identity.field("source", bytes);
         }
-        identity.field("toolchain", self.context.toolchain.as_bytes());
-        for (name, value) in &self.context.environment {
-            identity.field("variable", name.as_encoded_bytes());
-            identity.field("value", value.as_encoded_bytes());
-        }
-        self.identify_config(&mut identity);
+        self.identify_context(&mut identity);
         identity.field("lock", lock);
+        identity.finish()
+    }
+
+    /// Identity of the machine settings that dependencies are compiled in.
+    pub(crate) fn context_key(&self) -> String {
+        let mut identity = Identity::new(b"adze-runner-context-v1");
+        self.identify_context(&mut identity);
         identity.finish()
     }
 
@@ -150,6 +152,15 @@ impl BuildInputs {
         }
         self.identify_config(&mut identity);
         identity.finish()
+    }
+
+    fn identify_context(&self, identity: &mut Identity) {
+        identity.field("toolchain", self.context.toolchain.as_bytes());
+        for (name, value) in &self.context.environment {
+            identity.field("variable", name.as_encoded_bytes());
+            identity.field("value", value.as_encoded_bytes());
+        }
+        self.identify_config(identity);
     }
 
     fn identify_config(&self, identity: &mut Identity) {
@@ -184,12 +195,11 @@ impl BuildInputs {
     }
 
     /// Run Cargo inside the project with only the pinned environment.
-    pub(crate) fn cargo(&self, project: &Path, args: &[&str]) -> RunnerInvocation {
+    pub(crate) fn cargo(&self, project: &Path, target: &Path, args: &[&str]) -> RunnerInvocation {
         let mut environment = self.context.environment.clone();
-        // These name the scratch project, so they are not part of the key.
-        let target = project.join("target");
+        // These only say where files go, so they are not part of the key.
         for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
-            environment.push((name.into(), target.clone().into()));
+            environment.push((name.into(), target.into()));
         }
         for name in ["TMPDIR", "TMP", "TEMP"] {
             environment.push((name.into(), project.join("tmp").into()));
@@ -590,6 +600,9 @@ fn refuse_unpinned_config(bytes: &[u8]) -> Result<(), &'static str> {
     if config.contains_key("include") {
         return Err("`include` names further configuration files");
     }
+    if config.contains_key("env") {
+        return Err("`env` can change the compiler or what a build reads");
+    }
     if config.contains_key("paths") || config.contains_key("patch") {
         return Err("a dependency is replaced by local or unpinned sources");
     }
@@ -832,6 +845,7 @@ mod tests {
 
         for refused in [
             "include = [\"other.toml\"]\n",
+            "[env]\nRUSTUP_TOOLCHAIN = \"nightly\"\n",
             "[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"vendor\"\n",
             "[source.v]\nlocal-registry = \"/registry\"\n",
             "[source.v]\ngit = \"https://example.com/index\"\n",

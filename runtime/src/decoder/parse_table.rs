@@ -313,12 +313,12 @@ fn decode_large_states(
     let mut action_table = Vec::new();
 
     for state in 0..lang.large_state_count as usize {
-        let mut state_actions = Vec::new();
+        let mut state_actions = Vec::with_capacity(tcols.min(symbol_count));
         for symbol in 0..symbol_count {
             let table_offset = state * lang.symbol_count as usize + symbol;
             // SAFETY: `table_offset` is within the large-state parse table shape.
             let table_value = unsafe { *lang.parse_table.add(table_offset) };
-            state_actions.push(decode_large_state_cell(
+            let cell = decode_large_state_cell(
                 lang,
                 symbol,
                 table_value,
@@ -328,7 +328,11 @@ fn decode_large_states(
                 index_to_symbol,
                 &mut goto_table[state],
                 extras_set,
-            ));
+            );
+            // Nonterminals have no actions, so a row ends with the terminals.
+            if symbol < tcols {
+                state_actions.push(cell);
+            }
         }
         action_table.push(state_actions);
     }
@@ -402,8 +406,9 @@ fn decode_small_states(
 
     for state in lang.large_state_count as usize..lang.state_count as usize {
         // Repeating one empty list would clone it for every column.
-        let mut state_actions = Vec::new();
-        state_actions.resize_with(lang.symbol_count as usize, Vec::new);
+        let columns = tcols.min(lang.symbol_count as usize);
+        let mut state_actions = Vec::with_capacity(columns);
+        state_actions.resize_with(columns, Vec::new);
         let map_index = state - lang.large_state_count as usize;
         // SAFETY: map indexes cover all small states and include a sentinel offset.
         let start_offset = unsafe { *lang.small_parse_table_map.add(map_index) } as usize;
@@ -449,7 +454,7 @@ fn decode_small_state_pairs(
             // Only an explicit extra pair in row zero can represent
             // the initial state's self-loop. Other zeros remain absent.
             if state == 0 && symbol < tcols && meta.is_extra {
-                state_actions[symbol].push(Action::Shift(StateId(0)));
+                push_exact(&mut state_actions[symbol], Action::Shift(StateId(0)));
             }
             continue;
         }
@@ -457,9 +462,16 @@ fn decode_small_state_pairs(
         if symbol >= tcols {
             goto_table[state][symbol] = StateId(action_index as u16);
         } else if let Some(action) = decode_small_action(lang, action_index, rules_len) {
-            state_actions[symbol].push(action);
+            push_exact(&mut state_actions[symbol], action);
         }
     }
+}
+
+/// A large language has over a million cells, nearly all with one action, and
+/// `push` alone makes room for four.
+fn push_exact(cell: &mut Vec<Action>, action: Action) {
+    cell.reserve_exact(1);
+    cell.push(action);
 }
 
 fn decode_small_action(lang: &TSLanguage, action_index: usize, rules_len: usize) -> Option<Action> {
@@ -776,6 +788,25 @@ mod tests {
     static SPARSE_NAME_ERROR: &[u8] = b"end\0";
     static SPARSE_NAME_TOKEN: &[u8] = b"token\0";
     static SPARSE_NAME_NODE: &[u8] = b"node\0";
+
+    /// Large languages have over ten million cells, so empty room counts.
+    #[test]
+    fn decoded_actions_take_no_spare_room() {
+        let language = sparse_language();
+        let table = decode_parse_table(language);
+        assert!(
+            table
+                .action_table
+                .iter()
+                .flatten()
+                .any(|cell| !cell.is_empty())
+        );
+        for row in &table.action_table {
+            assert_eq!(row.len(), terminal_column_count(language));
+            assert_eq!(row.capacity(), row.len());
+            assert!(row.iter().all(|cell| cell.capacity() == cell.len()));
+        }
+    }
 
     fn sparse_language() -> &'static TSLanguage {
         let symbol_names = Box::leak(Box::new([

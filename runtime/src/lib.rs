@@ -2349,6 +2349,8 @@ pub mod errors {
             name.is_empty()
                 || name.trim() != name
                 || name.contains(',')
+                || name.starts_with(':')
+                || name.ends_with(':')
                 || name.chars().any(char::is_control)
         })
     }
@@ -2376,7 +2378,8 @@ pub mod errors {
                 _ => return self.reason.to_string(),
             };
             // Keep ordinary names readable. Quote the entire list if a name
-            // could be mistaken for a separator or disappear in the output.
+            // could be mistaken for the sentence's own punctuation or
+            // disappear in the output.
             let names = if needs_quoted_names(&self.expected) {
                 self.expected
                     .iter()
