@@ -1,5 +1,8 @@
 //! Formatting helpers for parse diagnostics.
 
+#[cfg(feature = "pure-rust")]
+mod token_name;
+
 use std::fmt;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
@@ -121,6 +124,8 @@ pub(crate) fn expected_list(expected: &[String]) -> String {
         name.is_empty()
             || name.trim() != *name
             || name.contains(',')
+            || name.starts_with(':')
+            || name.ends_with(':')
             || name.chars().any(char::is_control)
     });
     let mut list = if quoted {
@@ -158,16 +163,16 @@ pub(crate) const END_OF_INPUT: &str = "end of input";
 #[cfg(feature = "pure-rust")]
 pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
     // Generated regex tokens are named by their pattern, wrapped in slashes
-    // (with a leading `_` for hidden tokens). Map the common exact patterns
-    // to stable human-readable names; every other pattern keeps the raw
-    // `/pattern/` rendering so unfamiliar tokens stay precise.
+    // (with a leading `_` for hidden tokens). Common shapes have a plain name.
+    // Every other pattern keeps the raw `/pattern/` rendering so unfamiliar
+    // tokens stay precise.
     let pattern = raw_name
         .strip_prefix("_/")
         .or_else(|| raw_name.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix('/'));
     if let Some(pattern) = pattern {
         let pattern = written_pattern(pattern);
-        return friendly_pattern_name(pattern)
+        return token_name::token_name(pattern)
             .map(str::to_string)
             .unwrap_or_else(|| format!("/{pattern}/"));
     }
@@ -214,25 +219,6 @@ fn written_pattern(pattern: &str) -> &str {
         inner
     } else {
         pattern
-    }
-}
-
-/// Stable display name for an exact regex pattern, when one is unambiguous.
-#[cfg(feature = "pure-rust")]
-fn friendly_pattern_name(pattern: &str) -> Option<&'static str> {
-    match pattern {
-        r"\d+" | r"\d" | "[0-9]+" | "[0-9]" => Some("number"),
-        "[a-zA-Z_][a-zA-Z0-9_]*"
-        | "[a-zA-Z_][a-zA-Z0-9_]+"
-        | "[a-z]+"
-        | "[a-z_]+"
-        | "[A-Za-z_][A-Za-z0-9_]*" => Some("identifier"),
-        r#""([^"\\]|\\.)*""# | "'([^'\\\\]|\\\\.)*'" => Some("string"),
-        r"\s+" | r"\s" => Some("whitespace"),
-        r"\n" | r"\n+" | r"\r?\n" | r"(\r?\n)+" | r"\r\n|\n" | r"[\r\n]+" | r"[\r\n]" => {
-            Some("newline")
-        }
-        _ => None,
     }
 }
 

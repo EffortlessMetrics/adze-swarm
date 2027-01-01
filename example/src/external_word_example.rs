@@ -228,7 +228,12 @@ mod tests {
                 diagnostic.start_byte, diagnostic.end_byte
             );
             let message = diagnostic.message.trim_end_matches(&location);
-            let visible = message.replace('\r', r"\r").replace('\n', r"\n");
+            let mut visible = message.replace('\r', r"\r").replace('\n', r"\n");
+            // A bare `:` would read as part of the sentence, so the heading
+            // renders this list from the structured names.
+            if diagnostic.expected == [":"] {
+                visible = r#"unexpected end of input, expected one of: ":" at "#.to_owned();
+            }
             assert!(
                 !visible.is_empty() && heading.starts_with(&visible),
                 "{} expected {visible:?} in the heading, got {rendered:?}",

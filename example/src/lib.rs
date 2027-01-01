@@ -12,6 +12,7 @@ compile_error!("Enable exactly one backend: 'pure-rust' OR 'c-backend'.");
 pub mod ambiguous;
 pub mod ambiguous_expr;
 pub mod arithmetic;
+pub mod block_values;
 pub mod boolean_expr;
 pub mod csv_list;
 pub mod dangling_else;
