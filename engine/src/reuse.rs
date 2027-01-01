@@ -1,8 +1,6 @@
 //! Walks the old tree during a parse after an edit, as in Tree-sitter's
-//! `reusable_node.h`, and compares included ranges.
+//! `reusable_node.h`.
 
-use crate::abi::TSRange;
-use crate::length::Length;
 use crate::subtree::Subtree;
 
 #[derive(Clone, Copy)]
@@ -100,71 +98,5 @@ impl ReusableNode {
         if !self.descend() {
             self.clear();
         }
-    }
-}
-
-/// `ts_range_array_intersects`.
-pub(crate) fn ranges_intersect(ranges: &[TSRange], start: u32, end: u32) -> bool {
-    (ranges.iter())
-        .find(|range| range.end_byte > start)
-        .is_some_and(|range| range.start_byte < end)
-}
-
-/// `ts_range_array_get_changed_ranges`: the text that is in only one of both.
-pub(crate) fn range_differences(old: &[TSRange], new: &[TSRange], result: &mut Vec<TSRange>) {
-    // The next place where a list goes into a range or out of it.
-    let next = |ranges: &[TSRange], index: usize, is_inside: bool| match ranges.get(index) {
-        Some(range) if is_inside => Length {
-            bytes: range.end_byte,
-            extent: range.end_point,
-        },
-        Some(range) => Length {
-            bytes: range.start_byte,
-            extent: range.start_point,
-        },
-        None => Length::MAX,
-    };
-    let (mut old_index, mut new_index) = (0, 0);
-    let (mut in_old, mut in_new) = (false, false);
-    let mut position = Length::ZERO;
-    while old_index < old.len() || new_index < new.len() {
-        let old_next = next(old, old_index, in_old);
-        let new_next = next(new, new_index, in_new);
-        let end = if old_next.bytes < new_next.bytes {
-            old_next
-        } else {
-            new_next
-        };
-        if in_old != in_new {
-            add_range(result, position, end);
-        }
-        if old_next.bytes <= new_next.bytes {
-            old_index += usize::from(in_old);
-            in_old = !in_old;
-        }
-        if new_next.bytes <= old_next.bytes {
-            new_index += usize::from(in_new);
-            in_new = !in_new;
-        }
-        position = end;
-    }
-}
-
-/// `ts_range_array_add`.
-fn add_range(ranges: &mut Vec<TSRange>, start: Length, end: Length) {
-    if let Some(last) = ranges.last_mut()
-        && start.bytes <= last.end_byte
-    {
-        last.end_byte = end.bytes;
-        last.end_point = end.extent;
-        return;
-    }
-    if start.bytes < end.bytes {
-        ranges.push(TSRange {
-            start_point: start.extent,
-            end_point: end.extent,
-            start_byte: start.bytes,
-            end_byte: end.bytes,
-        });
     }
 }

@@ -4,13 +4,15 @@
 //! The steps are those of `parser.rs`. What is rare is left to it.
 
 use crate::abi::*;
+use crate::arena::Arena;
+use crate::length::Length;
 use crate::parser::{Pending, Stopped, TSParser};
 use crate::stack::{ERROR_STATE, Entry};
-use crate::subtree::{STATE_NONE, Subtree, flag};
+use crate::subtree::{Rule, STATE_NONE, Subtree, flag};
 use crate::tables::Tables;
 
 /// The only thing to do for a lookahead.
-enum Action {
+pub(crate) enum Action {
     Shift {
         state: TSStateId,
         is_extra: bool,
@@ -23,8 +25,27 @@ enum Action {
     Other,
 }
 
-fn action_of(actions: &[TSParseAction]) -> Action {
+#[inline]
+pub(crate) fn action_of(actions: &[TSParseAction]) -> Action {
     let mut result = Action::Other;
+    if let [action] = actions {
+        // SAFETY: as below.
+        unsafe {
+            if action.kind == ACTION_REDUCE {
+                return Action::Reduce {
+                    action: action.reduce,
+                    is_fragile: false,
+                };
+            }
+            if action.kind == ACTION_SHIFT && !action.shift.repetition {
+                return Action::Shift {
+                    state: action.shift.state,
+                    is_extra: action.shift.extra,
+                };
+            }
+        }
+        return Action::Other;
+    }
     for action in actions {
         // SAFETY: the kind tells which part of the union is there.
         let next = unsafe {
@@ -47,6 +68,58 @@ fn action_of(actions: &[TSParseAction]) -> Action {
         result = next;
     }
     result
+}
+
+/// The node for a reduction of these entries, and where it leads to. `below` is
+/// what is on the stack below them.
+#[inline]
+pub(crate) fn new_parent(
+    language: &Tables,
+    arena: &mut Arena,
+    action: ReduceAction,
+    children: &[Entry],
+    below: (Length, TSStateId),
+    is_fragile: bool,
+    end_of_non_terminal_extra: bool,
+) -> Entry {
+    let (position, state) = below;
+    let symbol = action.symbol;
+    let next_state = language.goto_state(state, symbol);
+    let tree = Subtree::new_node_on_stack(
+        arena,
+        Rule {
+            symbol,
+            flags: language.symbol_flags(symbol),
+            production_id: action.production_id,
+        },
+        children,
+        position,
+        language.aliases(action.production_id),
+        language.lang(),
+    );
+    // SAFETY: the node is new, and the lock is held.
+    let header = unsafe { tree.header_mut() };
+    let is_extra = end_of_non_terminal_extra && next_state == state;
+    if is_extra {
+        header.flags |= flag::EXTRA;
+    }
+    header.parse_state = state;
+    if is_fragile {
+        header.flags |= flag::FRAGILE_LEFT | flag::FRAGILE_RIGHT;
+        header.parse_state = STATE_NONE;
+    }
+    if action.dynamic_precedence != 0 && header.child_count > 0 {
+        // SAFETY: a node with children has this part.
+        let parent = unsafe { &mut header.detail.parent };
+        parent.dynamic_precedence += i32::from(action.dynamic_precedence);
+    }
+    Entry {
+        tree,
+        end: children.last().map_or(position, |child| child.end),
+        state: next_state,
+        is_extra,
+        is_pending: false,
+    }
 }
 
 impl TSParser {
@@ -73,22 +146,32 @@ impl TSParser {
     }
 
     fn run_flat_loop(&mut self, language: &Tables) -> Result<Pending, Stopped> {
+        let must_count = self.options.progress_callback.is_some();
+        let has_pure_scanner = self.has_pure_scanner();
         loop {
             let (position, mut state) = match self.stack.flat.last() {
                 Some(top) => (top.end, top.state),
                 None => unreachable!("the first entry stays"),
             };
-            // The last token is only here again if it was empty.
-            let mut lookahead = Subtree::NULL;
             let last_external_token = self.stack.last_external_token(0);
-            if !self.token_cache.token.is_null() {
+            let mut lookahead = Subtree::NULL;
+            let mut did_lex = true;
+            if self.token_cache.token.is_null() {
+                let mode = language.lex_mode(state);
+                if (mode.external_lex_state == 0 || has_pure_scanner)
+                    && let Some(token) = self.remembered(language, state, mode, position.bytes)
+                {
+                    lookahead = token;
+                }
+            } else {
+                // The last token is only here again if it was empty.
                 let mut entry = crate::parser::NO_ENTRY;
                 let bytes = position.bytes;
                 lookahead =
                     self.cached_token(language, state, bytes, last_external_token, &mut entry);
+                did_lex = lookahead.is_null();
             }
-            let did_lex = lookahead.is_null();
-            if did_lex {
+            if lookahead.is_null() {
                 lookahead = self.lex_at(language, 0, state, position);
                 if !lookahead.is_null() && !self.token_cache.token.is_null() {
                     self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
@@ -113,9 +196,7 @@ impl TSParser {
                         entry,
                     });
                 }
-                if self.options.progress_callback.is_some()
-                    && let Err(stopped) = self.check_progress(Some(position.bytes), 1)
-                {
+                if must_count && let Err(stopped) = self.check_progress(Some(position.bytes), 1) {
                     // The next call goes on with this token.
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);
@@ -153,7 +234,7 @@ impl TSParser {
         state: TSStateId,
         lookahead: Subtree,
         is_extra: bool,
-        position: crate::length::Length,
+        position: Length,
     ) {
         let mut tree = lookahead;
         if is_extra != tree.is_extra() {
@@ -196,49 +277,17 @@ impl TSParser {
             end -= 1;
         }
         self.stack.lowest = self.stack.lowest.min(start);
-        let Entry {
-            state,
-            end: position,
-            ..
-        } = flat[start - 1];
-        let symbol = action.symbol;
-        let next_state = language.goto_state(state, symbol);
-        let tree = Subtree::new_node_on_stack(
+        let (below, state) = (flat[start - 1].end, flat[start - 1].state);
+        let parent = new_parent(
+            language,
             arena,
-            symbol,
-            language.symbol_flags(symbol),
+            action,
             &flat[start..end],
-            position,
-            action.production_id,
-            language.lang(),
+            (below, state),
+            is_fragile,
+            end_of_non_terminal_extra,
         );
-        // SAFETY: the node is new, and the lock is held.
-        let header = unsafe { tree.header_mut() };
-        let is_extra = end_of_non_terminal_extra && next_state == state;
-        if is_extra {
-            header.flags |= flag::EXTRA;
-        }
-        header.parse_state = state;
-        if is_fragile {
-            header.flags |= flag::FRAGILE_LEFT | flag::FRAGILE_RIGHT;
-            header.parse_state = STATE_NONE;
-        }
-        if action.dynamic_precedence != 0 && header.child_count > 0 {
-            // SAFETY: a node with children has this part.
-            let parent = unsafe { &mut header.detail.parent };
-            parent.dynamic_precedence += i32::from(action.dynamic_precedence);
-        }
-        let parent = Entry {
-            tree,
-            end: if end > start {
-                flat[end - 1].end
-            } else {
-                position
-            },
-            state: next_state,
-            is_extra,
-            is_pending: false,
-        };
+        let next_state = parent.state;
         if end == length && end > start {
             flat[start] = parent;
             flat.truncate(start + 1);

@@ -6,10 +6,11 @@
 //!
 //! # Rules
 //!
-//! - Nodes count their references without atomics. Whoever makes a node,
-//!   changes one or changes its count holds the lock of the arena. Reading the
-//!   nodes below a tree needs no lock: a node that a tree can reach never
-//!   changes, except in `ts_tree_edit`, whose caller owns the tree.
+//! - Whoever makes a node, changes one, or reads or changes its count of
+//!   references holds the lock of the arena, so a count needs no locked
+//!   instruction. Reading the rest of the nodes below a tree needs no lock: a
+//!   node that a tree can reach never changes, except in `ts_tree_edit`, whose
+//!   caller owns the tree.
 //! - The last owner of an arena drops it as a whole. Nobody has to walk the
 //!   nodes then. See [`SharedArena::is_last`].
 
