@@ -54,6 +54,12 @@ pub mod flag {
     pub const UNBALANCED: u16 = 1 << 12;
     /// The children are others than those that the facts are about.
     pub const STALE: u16 = 1 << 13;
+    /// A part of a repetition that is fragile for no other reason. Its parse
+    /// state is there, which C does not keep.
+    pub const LIST: u16 = 1 << 14;
+    /// The parser shifted its first token while there were other versions, so
+    /// what is fragile in it depends on the text before it.
+    pub const RIVAL: u16 = 1 << 15;
 }
 use flag::*;
 
@@ -333,10 +339,66 @@ impl Subtree {
     #[must_use]
     pub fn parse_state(self) -> TSStateId {
         if self.is_inline() {
-            (self.0 >> 16) as u16
+            return (self.0 >> 16) as u16;
+        }
+        let header = self.header();
+        if header.flags & LIST != 0 {
+            STATE_NONE
+        } else {
+            header.parse_state
+        }
+    }
+
+    /// The parse state before a node, also if it is a part of a repetition.
+    #[inline]
+    pub(crate) fn list_state(self) -> TSStateId {
+        if self.is_inline() {
+            self.parse_state()
         } else {
             self.header().parse_state
         }
+    }
+
+    /// The same tree, but its first token has this parse state.
+    pub(crate) fn with_leaf_state(mut self, state: TSStateId, arena: &mut Arena) -> Self {
+        if self.leaf_parse_state() == state {
+            return self;
+        }
+        let mut place = &raw mut self;
+        // SAFETY: `make_mut` gives the only reference to each node on the way,
+        // and a node that it copies keeps its children.
+        unsafe {
+            loop {
+                let tree = (*place).make_mut(arena);
+                *place = tree;
+                if tree.is_inline() {
+                    (*place).0 = tree.0 & !(0xffff << 16) | u64::from(state) << 16;
+                    break;
+                }
+                let header = tree.header_mut();
+                if header.child_count == 0 {
+                    header.parse_state = state;
+                    break;
+                }
+                header.detail.parent.first_leaf_state = state;
+                place = &raw mut tree.children_mut()[0];
+            }
+        }
+        self
+    }
+
+    /// Whether the parser shifted the first token while there were other
+    /// versions. For a token alone it does not matter.
+    #[inline]
+    pub(crate) fn is_rival(self) -> bool {
+        !self.is_inline() && self.header().flags & RIVAL != 0
+    }
+
+    /// Whether this is a part of a repetition that is fragile for no other
+    /// reason.
+    #[inline]
+    pub(crate) fn is_list(self) -> bool {
+        !self.is_inline() && self.header().flags & LIST != 0
     }
 
     /// `ts_subtree_padding`.

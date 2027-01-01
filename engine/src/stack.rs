@@ -36,6 +36,8 @@ pub(crate) struct Entry {
     pub(crate) state: TSStateId,
     pub(crate) is_extra: bool,
     pub(crate) is_pending: bool,
+    /// There were other versions when its first token was shifted.
+    pub(crate) is_rival: bool,
 }
 
 /// Sums over the flat stack up to an entry.
@@ -62,12 +64,14 @@ impl Sums {
 struct Link {
     node: u32,
     is_pending: bool,
+    is_rival: bool,
     subtree: Subtree,
 }
 
 const NO_LINK: Link = Link {
     node: NONE,
     is_pending: false,
+    is_rival: false,
     subtree: Subtree::NULL,
 };
 
@@ -245,6 +249,7 @@ impl Stack {
             state: 1,
             is_extra: false,
             is_pending: false,
+            is_rival: false,
         };
         let mut stack = Self {
             heads: Vec::with_capacity(4),
@@ -359,6 +364,7 @@ impl Stack {
             Link {
                 node: previous,
                 is_pending: entry.is_pending,
+                is_rival: entry.is_rival,
                 subtree: entry.tree,
             },
             entry.end,
@@ -416,6 +422,7 @@ impl Stack {
                 state: node.state,
                 is_extra: tree.is_extra(),
                 is_pending: node.first.is_pending,
+                is_rival: node.first.is_rival,
             };
             above = node.first.node;
         }
@@ -509,6 +516,7 @@ impl Stack {
         let link = Link {
             node: previous,
             is_pending,
+            is_rival: false,
             subtree,
         };
         self.nodes[index as usize].set(link, end, sums, state);
@@ -683,6 +691,7 @@ impl Stack {
                     state: node.state,
                     is_extra: tree.is_extra(),
                     is_pending: node.first.is_pending,
+                    is_rival: node.first.is_rival,
                 };
                 number = node.first.node;
             }
@@ -771,6 +780,7 @@ impl Stack {
         let mut node = below;
         for entry in trees {
             node = self.new_node(node, entry.tree, entry.end, false, entry.state);
+            self.nodes[node as usize].first.is_rival = entry.is_rival;
         }
         self.heads[version].node = node;
         for other in 0..self.heads.len() {
@@ -954,6 +964,13 @@ impl Stack {
         let head = &mut self.heads[version];
         head.node_count_at_last_error = head.node_count_at_last_error.min(count);
         count - head.node_count_at_last_error
+    }
+
+    /// Note that there were other versions when the first token of the subtree
+    /// on top was shifted.
+    pub(crate) fn mark_rival(&mut self, version: Version) {
+        let index = self.known_index(self.heads[version].node);
+        self.nodes[index].first.is_rival = true;
     }
 
     /// `ts_stack_push`. Takes over the reference to the subtree.
