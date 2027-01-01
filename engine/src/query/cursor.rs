@@ -1125,10 +1125,13 @@ impl TSQueryCursor {
         } else if self.pool.limit == u32::MAX || self.states[start].captures == NO_ID {
             MAX_ENDLESS_SPLITS
         } else {
-            // Each new state takes a list from the pool or from another state,
-            // and that ends it.
+            // Each new state takes a list from the pool, or from a state that can
+            // still fail. This ends when states that are sure to match have all
+            // lists, and one way around makes at least one of these.
             let lists = self.pool.lists.len().max(self.pool.limit as usize);
-            (lists + self.states.len()).clamp(MAX_ENDLESS_SPLITS, 1 << 16)
+            (lists + self.states.len())
+                .saturating_mul(query.steps.len())
+                .clamp(MAX_ENDLESS_SPLITS, 1 << 16)
         };
         let mut copies = 0;
         let mut index = start;
