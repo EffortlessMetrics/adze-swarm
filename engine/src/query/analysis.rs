@@ -14,7 +14,7 @@ const MAX_ITERATIONS: u32 = 256;
 const NO_GRAPH: u16 = u16::MAX;
 
 /// `AnalysisStateEntry`.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct StackEntry {
     parse_state: TSStateId,
     parent_symbol: TSSymbol,
@@ -24,6 +24,14 @@ struct StackEntry {
 }
 
 impl StackEntry {
+    const EMPTY: Self = Self {
+        parse_state: 0,
+        parent_symbol: 0,
+        child_index: 0,
+        field: 0,
+        done: false,
+    };
+
     /// For the comparison of [`AnalysisState`].
     fn key(self) -> u64 {
         u64::from(self.child_index) << 48
@@ -34,7 +42,7 @@ impl StackEntry {
 }
 
 /// `AnalysisState`: a place in a node that the grammar could make.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct AnalysisState {
     stack: [StackEntry; MAX_DEPTH],
     depth: u16,
@@ -43,35 +51,54 @@ struct AnalysisState {
 }
 
 impl AnalysisState {
+    const EMPTY: Self = Self {
+        stack: [StackEntry::EMPTY; MAX_DEPTH],
+        depth: 0,
+        step_index: 0,
+        root_symbol: 0,
+    };
+
     fn new(step_index: u16, parse_state: TSStateId, symbol: TSSymbol) -> Self {
         let mut state = Self {
             depth: 1,
             step_index,
             root_symbol: symbol,
-            ..Self::default()
+            ..Self::EMPTY
         };
-        state.stack[0].parse_state = parse_state;
-        state.stack[0].parent_symbol = symbol;
+        let top = state.top_mut();
+        top.parse_state = parse_state;
+        top.parent_symbol = symbol;
         state
     }
 
+    #[inline]
     fn entries(&self) -> &[StackEntry] {
-        &self.stack[..usize::from(self.depth)]
+        (self.stack.get(..usize::from(self.depth))).unwrap_or(&self.stack)
     }
 
-    /// `analysis_state__top`.
-    fn top(&self) -> usize {
-        usize::from(self.depth).saturating_sub(1)
+    /// `analysis_state__top`. The first entry if there is none.
+    #[inline]
+    fn top(&self) -> &StackEntry {
+        let [first, others @ ..] = &self.stack;
+        let index = usize::from(self.depth).checked_sub(2);
+        index.and_then(|index| others.get(index)).unwrap_or(first)
+    }
+
+    /// [`Self::top`], to change it.
+    #[inline]
+    fn top_mut(&mut self) -> &mut StackEntry {
+        let [first, others @ ..] = &mut self.stack;
+        let index = usize::from(self.depth).checked_sub(2);
+        (index.and_then(|index| others.get_mut(index))).unwrap_or(first)
     }
 
     /// `analysis_state__recursion_depth`.
     fn recursion_depth(&self) -> u32 {
         let entries = self.entries();
-        let is_repeated = |index: &usize| {
-            let symbol = entries[*index].parent_symbol;
-            (entries[..*index].iter()).any(|entry| entry.parent_symbol == symbol)
+        let is_repeated = |(index, entry): &(usize, &StackEntry)| {
+            (entries.iter().take(*index)).any(|other| other.parent_symbol == entry.parent_symbol)
         };
-        (0..entries.len()).filter(is_repeated).count() as u32
+        entries.iter().enumerate().filter(is_repeated).count() as u32
     }
 
     /// `analysis_state__compare`.
@@ -79,14 +106,15 @@ impl AnalysisState {
         if self.depth < other.depth {
             return Ordering::Greater;
         }
-        for (index, entry) in self.entries().iter().enumerate() {
-            if index >= usize::from(other.depth) {
-                return Ordering::Less;
-            }
-            match entry.key().cmp(&other.stack[index].key()) {
+        let entries = self.stack.iter().zip(&other.stack);
+        for (entry, other) in entries.take(other.depth.into()) {
+            match entry.key().cmp(&other.key()) {
                 Ordering::Equal => {}
                 different => return different,
             }
+        }
+        if self.depth > other.depth {
+            return Ordering::Less;
         }
         self.step_index.cmp(&other.step_index)
     }
@@ -104,12 +132,16 @@ struct Pool {
 
 impl Pool {
     fn get(&self, id: u32) -> &AnalysisState {
-        &self.states[id as usize]
+        let state = self.states.get(id as usize);
+        debug_assert!(state.is_some(), "no such state");
+        state.unwrap_or(&AnalysisState::EMPTY)
     }
 
     fn store(&mut self, state: &AnalysisState) -> u32 {
-        if let Some(id) = self.free.pop() {
-            self.states[id as usize] = *state;
+        if let Some(id) = self.free.pop()
+            && let Some(place) = self.states.get_mut(id as usize)
+        {
+            *place = *state;
             return id;
         }
         self.states.push(*state);
@@ -162,23 +194,32 @@ struct Graph {
 }
 
 /// `StatePredecessorMap`: for each state, a count and that many states.
-struct Predecessors(Vec<TSStateId>);
+struct Predecessors(Vec<[TSStateId; MAX_PREDECESSORS + 1]>);
 
 impl Predecessors {
-    const ROW: usize = MAX_PREDECESSORS + 1;
+    fn new(state_count: u16) -> Self {
+        Self(vec![[0; MAX_PREDECESSORS + 1]; usize::from(state_count)])
+    }
 
     fn add(&mut self, state: TSStateId, predecessor: TSStateId) {
-        let row = &mut self.0[usize::from(state) * Self::ROW..][..Self::ROW];
-        let count = usize::from(row[0]);
-        if count == 0 || count < MAX_PREDECESSORS && row[count] != predecessor {
-            row[0] += 1;
-            row[count + 1] = predecessor;
+        let Some([count, states @ ..]) = self.0.get_mut(usize::from(state)) else {
+            return;
+        };
+        let size = usize::from(*count);
+        let last = size.checked_sub(1).and_then(|last| states.get(last));
+        if last != Some(&predecessor)
+            && let Some(place) = states.get_mut(size)
+        {
+            *place = predecessor;
+            *count += 1;
         }
     }
 
     fn get(&self, state: TSStateId) -> &[TSStateId] {
-        let row = &self.0[usize::from(state) * Self::ROW..][..Self::ROW];
-        &row[1..][..usize::from(row[0])]
+        let Some([count, states @ ..]) = self.0.get(usize::from(state)) else {
+            return &[];
+        };
+        states.get(..usize::from(*count)).unwrap_or(states)
     }
 }
 
@@ -193,12 +234,12 @@ struct Graphs {
 
 impl Graphs {
     fn place(places: &[u16], symbol: TSSymbol) -> Option<usize> {
-        let index = usize::from(symbol).min(places.len() - 1);
-        (places[index] != NO_GRAPH).then(|| places[index].into())
+        let place = *places.get(usize::from(symbol)).or(places.last())?;
+        (place != NO_GRAPH).then(|| place.into())
     }
 
     fn get(&self, symbol: TSSymbol) -> Option<&Graph> {
-        Self::place(&self.places, symbol).map(|place| &self.graphs[place])
+        self.graphs.get(Self::place(&self.places, symbol)?)
     }
 
     /// Scan the parse table for the states where nodes of these symbols and of
@@ -213,7 +254,9 @@ impl Graphs {
         let set_places = |places: &mut [u16], graphs: &mut dyn Iterator<Item = TSSymbol>| {
             places.fill(NO_GRAPH);
             for (place, symbol) in graphs.enumerate() {
-                places[usize::from(symbol).min(count)] = place as u16;
+                if let Some(own) = places.get_mut(usize::from(symbol).min(count)) {
+                    *own = place as u16;
+                }
             }
         };
         set_places(&mut places, &mut symbols.iter().copied());
@@ -228,11 +271,13 @@ impl Graphs {
         // For each symbol of the grammar, the graphs of its names in the tree.
         let mut targets = vec![Vec::new(); language.symbol_count() as usize];
         for_each_alias(language, |symbol, alias| {
-            targets[usize::from(symbol)].extend(Self::place(&places, alias));
+            if let Some(targets) = targets.get_mut(usize::from(symbol)) {
+                targets.extend(Self::place(&places, alias));
+            }
         });
 
         let state_count = language.state_count() as u16;
-        let mut predecessors = Predecessors(vec![0; usize::from(state_count) * Predecessors::ROW]);
+        let mut predecessors = Predecessors::new(state_count);
         for state in 1..state_count {
             let is_primary = language.state_is_primary(state);
             for_each_lookahead(language, state, |symbol, lookahead| match lookahead {
@@ -243,9 +288,11 @@ impl Graphs {
                         if kind == ACTION_REDUCE {
                             // SAFETY: the kind says so.
                             let reduce = unsafe { action.reduce };
-                            for target in &targets[usize::from(reduce.symbol)] {
-                                let nodes = &mut graphs[*target].nodes;
-                                if nodes.last().is_none_or(|node| node.state != state) {
+                            let targets = targets.get(usize::from(reduce.symbol));
+                            for target in targets.into_iter().flatten() {
+                                if let Some(Graph { nodes, .. }) = graphs.get_mut(*target)
+                                    && nodes.last().is_none_or(|node| node.state != state)
+                                {
                                     nodes.push(GraphNode {
                                         state,
                                         child_index: reduce.child_count & 0x7f,
@@ -268,10 +315,11 @@ impl Graphs {
                         predecessors.add(next, state);
                     }
                     if is_primary {
-                        for target in &targets[usize::from(symbol)] {
-                            let starts = &mut graphs[*target].start_states;
-                            if starts.last() != Some(&state) {
-                                starts.push(state);
+                        for target in targets.get(usize::from(symbol)).into_iter().flatten() {
+                            if let Some(Graph { start_states, .. }) = graphs.get_mut(*target)
+                                && start_states.last() != Some(&state)
+                            {
+                                start_states.push(state);
                             }
                         }
                     }
@@ -313,9 +361,9 @@ impl Graphs {
 impl TSQuery {
     /// The steps below a step.
     fn child_steps(&self, index: usize) -> std::ops::Range<usize> {
-        let depth = self.steps[index].depth;
+        let depth = step_at(&self.steps, index).depth;
         let start = index + 1;
-        let count = (self.steps[start..].iter())
+        let count = (self.steps.get(start..).unwrap_or_default().iter())
             .take_while(|step| step.depth != PATTERN_DONE && step.depth > depth)
             .count();
         start..start + count
@@ -335,7 +383,7 @@ impl TSQuery {
         let parents = self.mark_steps()?;
         let language = self.language;
         let symbols = (parents.iter())
-            .map(|parent| self.steps[*parent].symbol)
+            .map(|parent| step_at(&self.steps, *parent).symbol)
             .collect();
         let graphs = Graphs::new(language, symbols);
         let mut analysis = Analysis::default();
@@ -352,24 +400,25 @@ impl TSQuery {
     fn mark_steps(&mut self) -> Result<Vec<usize>, u32> {
         let mut parents = Vec::new();
         for index in 0..self.steps.len() {
-            let step = self.steps[index];
+            let step = *step_at(&self.steps, index);
             let guaranteed = flag::ROOT_GUARANTEED | flag::PARENT_GUARANTEED;
             if step.depth == PATTERN_DONE {
-                self.steps[index].flags |= guaranteed;
+                self.edit_step(index, |step| step.flags |= guaranteed);
                 continue;
             }
             let is_wildcard = step.symbol == WILDCARD;
-            let mut has_captures = step.captures[0] != NONE;
+            let mut has_captures = step.is_captured();
             let children = self.child_steps(index);
-            for child in &mut self.steps[children.clone()] {
-                has_captures |= child.captures[0] != NONE;
+            for child in self.steps.get_mut(children.clone()).unwrap_or_default() {
+                has_captures |= child.is_captured();
                 if !is_wildcard {
                     child.flags |= guaranteed;
                 }
             }
-            let flags = &mut self.steps[index].flags;
-            *flags = (*flags & !flag::CONTAINS_CAPTURES)
-                | (flag::CONTAINS_CAPTURES * u16::from(has_captures));
+            let captures = flag::CONTAINS_CAPTURES * u16::from(has_captures);
+            self.edit_step(index, |step| {
+                step.flags = step.flags & !flag::CONTAINS_CAPTURES | captures;
+            });
             if children.is_empty() {
                 continue;
             }
@@ -381,8 +430,8 @@ impl TSQuery {
                 // All children have to be subtypes.
                 let subtypes = subtypes(self.language, step.supertype);
                 for child in children {
-                    let symbol = self.steps[child].symbol;
-                    if self.steps[child].depth == step.depth + 1
+                    let Step { symbol, depth, .. } = *step_at(&self.steps, child);
+                    if depth == step.depth + 1
                         && symbol != WILDCARD
                         && !subtypes.contains(&symbol)
                         && let Some(offset) = (self.step_offsets.iter())
@@ -404,7 +453,7 @@ impl TSQuery {
         analysis: &mut Analysis,
         parent: usize,
     ) -> Result<(), u32> {
-        let symbol = self.steps[parent].symbol;
+        let Step { symbol, depth, .. } = *step_at(&self.steps, parent);
         if symbol == SYM_ERROR {
             return Ok(());
         }
@@ -423,7 +472,7 @@ impl TSQuery {
         let guaranteed = flag::ROOT_GUARANTEED | flag::PARENT_GUARANTEED;
         let children = self.child_steps(parent);
         if analysis.did_abort {
-            for step in &mut self.steps[children] {
+            for step in self.steps.get_mut(children).unwrap_or_default() {
                 if !step.has(flag::DEAD_END) {
                     step.flags &= !guaranteed;
                 }
@@ -434,12 +483,12 @@ impl TSQuery {
             let step = analysis.final_steps.last().copied();
             return Err(self.offset_of_step(step.unwrap_or(parent as u16)));
         }
-        let depth = self.steps[parent].depth;
-        for step in &analysis.final_steps {
-            let step = &mut self.steps[usize::from(*step)];
-            if step.depth != PATTERN_DONE && step.depth > depth && !step.has(flag::DEAD_END) {
-                step.flags &= !guaranteed;
-            }
+        for index in &analysis.final_steps {
+            self.edit_step((*index).into(), |step| {
+                if step.depth != PATTERN_DONE && step.depth > depth && !step.has(flag::DEAD_END) {
+                    step.flags &= !guaranteed;
+                }
+            });
         }
         Ok(())
     }
@@ -471,8 +520,10 @@ impl TSQuery {
                 break;
             }
             analysis.pool.clear(&mut analysis.next_states);
-            for index in 0..analysis.states.len() {
-                let state = *analysis.pool.get(analysis.states[index]);
+            let mut index = 0;
+            while let Some(&id) = analysis.states.get(index) {
+                let state = *analysis.pool.get(id);
+                index += 1;
                 // Advance only those states that are behind the others.
                 if let Some(last) = analysis.next_states.last() {
                     match state.compare(analysis.pool.get(*last)) {
@@ -484,7 +535,8 @@ impl TSQuery {
                             continue;
                         }
                         Ordering::Greater => {
-                            for id in &analysis.states[index..] {
+                            // This one and those behind it.
+                            for id in analysis.states.iter().skip(index - 1) {
                                 let state = *analysis.pool.get(*id);
                                 let id = analysis.pool.store(&state);
                                 analysis.next_states.push(id);
@@ -512,7 +564,7 @@ impl TSQuery {
         recursion_limit: u32,
     ) {
         let language = self.language;
-        let top = state.stack[state.top()];
+        let top = state.top();
         let Some(graph) = graphs.get(top.parent_symbol) else {
             return;
         };
@@ -540,7 +592,7 @@ impl TSQuery {
             };
             let start = (graph.nodes)
                 .partition_point(|node| (node.state, node.child_index) < (next_state, next_index));
-            for node in &graph.nodes[start..] {
+            for node in graph.nodes.get(start..).unwrap_or_default() {
                 if (node.state, node.child_index) != (next_state, next_index) {
                     break;
                 }
@@ -566,8 +618,8 @@ impl TSQuery {
         recursion_limit: u32,
     ) {
         let language = self.language;
-        let step = &self.steps[usize::from(state.step_index)];
-        let top = state.stack[state.top()];
+        let step = step_at(&self.steps, state.step_index);
+        let top = state.top();
         let child_index = top.child_index;
         let alias = language.alias_at(node.production, child_index.into());
         let visible_symbol = if alias != 0 {
@@ -577,21 +629,15 @@ impl TSQuery {
         } else {
             0
         };
-        let mut field = top.field;
-        if field == 0 {
-            field = (language.field_map(node.production).iter())
+        let field = || match top.field {
+            0 => (language.field_map(node.production).iter())
                 .find(|entry| !entry.inherited && u16::from(entry.child_index) == child_index)
-                .map_or(0, |entry| entry.field_id);
-        }
-
-        // A state behind this child.
-        let mut next = *state;
-        let next_top = next.top();
-        next.stack[next_top].child_index = node.child_index.into();
-        next.stack[next_top].parse_state = node.state;
-        next.stack[next_top].done |= node.done;
+                .map_or(0, |entry| entry.field_id),
+            field => field,
+        };
 
         let mut does_match = false;
+        let mut is_hidden = false;
         if step.symbol == SYM_ERROR {
             // An error can be anywhere.
             does_match = true;
@@ -604,24 +650,36 @@ impl TSQuery {
             let is_in_supertype =
                 || (state.entries().iter()).any(|entry| entry.parent_symbol == step.supertype);
             does_match = has_symbol
-                && (step.field == 0 || step.field == field)
+                && (step.field == 0 || step.field == field())
                 && (step.supertype == 0 || is_in_supertype());
-        } else if u32::from(symbol) >= language.token_count() {
+        } else {
+            is_hidden = u32::from(symbol) >= language.token_count();
+        }
+        if !does_match && !is_hidden && node.state == parse_state {
+            return;
+        }
+
+        // A state behind this child.
+        let mut next = *state;
+        let next_top = next.top_mut();
+        next_top.child_index = node.child_index.into();
+        next_top.parse_state = node.state;
+        next_top.done |= node.done;
+        if is_hidden {
             // Go into a hidden child. Its parent needs no entry any more if this
             // is the last child.
-            if !next.stack[next.top()].done {
+            if !next.top().done {
                 if usize::from(next.depth) + 1 >= MAX_DEPTH {
                     analysis.did_abort = true;
                     return;
                 }
                 next.depth += 1;
             }
-            let top = next.top();
-            next.stack[top] = StackEntry {
+            *next.top_mut() = StackEntry {
                 parse_state,
                 parent_symbol: symbol,
                 child_index: 0,
-                field,
+                field: field(),
                 done: false,
             };
             if next.recursion_depth() > recursion_limit {
@@ -629,7 +687,7 @@ impl TSQuery {
                 return;
             }
         }
-        while next.depth > 0 && next.stack[next.top()].done {
+        while next.depth > 0 && next.top().done {
             next.depth -= 1;
         }
 
@@ -637,7 +695,7 @@ impl TSQuery {
             // Behind all steps below this one.
             loop {
                 next.step_index = next.step_index.wrapping_add(1);
-                let depth = self.steps[usize::from(next.step_index)].depth;
+                let depth = step_at(&self.steps, next.step_index).depth;
                 if depth == PATTERN_DONE || depth <= step.depth {
                     break;
                 }
@@ -677,11 +735,13 @@ impl TSQuery {
                 let start = slice.offset as usize;
                 start..start + slice.length as usize
             };
-            let captures: Vec<u32> = (self.predicate_steps[range(pattern.predicate_steps)].iter())
+            let predicates = self.predicate_steps.get(range(pattern.predicate_steps));
+            let captures: Vec<u32> = (predicates.unwrap_or_default().iter())
                 .filter(|step| step.kind == PREDICATE_STEP_CAPTURE)
                 .map(|step| step.value_id)
                 .collect();
-            for step in &mut self.steps[range(pattern.steps)] {
+            let steps = self.steps.get_mut(range(pattern.steps));
+            for step in steps.unwrap_or_default() {
                 let mut own = step.captures.iter().take_while(|capture| **capture != NONE);
                 if own.any(|capture| captures.contains(&u32::from(*capture))) {
                     step.flags &= !flag::ROOT_GUARANTEED;
@@ -696,7 +756,7 @@ impl TSQuery {
         while !done {
             done = true;
             for index in (1..self.steps.len()).rev() {
-                let mut step = &self.steps[index];
+                let mut step = step_at(&self.steps, index);
                 if step.depth == PATTERN_DONE {
                     continue;
                 }
@@ -712,10 +772,10 @@ impl TSQuery {
                     {
                         break false;
                     }
-                    step = &self.steps[usize::from(step.alternative)];
+                    step = step_at(&self.steps, step.alternative);
                 };
-                let previous = &mut self.steps[index - 1];
                 if !is_sure
+                    && let Some(previous) = self.steps.get_mut(index - 1)
                     && !previous.has(flag::DEAD_END)
                     && previous.depth != PATTERN_DONE
                     && previous.has(flag::ROOT_GUARANTEED)
@@ -731,9 +791,10 @@ impl TSQuery {
     /// cursor must not skip them.
     fn find_rootless_patterns(&mut self, graphs: &Graphs, analysis: &mut Analysis) {
         analysis.did_abort = false;
-        for index in 0..self.pattern_map.len() {
-            let entry = self.pattern_map[index];
-            let symbol = self.steps[usize::from(entry.step_index)].symbol;
+        let mut index = 0;
+        while let Some(&entry) = self.pattern_map.get(index) {
+            index += 1;
+            let symbol = self.first_step(&entry).symbol;
             if entry.is_rooted || symbol == WILDCARD {
                 continue;
             }
@@ -751,8 +812,10 @@ impl TSQuery {
                 }
             }
             self.perform_analysis(graphs, analysis, false);
-            if !analysis.finished_symbols.is_empty() {
-                self.patterns[usize::from(entry.pattern_index)].is_non_local = true;
+            if !analysis.finished_symbols.is_empty()
+                && let Some(pattern) = self.patterns.get_mut(usize::from(entry.pattern_index))
+            {
+                pattern.is_non_local = true;
             }
             for symbol in &analysis.finished_symbols {
                 insert_sorted(&mut self.repeat_symbols_with_rootless_patterns, *symbol);

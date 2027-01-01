@@ -65,7 +65,7 @@ pub fn decode_utf8(text: &[u8]) -> (i32, u32) {
 pub fn decode_utf16(text: &[u8], big: bool) -> (i32, u32) {
     let unit = |index: usize| {
         let bytes = text.get(index * 2..index * 2 + 2)?;
-        let bytes = [bytes[0], bytes[1]];
+        let bytes = <[u8; 2]>::try_from(bytes).ok()?;
         Some(if big {
             u16::from_be_bytes(bytes)
         } else {

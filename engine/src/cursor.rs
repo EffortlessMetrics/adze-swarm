@@ -537,8 +537,8 @@ impl TreeCursor {
         // parent.
         let mut position = parent.position;
         let children = parent.subtree().children();
-        for pair in children.windows(2).take(entry.child_index as usize) {
-            position = position.plus(pair[0].size()).plus(pair[1].padding());
+        for [child, next] in children.array_windows().take(entry.child_index as usize) {
+            position = position.plus(child.size()).plus(next.padding());
         }
         let last = self.size as usize - 1;
         // SAFETY: there is an entry at this index, see above.
@@ -655,8 +655,8 @@ impl TreeCursor {
         let entries = self.entries();
         // The node and the hidden ones around it, because a field can belong to
         // a hidden node.
-        for pair in entries.windows(2).rev() {
-            let (parent, entry) = (pair[0].subtree(), &pair[1]);
+        for [parent, entry] in entries.array_windows().rev() {
+            let parent = parent.subtree();
             let subtree = entry.subtree();
             let production = parent.production_id();
             let aliases = language.alias_sequence(production);

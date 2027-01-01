@@ -584,16 +584,15 @@ macro_rules! with {
 /// `ts_node_start_byte`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_byte(node: TSNode) -> u32 {
-    node.context[0]
+    let [bytes, ..] = node.context;
+    bytes
 }
 
 /// `ts_node_start_point`.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_node_start_point(node: TSNode) -> TSPoint {
-    TSPoint {
-        row: node.context[1],
-        column: node.context[2],
-    }
+    let [_, row, column, _] = node.context;
+    TSPoint { row, column }
 }
 
 /// `ts_node_end_byte`.
@@ -900,9 +899,9 @@ pub unsafe extern "C" fn ts_node_named_descendant_for_point_range(
 pub unsafe extern "C" fn ts_node_edit(node: *mut TSNode, edit: *const TSInputEdit) {
     // SAFETY: see the module.
     let (context, edit) = unsafe { (&mut (*node).context, &*edit) };
-    let [byte, row, column, _] = *context;
-    let Length { bytes, extent } = edited(Length::new(byte, row, column), edit);
-    (context[0], context[1], context[2]) = (bytes, extent.row, extent.column);
+    let [byte, row, column, _] = context;
+    let Length { bytes, extent } = edited(Length::new(*byte, *row, *column), edit);
+    (*byte, *row, *column) = (bytes, extent.row, extent.column);
 }
 
 /// `ts_point_edit`.
