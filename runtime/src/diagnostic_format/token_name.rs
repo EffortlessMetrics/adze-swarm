@@ -38,8 +38,17 @@ pub(super) fn token_name(pattern: &str) -> Option<&'static str> {
 fn exact_name(pattern: &str) -> Option<&'static str> {
     match pattern {
         r"\d+" | r"\d" | "[0-9]+" | "[0-9]" => Some("number"),
-        "[a-zA-Z_][a-zA-Z0-9_]+" | "[a-z]+" | "[a-z_]+" => Some("identifier"),
+        "[a-zA-Z_][a-zA-Z0-9_]+"
+        | "[a-z]+"
+        | "[a-z_]+"
+        | "[a-zA-Z]+"
+        | "[A-Za-z]+"
+        | "[a-zA-Z_]+"
+        | "[A-Za-z_]+" => Some("identifier"),
         r"\s+" | r"\s" => Some("whitespace"),
+        r"\n" | r"\n+" | r"\r?\n" | r"(\r?\n)+" | r"\r\n|\n" | r"[\r\n]+" | r"[\r\n]" => {
+            Some("newline")
+        }
         _ => None,
     }
 }
@@ -193,6 +202,10 @@ fn number_form(part: &str) -> Option<NumberForm> {
             '?' | '*' | '+' => continue,
             _ => return None,
         };
+        // `5e` is no number.
+        if previous == Some(Item::Exponent) && item != Item::Digits {
+            return None;
+        }
         match (item, previous) {
             (Item::Digits | Item::Point, _) => {}
             (Item::Separator | Item::Exponent, Some(_)) => {}
@@ -372,6 +385,7 @@ mod tests {
             Some("identifier"),
             &[
                 "[a-zA-Z_][a-zA-Z0-9_]*",
+                "[a-zA-Z_]+",
                 "[A-Za-z_][A-Za-z0-9_]*",
                 r"[a-zA-Z_]\w*",
                 r"[_a-zA-Z$][\da-zA-Z_$]*",
@@ -400,6 +414,7 @@ mod tests {
                 r"\.",
                 r"\.?",
                 r"\d+e",
+                r"\d+e_",
                 r"\d+_",
                 r"\d+|0x",
                 r"(?:\d+e|\d+)",
