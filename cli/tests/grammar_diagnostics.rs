@@ -55,13 +55,20 @@ fn a_tree_sitter_grammar_points_to_the_import_guide() {
     // A project that imports a grammar has no Rust grammar to build.
     fs::create_dir(path.join("src")).unwrap();
     fs::write(path.join("src/main.rs"), "fn main() {}").unwrap();
-    grammar_command(path, "build", ".")
+    for target in [".", "src/main.rs"] {
+        grammar_command(path, "build", target)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "No adze grammar definitions found",
+            ))
+            .stderr(predicate::str::contains("import-a-tree-sitter-grammar.md"));
+    }
+    // A mistyped path is not an imported grammar.
+    grammar_command(path, "parse", "other/grammar.js")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains(
-            "No adze grammar definitions found",
-        ))
-        .stderr(predicate::str::contains("import-a-tree-sitter-grammar.md"));
+        .stderr(predicate::str::contains("Could not read grammar file"));
 }
 
 #[test]

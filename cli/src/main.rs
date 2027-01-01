@@ -980,7 +980,7 @@ fn build_grammar(
     drop(staged);
     if parsers.is_empty() {
         let imported = ["grammar.js", "grammar.json", "src/grammar.json"];
-        let hint = if imported.iter().any(|name| path.join(name).is_file()) {
+        let hint = if imported.iter().any(|name| project_dir.join(name).is_file()) {
             format!(
                 ". It has a Tree-sitter grammar, which `cargo build` builds through `build.rs`. See {}",
                 grammar_source::IMPORT_GUIDE

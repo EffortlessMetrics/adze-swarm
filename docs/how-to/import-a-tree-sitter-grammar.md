@@ -163,17 +163,26 @@ Some grammars are made of several files. The one for C++ extends the grammar for
 C from another repository, and the one for TypeScript extends JavaScript's. The
 easiest way is to use the finished `src/grammar.json` instead, which nearly every
 grammar repository and every grammar crate on crates.io has. Copy it next to
-`Cargo.toml` and change two lines of `build.rs`:
+`Cargo.toml` and change three lines of `build.rs`:
 
 ```rust,ignore
+use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_json};
+
 println!("cargo::rerun-if-changed=grammar.json");
 build_parser_from_grammar_json(Path::new("grammar.json"), BuildOptions::default())?;
 ```
 
 The parser is the same. To build from the JavaScript files, keep their folders as
 they are in the repository and put the packages that they require into
-`node_modules`. Let Cargo watch every file that
-`adze_tool::grammar_js::evaluate_grammar_js_file` lists.
+`node_modules`. Replace the `rerun-if-changed` line, so that Cargo also watches
+the files that the grammar loads:
+
+```rust,ignore
+let grammar = adze_tool::grammar_js::evaluate_grammar_js_file(Path::new("grammar.js"))?;
+for file in &grammar.files {
+    println!("cargo::rerun-if-changed={}", file.display());
+}
+```
 
 ## When something fails
 
