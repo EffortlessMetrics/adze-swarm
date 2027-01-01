@@ -2898,9 +2898,15 @@ fn children_by_number_are_those_of_a_cursor() {
         check!(blocks, "a(b)\ndef f(a):\n  g(a)\n".repeat(count));
         check!(blocks, format!("def f(a):\n{}", "  g(a)\n".repeat(count)));
         check!(calls, format!("all {}d", "let a; ".repeat(count)));
-        check!(calls, format!("<<{}>> def a: b;", "#{f(a) }x".repeat(count)));
+        check!(
+            calls,
+            format!("<<{}>> def a: b;", "#{f(a) }x".repeat(count))
+        );
         check!(lists, format!("{}a", "a, ".repeat(count)));
-        check!(comments, "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i\n".repeat(count));
+        check!(
+            comments,
+            "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i\n".repeat(count)
+        );
     }
     assert!(looked > 50_000, "looked at {looked} children only");
 }
