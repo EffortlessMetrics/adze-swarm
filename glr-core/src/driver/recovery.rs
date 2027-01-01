@@ -663,8 +663,9 @@ impl Driver<'_> {
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
             let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
+            let found_is_eof = error.found_is_eof;
             state.nodes.trial = true;
-            let repair = if error.found_is_eof {
+            let repair = if found_is_eof {
                 self.repair_end(&mut state, &mut search, &mut error)
             } else if end > start {
                 self.repair_token(&mut state, &mut search, &error)
@@ -704,9 +705,10 @@ impl Driver<'_> {
                     for symbol in symbols {
                         self.insert(&mut state, symbol, start)?;
                     }
-                    if empty {
-                        // The input is complete now, but the scanner would
-                        // give its token again.
+                    if found_is_eof {
+                        // The search showed that the input can end here. A
+                        // scanner asked once more could give the finished stack
+                        // an empty token, and the search would begin again.
                         break;
                     }
                     start

@@ -962,7 +962,6 @@ impl<'t> Driver<'t> {
 
         let mut pos = self.first_byte;
         let mut inserts_at_pos: u32 = 0;
-        let mut inserted = None;
         let mut zero_width_shifts = 0;
         let mut rereads = 0;
         let mut eof_expected = None;
@@ -1454,7 +1453,6 @@ impl<'t> Driver<'t> {
                     }
                     pos = token_start;
                     inserts_at_pos = inserts_at_pos.saturating_add(1);
-                    inserted = Some(pos);
                     continue;
                 }
 
@@ -1536,22 +1534,6 @@ impl<'t> Driver<'t> {
             } else {
                 zero_width_shifts += 1;
                 if zero_width_shifts > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
-                    if inserted == Some(pos) {
-                        // Only the added text made room for these tokens, so
-                        // the mistake is the input and not the scanner.
-                        let found_is_eof = pos >= input.len();
-                        let expected = match eof_expected {
-                            Some(expected) => expected,
-                            None => self.expected_terminals(&mut state, pos)?,
-                        };
-                        return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
-                            byte_start: pos,
-                            byte_end: pos,
-                            found: found_is_eof.then_some(self.tables.eof_symbol),
-                            found_is_eof,
-                            expected,
-                        })));
-                    }
                     return Err(GlrError::Lex(format!(
                         "too many zero-width tokens at byte {pos}"
                     )));
