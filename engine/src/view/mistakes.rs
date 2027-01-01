@@ -40,25 +40,94 @@ const STEPS: usize = 4096;
 /// How many readings of the text in an `ERROR` node to follow.
 const READINGS: usize = 16;
 
-/// A parse stack. The lower part is shared.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stack {
-    shared: usize,
-    own: Vec<TSStateId>,
+/// Parse stacks that share their lower parts. Each state knows the one below it,
+/// so a step takes the same time on a high stack as on a low one.
+struct Stacks<'a, 't> {
+    /// The states in front of the mistake, from below.
+    base: &'a [Entry<'t>],
+    /// The states above those, each with the stack below it.
+    own: Vec<(TSStateId, Stack)>,
 }
 
-impl Stack {
-    fn top(&self, base: &[Entry<'_>]) -> Option<TSStateId> {
-        (self.own.last().copied()).or_else(|| {
-            base.get(self.shared.checked_sub(1)?)
-                .map(|entry| entry.state)
-        })
+/// The height of a stack for the states in front of the mistake. Further
+/// numbers stand for the other states, in the order in which they came.
+type Stack = usize;
+
+impl Stacks<'_, '_> {
+    /// The state on the top, and the stack below it.
+    fn split(&self, stack: Stack) -> Option<(TSStateId, Stack)> {
+        let index = stack.checked_sub(1)?;
+        match index.checked_sub(self.base.len()) {
+            Some(index) => self.own.get(index).copied(),
+            None => self.base.get(index).map(|entry| (entry.state, index)),
+        }
     }
 
-    fn pop(&mut self, count: usize) {
-        let own = self.own.len().min(count);
-        self.own.truncate(self.own.len() - own);
-        self.shared = self.shared.saturating_sub(count - own);
+    fn top(&self, stack: Stack) -> Option<TSStateId> {
+        self.split(stack).map(|(state, _)| state)
+    }
+
+    fn pop(&self, mut stack: Stack, count: usize) -> Stack {
+        for _ in 0..count {
+            stack = self.split(stack).map_or(0, |(_, below)| below);
+        }
+        stack
+    }
+
+    fn push(&mut self, stack: Stack, state: TSStateId) -> Stack {
+        self.own.push((state, stack));
+        self.base.len() + self.own.len()
+    }
+
+    /// The stacks behind a token, for each way to read it. The result is empty
+    /// if the token does not fit.
+    fn shift(&mut self, language: Lang, from: &[Stack], symbol: TSSymbol) -> Vec<Stack> {
+        let mut done = Vec::new();
+        if symbol >= SYM_ERROR_REPEAT {
+            return done;
+        }
+        let mut open = from.to_vec();
+        let mut steps = STEPS;
+        while let Some(stack) = open.pop() {
+            let Some(state) = self.top(stack) else {
+                continue;
+            };
+            for action in language.table_entry(state, symbol).as_slice() {
+                if steps == 0 || done.len() == READINGS {
+                    return done;
+                }
+                steps -= 1;
+                // SAFETY: the kind says which action this is.
+                unsafe {
+                    match action.kind {
+                        ACTION_SHIFT if action.shift.extra => done.push(stack),
+                        ACTION_SHIFT if !action.shift.repetition => {
+                            done.push(self.push(stack, action.shift.state));
+                        }
+                        ACTION_ACCEPT => done.push(stack),
+                        ACTION_REDUCE => {
+                            let below = self.pop(stack, usize::from(action.reduce.child_count));
+                            let state = (self.top(below)).map_or(0, |state| {
+                                language.next_state(state, action.reduce.symbol)
+                            });
+                            if state != 0 {
+                                open.push(self.push(below, state));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        done
+    }
+
+    /// Whether the token fits behind this stack.
+    fn fits(&mut self, language: Lang, stack: Stack, symbol: TSSymbol) -> bool {
+        let known = self.own.len();
+        let fits = !self.shift(language, &[stack], symbol).is_empty();
+        self.own.truncate(known);
+        fits
     }
 }
 
@@ -225,15 +294,15 @@ fn describe<'t>(
 ) -> Mistake<'t> {
     let height = stack.len();
     let gone = reopen(language, stack, stop);
-    let base = stack.as_slice();
-    let mut readings = vec![Stack {
-        shared: base.len(),
+    let mut stacks = Stacks {
+        base: stack.as_slice(),
         own: Vec::new(),
-    }];
+    };
+    let mut readings = vec![stack.len()];
     let mut wrong = None;
     if node.is_error() {
         for token in tokens(node) {
-            let next = shift(language, base, &readings, token.symbol());
+            let next = stacks.shift(language, &readings, token.symbol());
             if next.is_empty() || stop() {
                 wrong = Some(token);
                 break;
@@ -248,15 +317,15 @@ fn describe<'t>(
     };
     let wrong = wrong.or_else(|| node.tree().token_from(behind, stop));
     let mut expected = Vec::new();
-    for reading in &readings {
-        let Some(state) = reading.top(base) else {
+    for &reading in &readings {
+        let Some(state) = stacks.top(reading) else {
             continue;
         };
         language.for_each_in_state(state, |symbol, _| {
             if u32::from(symbol) < language.token_count()
                 && !expected.contains(&symbol)
                 && !stop()
-                && !shift(language, base, std::slice::from_ref(reading), symbol).is_empty()
+                && stacks.fits(language, reading, symbol)
                 && !is_extra_in(language, state, symbol)
             {
                 expected.push(symbol);
@@ -307,49 +376,4 @@ fn is_extra_in(language: Lang, state: TSStateId, symbol: TSSymbol) -> bool {
     let actions = language.table_entry(state, symbol).as_slice();
     // SAFETY: the kind says that this is a shift.
     (actions.iter()).any(|action| unsafe { action.kind == ACTION_SHIFT && action.shift.extra })
-}
-
-/// The stacks behind a token, for each way to read it. The result is empty if
-/// the token does not fit.
-fn shift(language: Lang, base: &[Entry<'_>], from: &[Stack], symbol: TSSymbol) -> Vec<Stack> {
-    let mut done = Vec::new();
-    if symbol >= SYM_ERROR_REPEAT {
-        return done;
-    }
-    let mut open = from.to_vec();
-    let mut steps = STEPS;
-    while let Some(stack) = open.pop() {
-        let Some(state) = stack.top(base) else {
-            continue;
-        };
-        for action in language.table_entry(state, symbol).as_slice() {
-            if steps == 0 || done.len() == READINGS {
-                return done;
-            }
-            steps -= 1;
-            let mut next = stack.clone();
-            // SAFETY: the kind says which action this is.
-            unsafe {
-                match action.kind {
-                    ACTION_SHIFT if action.shift.extra => done.push(next),
-                    ACTION_SHIFT if !action.shift.repetition => {
-                        next.own.push(action.shift.state);
-                        done.push(next);
-                    }
-                    ACTION_ACCEPT => done.push(next),
-                    ACTION_REDUCE => {
-                        next.pop(usize::from(action.reduce.child_count));
-                        let state = (next.top(base))
-                            .map_or(0, |state| language.next_state(state, action.reduce.symbol));
-                        if state != 0 {
-                            next.own.push(state);
-                            open.push(next);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    done
 }

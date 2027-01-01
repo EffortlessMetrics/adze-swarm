@@ -5,8 +5,8 @@
 //! allocates nothing and looks only at what decides where the child is. It gives
 //! up if that takes long. Then a list of the children pays.
 
-use super::{Node, Shape, Tree};
-use crate::abi::{SYM_END, TSFieldId, TSSymbol};
+use super::{Content, Node, Shape, Tree, content, own_field};
+use crate::abi::{SYM_END, TSSymbol};
 use crate::generated::{Generated, LexState};
 use crate::language::Lang;
 use crate::subtree::{Subtree, flag};
@@ -130,29 +130,30 @@ enum Sort {
     /// Its children stand in its place.
     Opens,
     Dropped,
+    /// That depends on the field of the child.
+    Unclear,
 }
 
 impl Shape {
     #[inline]
-    fn sort(self, tree: Subtree, flags: u16, alias: TSSymbol) -> Sort {
-        let shown = match self {
-            Self::Raw => return Sort::Shown,
-            Self::Rules => flag::VISIBLE | flag::NAMED,
-            Self::Visible => flag::VISIBLE,
-        };
+    fn sort(self, tree: &Tree, place: Subtree, flags: u16, alias: TSSymbol) -> Sort {
         // The end of the text has the flag for a name.
-        if alias != 0 || flags & flag::VISIBLE != 0 {
+        if alias != 0 || flags & flag::VISIBLE != 0 || self == Self::Raw {
             Sort::Shown
-        } else if tree.child_count() == 0 {
-            if tree.symbol() == SYM_END {
+        } else if place.child_count() == 0 {
+            if place.symbol() == SYM_END {
                 Sort::Dropped
             } else {
                 Sort::Shown
             }
-        } else if flags & shown != 0 {
-            Sort::Shown
-        } else {
+        } else if self == Self::Visible || flags & flag::NAMED == 0 {
             Sort::Opens
+        } else {
+            match content(tree, place) {
+                Content::Node => Sort::Opens,
+                Content::List => Sort::Shown,
+                Content::Field(_) => Sort::Unclear,
+            }
         }
     }
 }
@@ -196,9 +197,10 @@ fn count_in(
         for child in children {
             let flags = child.flags();
             let alias = names.next(flags);
-            match shape.sort(*child, flags, alias) {
+            match shape.sort(tree, *child, flags, alias) {
                 Sort::Shown => *count += 1,
                 Sort::Dropped => {}
+                Sort::Unclear => return false,
                 Sort::Opens => {
                     if *steps == 0 {
                         return false;
@@ -264,7 +266,8 @@ pub(super) fn child(
                 let field = if flags & flag::EXTRA != 0 {
                     0
                 } else {
-                    own_field(parent, structural).unwrap_or(outer)
+                    own_field(parent.tree, parent.place.production_id(), structural)
+                        .unwrap_or(outer)
                 };
                 Node {
                     tree: parent.tree,
@@ -274,10 +277,11 @@ pub(super) fn child(
                     field,
                 }
             };
-            match shape.sort(*place, flags, alias) {
+            match shape.sort(parent.tree, *place, flags, alias) {
                 Sort::Shown if index == 0 => return Ok(Some(found())),
                 Sort::Shown => index -= 1,
                 Sort::Dropped => {}
+                Sort::Unclear => return Err(TooLong),
                 Sort::Opens => {
                     steps = steps.checked_sub(1).ok_or(TooLong)?;
                     // Hidden tokens only make it more.
@@ -303,17 +307,4 @@ pub(super) fn child(
         }
         return Ok(None);
     }
-}
-
-/// The field that a parent itself gives one of its children.
-#[inline]
-fn own_field(parent: Node<'_>, structural: usize) -> Option<TSFieldId> {
-    let production = parent.place.production_id();
-    // Production 0 has no names.
-    if production == 0 {
-        return None;
-    }
-    (parent.tree.language().field_map(production).iter())
-        .find(|entry| !entry.inherited && usize::from(entry.child_index) == structural)
-        .map(|entry| entry.field_id)
 }

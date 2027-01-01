@@ -5,7 +5,10 @@
 //! thread end the parse, for example because the text has changed. Both hold for
 //! the generated `parse` and `parse_document`, for
 //! [`AdzeDocument::reparse`](crate::document::AdzeDocument::reparse), and for the
-//! search for mistakes in all of them.
+//! search for mistakes in all of them. A document that was parsed without a
+//! limit looks for its mistakes when
+//! [`diagnostics`](crate::document::AdzeDocument::diagnostics) is first called.
+//! Then the limits around that call count.
 //!
 //! A parse that stops returns one error, with the reason
 //! [`Stopped`](crate::errors::ParseErrorReason::Stopped). There is no document or
@@ -269,7 +272,7 @@ pub(crate) fn requested_error() -> Option<ParseError> {
     requested().then(|| stopped(WATCH.get().cause.unwrap_or(StopCause::TimeLimit)))
 }
 
-fn stopped(cause: StopCause) -> ParseError {
+pub(crate) fn stopped(cause: StopCause) -> ParseError {
     ParseError {
         reason: ParseErrorReason::Stopped(cause),
         start: 0,

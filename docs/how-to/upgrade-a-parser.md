@@ -572,8 +572,10 @@ row give one error, at the first of them. Each used to be its own error.
 #### Number and wording of syntax errors
 
 This applies with and without `glr`. A missing bracket or a stray separator more
-often gives one error, and the tree keeps more of the text after it. A test that
-counts errors or pins the recovered tree may need an update.
+often gives one error. In a grammar written in Rust, the tree then also keeps
+more of the text after it. An imported grammar gives Tree-sitter's tree, which
+can keep more or less. A test that counts errors or pins the recovered tree may
+need an update.
 
 - A document diagnostic is displayed as `unexpected token "@", expected one of:
   number`. It used to be `@; expected one of: number`. Its `message` field and
@@ -617,9 +619,75 @@ Tree-sitter Rust binding compile and behave alike.
 
 #### Imported grammars
 
-Trees agree with Tree-sitter in more places, so some differ from 0.10.0. Compare
-the trees of a few real files. Look for these in particular:
+A parser that `build.rs` makes from a `grammar.js` or `grammar.json` now runs on
+the new crate `adze-engine` and builds Tree-sitter's trees. So some trees differ
+from 0.10.0. Compare the trees of a few real files.
 
+**Fewer nodes that the grammar hides.** Named nodes, tokens such as `,` and
+fields are where they were, unless Tree-sitter's tree has them elsewhere. But a
+tree of `adze::document` no longer has these nodes:
+
+- Helpers of repetitions, such as `_array_repeat1`. Their children are now
+  children of the node around them.
+- A hidden rule that is only a repetition, such as `_string_content` in JSON.
+  The same happens to its children.
+- White space. It had a node without a name in front of many tokens.
+- Supertypes and other hidden rules around a single node. With `glr`, grammars
+  with conflicts had these nodes and others did not. Now none has them, except
+  where the rule and the node in it have different fields.
+
+These are the children of the array in `[1, true]` with the JSON grammar:
+
+```text
+0.10.0                          now
+
+[                               [
+number                          number
+_array_repeat1                  ,
+  ,                             true
+  (white space)                 ]
+  true
+]
+```
+
+In a grammar with conflicts, a field that holds a supertype now gives the node
+itself. This is `value` in `let a = b`, if `expression` is a supertype:
+
+```text
+0.10.0 with glr                 now
+
+expression (hidden)             identifier
+  identifier
+```
+
+Code that asks for named nodes and fields usually still works. Change code that:
+
+- looks for a hidden name such as `expression` in `kind_name()`. Run a query
+  for the supertype instead: `(expression) @e` finds the same places as before.
+- counts on `child_count()`, `child(index)`, `node_count()`, a `NodeId` or the
+  length of the list in the JSON output. All of them are smaller. Look for a
+  child by its kind or field instead.
+- steps into helpers of repetitions. Go through the children directly.
+
+Also look for these:
+
+- Text with a mistake gives Tree-sitter's `ERROR` nodes and missing tokens, at
+  other places than before. If a line cannot end inside a bracket that is never
+  closed, this can take in all lines behind it.
+- Without `glr`, a grammar with conflicts is read as Tree-sitter reads it. It
+  used to refuse valid text, for example in many JavaScript files. The trees are
+  now the same with and without the feature. Only with `glr` does
+  `ambiguities()` list other readings.
+- In text with a mistake, a summary from `ambiguities()` has no `selected`
+  reading, because Adze looks for the readings with another repair.
+- In a grammar with conflicts, the `message` of an error at the end of the text
+  is `end of input; expected one of: ...`, as in other grammars. It used to be
+  `unexpected end of input`.
+- `document.language().symbols()` has more entries. The kinds that only
+  Tree-sitter's tables have come last, with numbers of their own.
+- In `adze::ts_compat`, white space is no child any more, so `child_count()` can
+  be smaller. Named children are the same.
+- A text of 4 GiB or more is refused. Tree-sitter cannot read one either.
 - The root starts behind white space at the beginning of the text.
 - Words that the grammar reserves are refused as names, such as `def False()`
   in Python.

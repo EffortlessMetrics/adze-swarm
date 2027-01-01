@@ -100,6 +100,24 @@ Changes for the release after 0.10.0.
   A grammar that `tree-sitter generate` refuses, or for which Tree-sitter's
   parser would not end, still builds with a warning and runs on the previous
   engine (#876).
+- Documents of imported grammars have fewer hidden nodes. There is no node for a
+  repetition helper such as `_array_repeat1`, for white space, or for a hidden
+  rule around a single node, which grammars with conflicts had with `glr`. Its
+  field goes to the node inside, as in other parsers. So `child_count()`,
+  `child(index)`, `node_count()`, node numbers and the JSON output differ from
+  0.10.0, and a field gives a node and not a supertype around it. Other named
+  nodes and fields stay, and `language().symbols()` has more entries at its end. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#imported-grammars) shows trees from
+  before and after, and lists what else changes for an imported grammar (#876).
+- In an imported grammar, `document.ambiguities()` for text with a mistake still
+  lists the other readings, but its `selected` is `None`. In a grammar with
+  conflicts, the message of a diagnostic at the end of the text now lists what was
+  expected (#876).
+- An imported grammar refuses a text of 4 GiB or more with the error `the text is
+  longer than 4 GiB`, as the positions in Tree-sitter's trees have 32 bits (#876).
+- The first call of `document.diagnostics()` searches for the mistakes of an
+  imported grammar if the parse had no limit from `parse_stop`. A limit around
+  that call ends the search, and then the only diagnostic says so (#876).
 - `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
   Tree-sitter. Remove the casts where you build one (#878).
 - `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use

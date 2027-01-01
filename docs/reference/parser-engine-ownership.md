@@ -91,8 +91,9 @@ the engine could call.
 - Adze's tables of the grammar still serve `ambiguities()` and ambiguity limits.
   The runtime decodes their states on the first such call. A limit makes the
   GLR driver count the readings first. It refuses the text or has no say.
-- Tree-sitter leaves out a hidden rule around a single child, so the tree of an
-  imported grammar has fewer hidden nodes than one of the GLR driver.
+- The tree of an imported grammar has no node for a hidden rule around a single
+  node, unless the two have different fields, and none for a repetition helper.
+  Trees of the GLR driver have both.
 - Diagnostics come from the tree: one for each outermost `ERROR` and each
   `MISSING` node. Expected tokens are those that the parser could shift at the
   first byte that does not fit.

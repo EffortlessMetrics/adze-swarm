@@ -1,6 +1,7 @@
 //! Parts of a document that are only built when somebody asks for them.
 
 use super::{EngineTree, NodeDiagnostics, NodeId, ParseDiagnostic, SyntaxTree};
+use crate::parse_stop::StopCause;
 use adze_engine::view::Shape;
 use std::ops::Deref;
 use std::sync::OnceLock;
@@ -80,6 +81,30 @@ impl std::ops::DerefMut for Syntax {
 pub(super) struct Diagnostics {
     pub(super) list: Vec<ParseDiagnostic>,
     pub(super) by_node: NodeDiagnostics,
+}
+
+impl Diagnostics {
+    /// For a caller whose limit ended the search.
+    pub(super) fn stopped(cause: StopCause) -> &'static Self {
+        static BY_CAUSE: [OnceLock<Diagnostics>; 2] = [const { OnceLock::new() }; 2];
+        let [time, flag] = &BY_CAUSE;
+        let known = match cause {
+            StopCause::TimeLimit => time,
+            StopCause::StopFlag => flag,
+        };
+        known.get_or_init(|| {
+            let diagnostic = ParseDiagnostic {
+                start_byte: 0,
+                end_byte: 0,
+                point_range: Default::default(),
+                found: None,
+                message: cause.to_string(),
+                expected: Vec::new(),
+                related_nodes: Vec::new(),
+            };
+            vec![diagnostic].into()
+        })
+    }
 }
 
 impl From<Vec<ParseDiagnostic>> for Diagnostics {

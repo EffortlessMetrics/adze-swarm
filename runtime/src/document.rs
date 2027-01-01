@@ -394,16 +394,30 @@ impl AdzeDocument {
     }
 
     /// Return structured diagnostics recorded for this parse.
+    ///
+    /// A document from a grammar that `build.rs` imported from Tree-sitter finds
+    /// them when somebody first asks, unless a limit from
+    /// [`parse_stop`](crate::parse_stop) was in force during the parse. If such a
+    /// limit ends that later search, the slice has one diagnostic that says so,
+    /// at byte 0. Nothing is kept then, and a later call searches again.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
         &self.all_diagnostics().list
     }
 
     fn all_diagnostics(&self) -> &Diagnostics {
-        self.snapshot.diagnostics.get_or_init(|| {
-            let engine = self.engine().filter(|_| self.metadata.error_count > 0);
-            let list = engine.and_then(|engine| engine.diagnostics(self, lazy::never_stop));
-            list.unwrap_or_default().into()
-        })
+        let known = &self.snapshot.diagnostics;
+        if let Some(found) = known.get() {
+            return found;
+        }
+        let engine = self.engine().filter(|_| self.metadata.error_count > 0);
+        let find = |stop| engine.and_then(|engine| engine.diagnostics(self, stop));
+        if engine.is_some() && crate::parse_stop::is_limited() {
+            return match crate::parse_stop::watched(|| find(crate::parse_stop::requested)) {
+                Ok(list) => known.get_or_init(|| list.unwrap_or_default().into()),
+                Err(cause) => Diagnostics::stopped(cause),
+            };
+        }
+        known.get_or_init(|| find(lazy::never_stop).unwrap_or_default().into())
     }
 
     /// The tree of the engine, if that made this document.
@@ -455,7 +469,9 @@ impl AdzeDocument {
     /// first parse. The slice is empty if the text has more readings than the
     /// built-in limit allows. It is also empty if a limit from `parse_stop`
     /// around this call ends the search, and then does not mean that the text
-    /// has only one reading. A later call searches again.
+    /// has only one reading. A later call searches again. In text with a
+    /// mistake, the readings are those around Adze's own repair of it, so the
+    /// summary does not say which one the document has.
     pub fn ambiguities(&self) -> &[AmbiguitySummary] {
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if let Some(later) = &self.snapshot.later_ambiguities {
@@ -2244,6 +2260,14 @@ impl ParseDiagnostic {
         self.start_byte == self.end_byte && self.found.as_deref() == Some("end of input")
     }
 
+    /// What ended the search for the diagnostics, if this stands for that.
+    fn stop_cause(&self) -> Option<crate::parse_stop::StopCause> {
+        use crate::parse_stop::StopCause;
+        let all = [StopCause::TimeLimit, StopCause::StopFlag];
+        let mut all = all.into_iter().filter(|_| self.found.is_none());
+        all.find(|cause| self.message == cause.to_string())
+    }
+
     // A hard GLR failure stores a complete native error in the message
     // (and JSON). Recovery stores only a short summary. Recognize both
     // exact renderings, reconstructing the reason from structured facts
@@ -2280,6 +2304,9 @@ impl ParseDiagnostic {
     }
 
     fn to_parse_error(&self) -> crate::errors::ParseError {
+        if let Some(cause) = self.stop_cause() {
+            return crate::parse_stop::stopped(cause);
+        }
         if let Some(error) = self.native_error() {
             return error;
         }

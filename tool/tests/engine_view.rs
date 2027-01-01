@@ -161,6 +161,26 @@ fn mistakes_name_what_would_fit() {
     assert!(parse("[1]").mistakes(|| false).is_empty());
 }
 
+/// Following the tokens of a mistake with a copy of the parse stack for each of
+/// them took minutes here.
+#[test]
+fn mistakes_take_linear_time() {
+    let text = if cfg!(miri) { 100 } else { 1_000_000 };
+    let started = std::time::Instant::now();
+    for text in ["[".repeat(text), "[1,".repeat(text / 3)] {
+        let tree = parse(&text);
+        let found = tree.mistakes(|| false);
+        let [mistake] = found.as_slice() else {
+            panic!("{} mistakes", found.len());
+        };
+        assert_eq!((mistake.start, mistake.found), (text.len(), Found::End));
+        assert!(mistake.expected.len() > 5, "{:?}", mistake.expected);
+    }
+    let elapsed = started.elapsed();
+    eprintln!("{elapsed:?}");
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+}
+
 #[test]
 fn an_edited_tree_gives_the_tree_of_the_new_text() {
     let old = parse("[1, 2, 3]");

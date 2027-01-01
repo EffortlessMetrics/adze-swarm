@@ -14,7 +14,7 @@ use super::{
 };
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
-use crate::errors::{ParseError, ParseErrorReason};
+use crate::errors::ParseErrorReason;
 use crate::parse_stop::{is_limited, requested};
 use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSPoint, TSSymbol};
 use adze_engine::generated::Generated;
@@ -350,7 +350,7 @@ impl DocumentSnapshot {
             streaming_rejection: None,
             ambiguities: Vec::new(),
             #[cfg(feature = "glr")]
-            keeps_hidden: true,
+            keeps_hidden: false,
             #[cfg(feature = "glr")]
             later_ambiguities: None,
         }
@@ -480,6 +480,17 @@ impl EngineTree {
         }
     }
 
+    /// Whether the tree leaves out a node of this rule around the node with this
+    /// number, which is all that the rule holds there.
+    #[cfg(feature = "query")]
+    pub(super) fn is_alone_in(&self, node: NodeId, rule: SymbolId) -> bool {
+        let around = self.tree.rules_around_one();
+        let first = around.partition_point(|(number, _)| *number < node.as_usize());
+        (around.iter().skip(first))
+            .take_while(|(number, _)| *number == node.as_usize())
+            .any(|(_, symbol)| self.symbols.facts(*symbol).id == rule)
+    }
+
     pub(super) fn points(node: Node<'_>) -> PointRange {
         PointRange {
             start: point(node.start_point()),
@@ -594,25 +605,22 @@ impl EngineTree {
                     (end, text.map_or_else(name, str::to_owned))
                 }
             };
-            let reason = if mistake.found == Found::End {
-                ParseErrorReason::UnexpectedEof
+            // Programs read this form, which the other parsers write as well.
+            // The displayed diagnostic is a sentence.
+            let message = if !expected.is_empty() {
+                unexpected_token_message(found.clone(), expected.clone())
+            } else if mistake.found == Found::End {
+                ParseErrorReason::UnexpectedEof.to_string()
             } else {
-                let message = unexpected_token_message(found.clone(), expected.clone());
-                ParseErrorReason::UnexpectedToken(message)
-            };
-            let error = ParseError {
-                reason,
-                start,
-                end,
-                expected,
+                format!("unexpected token {found:?}")
             };
             ParseDiagnostic {
                 start_byte: start,
                 end_byte: end,
                 point_range: positions.point_range(start..end),
                 found: Some(found),
-                message: error.to_string(),
-                expected: error.expected,
+                message,
+                expected,
                 related_nodes: vec![document.view().id(NodeRef::Engine(mistake.node))],
             }
         };

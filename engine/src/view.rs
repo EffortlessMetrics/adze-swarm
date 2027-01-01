@@ -39,8 +39,10 @@ pub use search::{Limits, Numbers, Query};
 pub enum Shape {
     /// Every node, as the parser made it.
     Raw,
-    /// All but the helpers of repetitions. How the parser nests these depends
-    /// on its steps and not only on the text.
+    /// The rules of the grammar, with some hidden ones left out. The helpers of
+    /// repetitions are never there, because how the parser nests them depends on
+    /// its steps and not only on the text. Nor is a hidden rule around a single
+    /// node, such as a supertype, unless the two have different fields.
     Rules,
     /// Nodes with a name, and hidden tokens.
     Visible,
@@ -54,16 +56,83 @@ impl Shape {
         self != Self::Raw && tree.symbol() == SYM_END && tree.child_count() == 0
     }
 
-    /// Whether the children of a node stand in its place.
+    /// Whether the children of a node stand in its place. `field` tells the
+    /// field of the node.
     #[inline]
-    fn opens(self, tree: Subtree, alias: TSSymbol) -> bool {
-        let hidden = match self {
-            Self::Raw => return false,
-            Self::Rules => flag::VISIBLE | flag::NAMED,
-            Self::Visible => flag::VISIBLE,
-        };
-        tree.flags() & hidden == 0 && alias == 0 && tree.child_count() > 0
+    fn opens(self, node: Node<'_>, field: impl FnOnce() -> TSFieldId) -> bool {
+        let (place, flags) = (node.place, node.place.flags());
+        if self == Self::Raw
+            || flags & flag::VISIBLE != 0
+            || node.alias != 0
+            || place.child_count() == 0
+        {
+            return false;
+        }
+        self == Self::Visible
+            || flags & flag::NAMED == 0
+            || match content(node.tree, *place) {
+                Content::Node => true,
+                Content::Field(inner) => [0, inner].contains(&field()),
+                Content::List => false,
+            }
     }
+}
+
+/// What a hidden rule holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Content {
+    /// One node without a field.
+    Node,
+    /// One node, to which the rule or a hidden one in it gives this field.
+    Field(TSFieldId),
+    /// Anything else.
+    List,
+}
+
+/// Look into a hidden node that has children.
+#[inline]
+fn content(tree: &Tree, rule: Subtree) -> Content {
+    if rule.child_count() > 1 {
+        return Content::List;
+    }
+    content_of_one(tree, rule)
+}
+
+fn content_of_one(tree: &Tree, mut around: Subtree) -> Content {
+    // What is there if the next node has no single child.
+    let mut found = Content::List;
+    while let [only] = around.children() {
+        if only.is_extra() {
+            break;
+        }
+        let production = around.production_id();
+        if let Some(field) = own_field(tree, production, 0) {
+            return Content::Field(field);
+        }
+        let aliases = tree.language().alias_sequence(production);
+        // SAFETY: a sequence has a place for each child that is no extra.
+        let is_alias = !aliases.is_null() && unsafe { *aliases } != 0;
+        if is_alias || only.is_visible() || only.child_count() == 0 {
+            return Content::Node;
+        }
+        if only.is_named() {
+            found = Content::Node;
+        }
+        around = *only;
+    }
+    found
+}
+
+/// The field that a rule itself gives one of its children. Extras do not count.
+#[inline]
+fn own_field(tree: &Tree, production: u16, child: usize) -> Option<TSFieldId> {
+    // Production 0 has no names.
+    if production == 0 {
+        return None;
+    }
+    (tree.language().field_map(production).iter())
+        .find(|entry| !entry.inherited && usize::from(entry.child_index) == child)
+        .map(|entry| entry.field_id)
 }
 
 /// How often searches can go through a whole tree, see
@@ -92,6 +161,8 @@ pub struct Tree {
     lists: RwLock<Lists>,
     /// All nodes in the order of the text, parents first, for each shape.
     orders: [OnceLock<Vec<Place>>; 3],
+    /// See [`Self::rules_around_one`].
+    around_one: OnceLock<Vec<(usize, TSSymbol)>>,
     /// How many nodes searches for a parent have looked at.
     searched: AtomicUsize,
     /// Set if Adze generated the language.
@@ -257,6 +328,7 @@ impl Tree {
             tree,
             lists: RwLock::default(),
             orders: Default::default(),
+            around_one: OnceLock::new(),
             searched: AtomicUsize::new(0),
             generated,
             hidden_tokens: OnceLock::new(),
@@ -292,6 +364,7 @@ impl Tree {
         // These hold places in the tree as it was.
         self.lists = RwLock::default();
         self.orders = Default::default();
+        self.around_one = OnceLock::new();
         *self.searched.get_mut() = 0;
     }
 
@@ -359,31 +432,59 @@ impl Tree {
             Shape::Visible => visible,
         };
         order.get_or_init(|| {
-            let root = self.root();
-            let mut order = vec![Place::of(root)];
-            let mut outer = Vec::new();
-            let mut level = Level::new(root, 0);
-            loop {
-                let Some((mut node, structural)) = level.advance() else {
-                    let Some(next) = outer.pop() else { break };
-                    level = next;
-                    continue;
-                };
-                let opens = shape.opens(*node.place, node.alias);
-                if !opens && shape.drops(*node.place) {
-                    continue;
-                }
-                node.field = level.field(node, structural);
+            let mut order = vec![Place::of(self.root())];
+            self.each_below(shape, |node, opens| {
                 if !opens {
                     order.push(Place::of(node));
                 }
-                if !node.is_token() {
-                    let inner = Level::new(node, if opens { node.field } else { 0 });
-                    outer.push(std::mem::replace(&mut level, inner));
-                }
-            }
+            });
             order.shrink_to_fit();
             order
+        })
+    }
+
+    /// Look at all nodes below the root in the order of the text, parents
+    /// first. Says for each whether its children stand in its place.
+    fn each_below<'t>(&'t self, shape: Shape, mut see: impl FnMut(Node<'t>, bool)) {
+        let mut outer = Vec::new();
+        let mut level = Level::new(self.root(), 0);
+        loop {
+            let Some((mut node, structural)) = level.advance() else {
+                let Some(next) = outer.pop() else { break };
+                level = next;
+                continue;
+            };
+            let opens = shape.opens(node, || level.field(node, structural));
+            if !opens && shape.drops(*node.place) {
+                continue;
+            }
+            node.field = level.field(node, structural);
+            see(node, opens);
+            if !node.is_token() {
+                let inner = Level::new(node, if opens { node.field } else { 0 });
+                outer.push(std::mem::replace(&mut level, inner));
+            }
+        }
+    }
+
+    /// The rules that [`Shape::Rules`] leaves out because they only hold one
+    /// node: the number of that node and the symbol of the rule, in the order
+    /// of the text and from the outside. The first use lists them.
+    #[must_use]
+    pub fn rules_around_one(&self) -> &[(usize, TSSymbol)] {
+        self.around_one.get_or_init(|| {
+            let (mut found, mut open) = (Vec::new(), Vec::new());
+            let mut number = 0;
+            self.each_below(Shape::Rules, |node, opens| {
+                if !opens {
+                    number += 1;
+                    found.extend(open.drain(..).map(|symbol| (number, symbol)));
+                } else if node.place.is_named() {
+                    open.push(node.symbol());
+                }
+            });
+            found.shrink_to_fit();
+            found
         })
     }
 
@@ -694,7 +795,7 @@ impl<'t> Node<'t> {
     /// The field that the children take over if they stand in for this node.
     #[inline]
     fn label(self, shape: Shape) -> TSFieldId {
-        if shape.opens(*self.place, self.alias) {
+        if shape.opens(self, || self.field) {
             self.field
         } else {
             0
@@ -902,7 +1003,7 @@ impl<'t> Children<'t> {
                 self.level = self.outer.pop().ok_or(count)?;
                 continue;
             };
-            if self.shape.opens(*node.place, node.alias) {
+            if (self.shape).opens(node, || self.level.field(node, structural)) {
                 let field = self.level.field(node, structural);
                 let inner = Level::new(node, field);
                 self.outer.push(std::mem::replace(&mut self.level, inner));
@@ -932,7 +1033,7 @@ impl<'t> Step<'t> {
         Self {
             node,
             rest,
-            opens: shape.opens(*node.place, node.alias),
+            opens: shape.opens(node, || node.field),
         }
     }
 }
@@ -1063,7 +1164,7 @@ impl<'t> Cursor<'t> {
         };
         let Some(node) = found else { return false };
         step.node = node;
-        step.opens = self.shape.opens(*node.place, node.alias);
+        step.opens = self.shape.opens(node, || node.field);
         true
     }
 

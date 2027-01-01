@@ -1147,21 +1147,27 @@ impl LaterAmbiguities {
             }
             let table = decoded.execution();
             let selected =
-                crate::glr_streaming_runtime::followed_tree_mark(source, self.language, table)?;
-            crate::glr_streaming_runtime::parse_dispatched_glr(
+                crate::glr_streaming_runtime::followed_tree_mark(source, self.language, table);
+            let parsed = crate::glr_streaming_runtime::parse_dispatched_glr(
                 source,
                 self.language,
                 table,
                 EngineDispatch::StreamingGlr,
-                crate::glr_streaming_runtime::Ambiguities::Around(selected),
+                selected.map_or(
+                    crate::glr_streaming_runtime::Ambiguities::Summarize,
+                    crate::glr_streaming_runtime::Ambiguities::Around,
+                ),
             )
-            .ok()
+            .ok()?;
+            let mut found = parsed.result.ambiguities?;
+            if selected.is_none() || !parsed.repaired.is_empty() {
+                // This driver repairs a mistake in its own way, so none of its
+                // trees has to be the one of the document.
+                found.selected = None;
+            }
+            Some(found)
         });
-        let found = parsed.filter(|parsed| parsed.repaired.is_empty());
-        found
-            .and_then(|parsed| parsed.result.ambiguities)
-            .into_iter()
-            .collect()
+        parsed.into_iter().collect()
     }
 }
 

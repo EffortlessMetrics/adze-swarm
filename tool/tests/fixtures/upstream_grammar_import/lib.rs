@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use adze::ambiguity_budget::with_ambiguity_limit;
-use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze::document::{AdzeDocument, AdzeNode, NodeId, ParseOutcome};
 use adze::glr_parser::SelectionReason;
 use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
@@ -2081,6 +2081,23 @@ fn a_document_finds_its_ambiguities_when_asked() {
     assert!(refused.contains("limit"), "{refused}");
 }
 
+/// A mistake elsewhere does not hide the other readings of a part. They belong
+/// to Adze's own repair, so none of them is said to be the one in the document.
+#[test]
+fn a_mistake_does_not_hide_ambiguities() {
+    for source in ["a * b; +", "a * b; c * ;", "a * b"] {
+        let document = ties::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+        let [found] = document.ambiguities() else {
+            panic!("{source:?}: {:?}", document.ambiguities())
+        };
+        assert!(found.alternatives.len() > 1, "{source:?}: {found:?}");
+        assert_eq!(found.selected, None, "{source:?}");
+    }
+    let one = ties::parse_document("a; +").unwrap();
+    assert!(one.ambiguities().is_empty(), "{:?}", one.ambiguities());
+}
+
 /// Each parse has its own C scanner, so threads that parse with the same and
 /// with other grammars at once do not see each other's scanner state.
 #[test]
@@ -2346,6 +2363,91 @@ macro_rules! same_mistakes {
     };
 }
 
+/// A hidden rule around one node has no node of its own, as in the parsers that
+/// Adze's tables drive, and its field goes to that node. So code that asks for a
+/// field or a child gets a node with a name.
+#[test]
+fn a_hidden_rule_around_one_node_has_no_node() {
+    fn field<'d>(node: AdzeNode<'d>, name: &str) -> (Option<&'d str>, bool, &'d str) {
+        let child = node.child_by_field_name(name).unwrap();
+        let text = child.utf8_text().unwrap();
+        (child.kind_name(), child.is_named(), text)
+    }
+    let document = json::parse_document(r#"{"a": 1}"#).unwrap();
+    let object = document.tree().root().child(0).unwrap();
+    assert_eq!(object.kind_name(), Some("object"));
+    let pair = object.child(1).unwrap();
+    assert_eq!(field(pair, "key"), (Some("string"), true, "\"a\""));
+    assert_eq!(field(pair, "value"), (Some("number"), true, "1"));
+    assert_eq!(pair.child_count(), 3);
+    assert_eq!(document.tree().node_count(), 11);
+
+    // This grammar has conflicts, a supertype and a rule around that.
+    let document = features::parse_document("let a = b.c").unwrap();
+    let statement = document.tree().root().child(0).unwrap();
+    assert_eq!(statement.kind_name(), Some("let_statement"));
+    let value = field(statement, "value");
+    assert_eq!(value, (Some("selector"), true, "b.c"));
+
+    // Here the child has another field than the rule. Neither may be lost, so
+    // the rule keeps its node.
+    let document = wrapped::parse_document("a = b : c;").unwrap();
+    let entry = document.tree().root().child(0).unwrap();
+    let note = entry.child_by_field_name("note").unwrap();
+    assert_eq!((note.kind_name(), note.is_named()), (Some("_note"), false));
+    assert_eq!(field(note, "text"), (Some("word"), true, "c"));
+}
+
+/// Each way to a node finds the same one, whatever the document leaves out.
+#[test]
+fn every_way_to_a_node_finds_the_same_one() {
+    fn check(document: AdzeDocument) -> usize {
+        let tree = document.tree();
+        for number in 0..tree.node_count() {
+            let node = tree.node(NodeId::new(number)).unwrap();
+            let edges: Vec<_> = node.child_edges().collect();
+            assert_eq!(node.child_count(), edges.len());
+            let hidden =
+                !node.is_visible() && node.record().alias_symbol_id().is_none() && !node.is_error();
+            if let ([only], true, true) = (&edges[..], hidden, number > 0) {
+                let inner = only.field_name();
+                let kept = inner.is_some() && node.field_name().is_some();
+                assert!(kept && inner != node.field_name(), "{node:?}");
+            }
+            for (index, edge) in edges.iter().enumerate() {
+                let child = node.child(index).unwrap();
+                assert_eq!(Some(child.node_id()), edge.child().map(|it| it.node_id()));
+                assert_eq!(child.parent_id(), Some(node.node_id()));
+                assert_eq!(child.child_index(), Some(index));
+                assert_eq!(child.field_name(), edge.field_name());
+                assert_eq!(child.field_name(), node.field_name_for_child(index));
+                let next = node.child(index + 1).map(|next| next.node_id());
+                assert_eq!(child.next_sibling().map(|next| next.node_id()), next);
+            }
+        }
+        tree.node_count()
+    }
+    let mut count = 0;
+    for source in [
+        "1 + 2 * 3 - 4 / 5 % 6",
+        "let b, c: []T = a\n\n  a = b;b += 0x1F",
+        "#1 true true\r\n\n\r\n",
+        "if a == b { return } else { let d; f(T(x), ",
+    ] {
+        count += check(features::parse_document(source).unwrap());
+    }
+    for source in ["a _ 1 #! {a b} [1]", "(1;a)(#!;b)[", "<#!a>"] {
+        count += check(choices::parse_document(source).unwrap());
+    }
+    for source in ["unit 1; unit a; pick b.c;", "[a + b] = (c, 1", "def a b"] {
+        count += check(queried::parse_document(source).unwrap());
+    }
+    for source in ["one = a (b c (d) ()) : x; b = c;", "a = (b : c;"] {
+        count += check(wrapped::parse_document(source).unwrap());
+    }
+    assert!(count > 150, "{count}");
+}
+
 /// Text with mistakes gives Tree-sitter's tree, with its `ERROR` and `MISSING`
 /// nodes, and a diagnostic for each of them.
 #[test]
@@ -2443,7 +2545,8 @@ fn a_missing_bracket_is_one_mistake_where_lines_matter() {
         }
     }
     // Here Tree-sitter 0.27.3 reads `g(a h(b, c) h(b, c)` without the name `h`
-    // and the later `h(b`, or puts everything in one mistake.
+    // and the later `h(b`, or puts everything in one mistake. This test links an
+    // older version, so `engine/parity` checks that.
     let source = format!("g(a\n{rest}");
     let document = blocks::parse_document(&source).unwrap();
     check(document, &source, &["h", "h"], 10);
@@ -2573,6 +2676,69 @@ fn a_time_limit_ends_long_parses_with_and_without_mistakes() {
     let limited = with_time_limit(Duration::from_secs(3600), || json::parse_document(&source));
     let free = json::parse_document(&source).unwrap();
     assert_eq!(limited.unwrap().diagnostics(), free.diagnostics());
+}
+
+/// A limit around the first look at the diagnostics counts as well, if the parse
+/// had none. An empty list would mean that the text has no mistake.
+#[test]
+fn a_limit_ends_the_search_for_mistakes_after_the_parse() {
+    use adze::parse_stop::{StopCause, with_stop_flag, with_time_limit};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    let flag = Arc::new(AtomicBool::new(true));
+    let source = "[1, {\"a\" null}, ]],\n".repeat(50);
+    let document = json::parse_document(&source).unwrap();
+    for cause in [StopCause::TimeLimit, StopCause::StopFlag] {
+        let look = || match cause {
+            StopCause::TimeLimit => with_time_limit(Duration::ZERO, || document.diagnostics()),
+            _ => with_stop_flag(&flag, || document.diagnostics()),
+        };
+        let [stopped] = look() else {
+            panic!("{:?}", look())
+        };
+        assert_eq!(stopped.message, cause.to_string());
+        assert_eq!(stopped.byte_span(), 0..0);
+        assert!(stopped.to_string().starts_with(&cause.to_string()));
+    }
+    // Nothing of it stays.
+    let found = with_time_limit(Duration::from_secs(3600), || document.diagnostics());
+    assert!(found.len() > 50, "{}", found.len());
+    let again = json::parse_document(&source).unwrap();
+    assert_eq!(found, again.diagnostics());
+    // A text without mistakes needs no search.
+    let valid = json::parse_document("[1]").unwrap();
+    assert!(with_stop_flag(&flag, || valid.diagnostics()).is_empty());
+}
+
+/// Programs that read the message of a diagnostic, or the JSON, get the same
+/// form from every parser. Only the displayed text is a sentence.
+#[test]
+fn messages_have_the_form_that_programs_read() {
+    let document = json::parse_document("[1,,2]").unwrap();
+    let [found] = document.diagnostics() else {
+        panic!("{:?}", document.diagnostics())
+    };
+    let expected = found.expected.join(", ");
+    assert_eq!(found.message, format!(",; expected one of: {expected}"));
+    let shown = found.to_string();
+    let sentence =
+        format!("unexpected token \",\", expected one of: {expected} at 1:4 (bytes 3..4)");
+    assert_eq!(shown, sentence);
+
+    let document = json::parse_document("[1").unwrap();
+    let [found] = document.diagnostics() else {
+        panic!("{:?}", document.diagnostics())
+    };
+    assert!(
+        found.message.starts_with("end of input; expected one of: "),
+        "{}",
+        found.message
+    );
+    assert!(
+        found
+            .to_string()
+            .starts_with("unexpected end of input, expected one of: ")
+    );
 }
 
 /// Tree-sitter reads a wrong byte as no character at all.
