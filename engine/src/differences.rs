@@ -2,8 +2,8 @@
 //! `get_changed_ranges.c` does not see.
 //!
 //! C compares the names of the nodes at each character. So it sees nothing if
-//! two nodes of the same kind become one, or if a node without text comes or
-//! goes. Here the trees are two lists of events, the beginnings and ends of
+//! two nodes of the same kind become one, if a node without text comes or goes,
+//! or if a node gets another field. Here the trees are two lists of events, the beginnings and ends of
 //! their visible nodes, which are the same only if the trees are.
 
 use crate::abi::*;
@@ -180,16 +180,66 @@ impl Events<'_> {
     }
 }
 
+/// The open visible nodes of two trees at one place.
+#[derive(Default)]
+struct Paths {
+    /// Of the old tree and of the new one.
+    open: [Vec<Event>; 2],
+    /// How many are the same, from the root.
+    same: usize,
+    /// Where the last events are.
+    at: Length,
+    /// Since where the trees have other nodes.
+    since: Option<Length>,
+    /// Where they have other nodes, in order.
+    found: Vec<(Length, Length)>,
+}
+
+impl Paths {
+    fn add(&mut self, side: usize, (at, event): (Length, Event)) {
+        if at.bytes > self.at.bytes {
+            self.settle();
+            self.at = at;
+        }
+        let Some(open) = self.open.get_mut(side) else {
+            return;
+        };
+        if event == Event::End {
+            open.pop();
+            self.same = self.same.min(open.len());
+        } else {
+            open.push(event);
+        }
+    }
+
+    /// All events at this place are there.
+    fn settle(&mut self) {
+        let [old, new] = &self.open;
+        let more = old.iter().zip(new).skip(self.same);
+        self.same += more.take_while(|(one, other)| one == other).count();
+        let differ = old.len() != self.same || new.len() != self.same;
+        match self.since {
+            None if differ => self.since = Some(self.at),
+            Some(start) if !differ => {
+                self.found.push((start, self.at));
+                self.since = None;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Whether the second node is the first thing in the first one.
 fn leads_to(tree: Subtree, other: Subtree) -> bool {
     let first = |tree: &Subtree| tree.children().first().copied();
     (std::iter::successors(first(&tree), first).take(MAX_CHAIN)).any(|child| child == other)
 }
 
-/// Where the events of two trees differ, in order.
-fn differences(old: Subtree, new: Subtree, language: Lang) -> Vec<Length> {
+/// Where the events of two trees differ, and where the nodes around the text do,
+/// each in order.
+fn differences(old: Subtree, new: Subtree, language: Lang) -> (Vec<Length>, Vec<(Length, Length)>) {
     let (mut old, mut new) = (Events::new(old, language), Events::new(new, language));
-    let mut places = Vec::new();
+    let (mut places, mut paths) = (Vec::new(), Paths::default());
     loop {
         let (next_old, next_new) = (old.next(), new.next());
         if let (Next::Node(front), Next::Node(other)) = (next_old, next_new)
@@ -197,16 +247,31 @@ fn differences(old: Subtree, new: Subtree, language: Lang) -> Vec<Length> {
             && front.tree.total_bytes() > 0
         {
             // The same events come in both.
-            compare(&mut old.queue, &mut new.queue, u64::MAX, &mut places);
+            compare(
+                &mut old.queue,
+                &mut new.queue,
+                u64::MAX,
+                &mut places,
+                &mut paths,
+            );
             old.skip(front);
             new.skip(other);
             continue;
         }
         let (old_key, new_key) = (next_old.key(), next_new.key());
         let limit = old_key.0.min(new_key.0);
-        compare(&mut old.queue, &mut new.queue, limit, &mut places);
+        compare(
+            &mut old.queue,
+            &mut new.queue,
+            limit,
+            &mut places,
+            &mut paths,
+        );
         let (is_old, is_new) = match (next_old, next_new) {
-            (Next::Nothing, Next::Nothing) => return places,
+            (Next::Nothing, Next::Nothing) => {
+                paths.settle();
+                return (places, paths.found);
+            }
             _ if old_key != new_key => (old_key < new_key, old_key > new_key),
             // Open the larger one first, so as to find a node that both share.
             (Next::Node(old), Next::Node(new)) => {
@@ -236,12 +301,17 @@ fn compare(
     new: &mut VecDeque<(Length, Event)>,
     limit: u64,
     places: &mut Vec<Length>,
+    paths: &mut Paths,
 ) {
     loop {
         let (first, other) = (old.front(), new.front());
-        if first.is_some() && first == other {
+        if let Some(&event) = first
+            && first == other
+        {
             old.pop_front();
             new.pop_front();
+            paths.add(0, event);
+            paths.add(1, event);
             continue;
         }
         let first = first.into_iter().chain(other).map(|event| event.0);
@@ -252,9 +322,9 @@ fn compare(
             return;
         }
         places.push(place);
-        for queue in [&mut *old, &mut *new] {
-            while (queue.front()).is_some_and(|event| event.0.bytes <= place.bytes) {
-                queue.pop_front();
+        for (side, queue) in [&mut *old, &mut *new].into_iter().enumerate() {
+            while let Some(event) = queue.pop_front_if(|event| event.0.bytes <= place.bytes) {
+                paths.add(side, event);
             }
         }
     }
@@ -292,18 +362,35 @@ fn token_at(root: Subtree, place: u32) -> (Length, Length) {
     }
 }
 
-/// Add a range at each place where a visible node begins or ends in one of the
-/// trees only and that no range covers or touches. It goes to the end of the
-/// token there. The ranges are in order.
+/// Add a range for text that is in other nodes, and one at each place where a
+/// visible node begins or ends in one of the trees only and that no range covers
+/// or touches. That goes to the end of the token there. The ranges are in order.
 pub(crate) fn add_visible_differences(
     old: Subtree,
     new: Subtree,
     language: Lang,
     ranges: &mut Vec<TSRange>,
 ) {
+    let (places, paths) = differences(old, new, language);
     let mut added: Vec<TSRange> = Vec::new();
     let mut rest = ranges.iter().peekable();
-    for place in differences(old, new, language) {
+    for (start, end) in paths {
+        while rest.next_if(|it| it.end_byte < end.bytes).is_some() {}
+        if rest
+            .peek()
+            .is_none_or(|range| range.start_byte > start.bytes)
+        {
+            added.push(TSRange {
+                start_point: start.extent,
+                end_point: end.extent,
+                start_byte: start.bytes,
+                end_byte: end.bytes,
+            });
+        }
+    }
+    add(ranges, &mut added);
+    let mut rest = ranges.iter().peekable();
+    for place in places {
         while rest.next_if(|it| it.end_byte < place.bytes).is_some() {}
         let is_near = |range: &&TSRange| (range.start_byte..=range.end_byte).contains(&place.bytes);
         if rest.peek().is_some_and(is_near) || added.last().is_some_and(|range| is_near(&range)) {
@@ -322,10 +409,15 @@ pub(crate) fn add_visible_differences(
             end_byte: end.bytes,
         });
     }
+    add(ranges, &mut added);
+}
+
+/// Add ranges to others that are in order.
+fn add(ranges: &mut Vec<TSRange>, added: &mut Vec<TSRange>) {
     if added.is_empty() {
         return;
     }
-    ranges.append(&mut added);
+    ranges.append(added);
     ranges.sort_by_key(|range| range.start_byte);
     ranges.dedup_by(|range, before| {
         let is_joined = range.start_byte <= before.end_byte;

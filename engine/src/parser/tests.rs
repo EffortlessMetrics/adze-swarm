@@ -337,7 +337,7 @@ fn a_token_depends_on_the_whole_next_character() {
     };
     point.column = 4;
     (edit.old_end_point, edit.new_end_point) = (point, point);
-    let word_has_changes = |tree: &Tree| {
+    let word_has_mark = |tree: &Tree| {
         // SAFETY: the tree is valid.
         unsafe {
             ts_tree_edit(tree.0, &edit);
@@ -347,11 +347,18 @@ fn a_token_depends_on_the_whole_next_character() {
             ts_node_has_changes(word)
         }
     };
-    assert!(word_has_changes(&tree));
-    // SAFETY: the parser is valid, and nobody else has it.
-    unsafe { &mut *parser.0 }.set_exact_reuse(true);
-    let (tree, _) = parser.parse(None, text);
-    assert!(!word_has_changes(&tree));
+    // Nobody sees more than in C.
+    assert!(!word_has_mark(&tree));
+    // SAFETY: both are valid, and nobody else has the parser.
+    let (parser, tree) = unsafe { (&mut *parser.0, &*tree.0) };
+    let mut word = tree.root;
+    while let Some(&child) = word.children().first() {
+        word = child;
+    }
+    parser.edits.clone_from(&tree.edits);
+    assert!(parser.has_changes(word, 0));
+    parser.set_exact_reuse(true);
+    assert!(!parser.has_changes(word, 0));
 }
 
 #[test]

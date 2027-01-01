@@ -441,3 +441,33 @@ fn a_language_knows_its_names() {
     );
     assert_eq!(ts_language_aliases_for_symbol(language, WORD), [WORD]);
 }
+
+/// Against a text in which each byte tells whether it is new.
+#[test]
+fn edits_cover_all_that_is_new() {
+    let mut seed = 7u32;
+    let mut next = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % below
+    };
+    for count in [1, 3, 20, 2 * Edits::MAX] {
+        let mut text = vec![false; 2000];
+        let mut edits = Edits::default();
+        for _ in 0..count {
+            let start = next(text.len() as u32 - 20);
+            let (old_end, new_end) = (start + next(3), start + next(3));
+            let new = vec![true; (new_end - start) as usize];
+            text.splice(start as usize..old_end as usize, new);
+            edits.add(start, old_end, new_end);
+            assert!(edits.touch(start.saturating_sub(1), start + 1));
+        }
+        assert!(edits.0.len() <= Edits::MAX);
+        assert!(edits.0.is_sorted_by(|one, other| one.1 < other.0));
+        for (at, _) in text.iter().enumerate().filter(|(_, is_new)| **is_new) {
+            assert!(edits.touch(at as u32, at as u32));
+        }
+        if count == 1 {
+            assert!(!edits.touch(edits.0[0].1, 2000));
+        }
+    }
+}
