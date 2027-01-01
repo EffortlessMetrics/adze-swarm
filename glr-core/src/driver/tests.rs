@@ -880,10 +880,10 @@ fn empty_tokens_behind_an_insertion_are_a_mistake_in_the_input() {
     assert!(message.contains("too many zero-width tokens"), "{message}");
 }
 
-/// Gives a token for the next character wherever a state has an action for it.
-struct NextCharacter(EmptyEnd);
+/// Gives a token for an `x` wherever a state has an action for it.
+struct ScansX(EmptyEnd);
 
-impl BranchExternalScanner for NextCharacter {
+impl BranchExternalScanner for ScansX {
     fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
         self.0.snapshot()
     }
@@ -899,7 +899,7 @@ impl BranchExternalScanner for NextCharacter {
         valid: &[bool],
         _: crate::LexMode,
     ) -> Option<crate::ts_lexer::NextToken> {
-        (valid == [true] && pos < input.len()).then_some(crate::ts_lexer::NextToken {
+        (valid == [true] && input[pos..].starts_with('x')).then_some(crate::ts_lexer::NextToken {
             kind: u32::from(self.0.0.0),
             start: pos as u32,
             end: pos as u32 + 1,
@@ -950,9 +950,23 @@ fn leaving_out_a_character_forgets_the_attempts_before_it() {
             end: at as u32 + 1,
         })
     };
-    let mut scanner = NextCharacter(EmptyEnd(id("z")));
+    let mut scanner = ScansX(EmptyEnd(id("z")));
     let parsed =
         Driver::new(&table).parse_streaming_with_branch_scanner("lxc", lexer, Some(&mut scanner));
     let forest = parsed.expect("the missing `n` is added behind the `x`");
-    assert!(!forest.view().roots().is_empty());
+    let view = forest.view();
+    let mut pending = view.roots().to_vec();
+    assert_eq!(view.kind(pending[0]), u32::from(id("S").0));
+    let (mut missing, mut skipped) = (Vec::new(), Vec::new());
+    while let Some(node) = pending.pop() {
+        let (meta, span) = (view.error_meta(node), view.span(node));
+        if meta.missing {
+            missing.push((view.kind(node), span.start));
+        } else if meta.is_error {
+            skipped.push((span.start, span.end));
+        }
+        pending.extend(view.best_children(node));
+    }
+    assert_eq!(missing, [(u32::from(id("n").0), 2)]);
+    assert_eq!(skipped, [(1, 2)]);
 }

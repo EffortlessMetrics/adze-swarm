@@ -1582,10 +1582,16 @@ impl Driver<'_> {
         let before = Undo::new(state);
         let mut found = None;
         'search: for entry in below.iter().skip(1) {
-            let Some(first) = entry.above.last().and_then(|&id| state.nodes.span(id)) else {
+            let Some(&node) = entry.above.last() else {
                 break;
             };
-            if first.0 < search.settled {
+            let Some(first) = state.nodes.span(node) else {
+                break;
+            };
+            // An empty token can change the scanner's state at this very place.
+            if first.0 < search.settled
+                || first.0 == search.settled && state.nodes.starts_empty(node)
+            {
                 break;
             }
             if first.0 >= start {

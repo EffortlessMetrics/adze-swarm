@@ -102,6 +102,14 @@ pub(super) enum Repair {
     Stop,
 }
 
+/// Whether the first leaf of `node` covers no text, as a scanner's token can.
+fn starts_empty(mut node: &Subtree) -> bool {
+    while let Some(first) = node.children.first() {
+        node = first;
+    }
+    node.start_byte == node.end_byte
+}
+
 /// Search allowance and what was learned about the language.
 #[derive(Debug, Default)]
 pub(super) struct Recovery {
@@ -714,7 +722,8 @@ impl Parser {
                 break;
             };
             let first = (node.start_byte, node.start_point);
-            if first.0 < recovery.settled {
+            // An empty token can change the scanner's state at this very place.
+            if first.0 < recovery.settled || first.0 == recovery.settled && starts_empty(node) {
                 break;
             }
             if first.0 >= start {

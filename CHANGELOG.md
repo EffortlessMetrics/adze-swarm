@@ -325,10 +325,10 @@ Changes for the release after 0.10.0.
   `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
   parse failed with the internal error "too many zero-width tokens" and kept no
   tree (#875).
-- A missing keyword gives one error where it gave one on each later line. Without
-  its `match`, `match x { 1 => 2, 3 => 4 }` reads like a record until the first
-  arm. The parser now also looks for one missing token in front of the last 12
-  parts that it has read. In 566 files of 14 languages with one keyword removed,
+- A missing keyword gives one error where it gave one on each later line. If
+  `match` is missing in front of `x { 1 => 2, 3 => 4 }`, the text reads like a
+  record until the first arm. The parser now also looks for one missing token in
+  front of the last 12 entries on its stack. In 566 files of 14 languages with one keyword removed,
   the errors fell from 1,431 to 727, and the files with more than five errors
   from 44 to 6. Heavily damaged files take about 6 % longer (#875).
 - Broken input in an imported grammar with a scanner, such as Python text with
