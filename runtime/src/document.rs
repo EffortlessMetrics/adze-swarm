@@ -12,6 +12,8 @@ mod changed_ranges;
 mod field_projection;
 pub use field_projection::{FieldProjectionError, FieldProjectionView, ProjectedTarget};
 mod diagnostics;
+#[cfg(feature = "ts-compat")]
+mod edited;
 pub(crate) mod engine_tree;
 #[cfg(feature = "serialization")]
 mod json_projection;
@@ -35,6 +37,8 @@ mod visible_tree;
 
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics};
+#[cfg(feature = "ts-compat")]
+pub(crate) use edited::Older;
 pub(crate) use engine_tree::{EngineSymbols, EngineTree};
 #[cfg(feature = "serialization")]
 use json_projection::{
@@ -52,6 +56,7 @@ pub(crate) use source_nodes::{SourceNode, SourceNodes};
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
 pub(crate) use source_position::{IndexedSource, SourceLineIndex};
+pub(crate) use source_text::Source;
 use tree_builder::build_flat_tree;
 use typed_ast::TypedAstExtractionTarget;
 pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
@@ -132,7 +137,7 @@ pub(crate) enum StreamingRejection {
 
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
-    source: source_text::Source,
+    source: Source,
     syntax: Syntax,
     language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
@@ -516,7 +521,7 @@ impl AdzeDocument {
         self.snapshot.source.as_str()
     }
 
-    fn source(&self) -> &source_text::Source {
+    fn source(&self) -> &Source {
         &self.snapshot.source
     }
 

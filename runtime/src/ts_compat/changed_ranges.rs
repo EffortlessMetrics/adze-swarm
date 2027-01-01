@@ -332,8 +332,10 @@ impl<'a> Walker<'a> {
     fn new(tree: &'a Tree) -> Self {
         let shape = Shape::new(tree);
         let mut extents = shape.extents();
-        for edit in &tree.edits {
-            shape.edit(&mut extents, edit);
+        if !tree.document.moves_nodes() {
+            for edit in &tree.edits {
+                shape.edit(&mut extents, edit);
+            }
         }
         Self {
             places: shape.places(&extents),

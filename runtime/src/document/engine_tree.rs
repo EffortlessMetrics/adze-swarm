@@ -256,7 +256,7 @@ impl AdzeDocument {
 
     /// A document for a tree of `adze-engine`.
     pub(crate) fn from_engine(
-        source: String,
+        source: Source,
         tree: EngineTree,
         runtime: DocumentRuntime<'_>,
     ) -> Self {
@@ -271,22 +271,7 @@ impl AdzeDocument {
         };
         let metadata = ParseMetadata::new(tree.mistake_count());
         let document = Self {
-            snapshot: Arc::new(DocumentSnapshot {
-                source: source.into(),
-                projection: Projection::default(),
-                #[cfg(feature = "ts-compat")]
-                shown: OnceLock::new(),
-                syntax: Syntax::engine(tree),
-                language,
-                diagnostics: OnceLock::new(),
-                #[cfg(feature = "glr")]
-                streaming_rejection: None,
-                ambiguities: Vec::new(),
-                #[cfg(feature = "glr")]
-                keeps_hidden: true,
-                #[cfg(feature = "glr")]
-                later_ambiguities: None,
-            }),
+            snapshot: Arc::new(DocumentSnapshot::of_engine(source, tree, language)),
             metadata,
             pure_language: runtime.pure_language,
             parser: None,
@@ -329,22 +314,11 @@ impl AdzeDocument {
         metadata.incremental_used = true;
         let snapshot = &self.snapshot;
         let document = Self {
-            snapshot: Arc::new(DocumentSnapshot {
+            snapshot: Arc::new(DocumentSnapshot::of_engine(
                 source,
-                projection: Projection::default(),
-                #[cfg(feature = "ts-compat")]
-                shown: OnceLock::new(),
-                syntax: Syntax::engine(tree),
-                language: snapshot.language.clone(),
-                diagnostics: OnceLock::new(),
-                #[cfg(feature = "glr")]
-                streaming_rejection: None,
-                ambiguities: Vec::new(),
-                #[cfg(feature = "glr")]
-                keeps_hidden: true,
-                #[cfg(feature = "glr")]
-                later_ambiguities: None,
-            }),
+                tree,
+                snapshot.language.clone(),
+            )),
             metadata,
             pure_language: self.pure_language,
             parser: self.parser,
@@ -355,6 +329,31 @@ impl AdzeDocument {
             return Some(document.with_later_ambiguities(later.search));
         }
         Some(document)
+    }
+}
+
+impl DocumentSnapshot {
+    pub(super) fn of_engine(
+        source: Source,
+        tree: EngineTree,
+        language: Arc<LanguageMetadata>,
+    ) -> Self {
+        Self {
+            source,
+            projection: Projection::default(),
+            #[cfg(feature = "ts-compat")]
+            shown: OnceLock::new(),
+            syntax: Syntax::engine(tree),
+            language,
+            diagnostics: OnceLock::new(),
+            #[cfg(feature = "glr")]
+            streaming_rejection: None,
+            ambiguities: Vec::new(),
+            #[cfg(feature = "glr")]
+            keeps_hidden: true,
+            #[cfg(feature = "glr")]
+            later_ambiguities: None,
+        }
     }
 }
 

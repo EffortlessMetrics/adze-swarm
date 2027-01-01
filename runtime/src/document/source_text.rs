@@ -27,7 +27,7 @@ impl Part {
 }
 
 #[derive(Clone)]
-pub(super) struct Source {
+pub(crate) struct Source {
     whole: OnceLock<Arc<String>>,
     /// The text in parts. Not used if `whole` is there.
     parts: Vec<Part>,
