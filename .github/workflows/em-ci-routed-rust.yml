@@ -960,7 +960,7 @@ jobs:
           rustup toolchain install nightly-2026-11-12 --profile minimal --no-self-update
           just check-api check-api-inventory
 
-      - name: Run supported proof (fmt + clippy + tests on 7 core crates)
+      - name: Run supported proof (fmt + clippy + tests on 8 core crates)
         env:
           SUPPORTED_PROOF_PART: ${{ matrix.part }}
         run: just ci-supported

@@ -24,7 +24,7 @@ fn xtask_binary_dry_run_prints_plan_and_exits_ok() {
         output.status
     );
     assert!(
-        stdout.contains("status: dry-run") && stdout.contains("crate count: 12"),
+        stdout.contains("status: dry-run") && stdout.contains("crate count: 13"),
         "dry-run plan missing from stdout: {stdout}"
     );
     assert!(

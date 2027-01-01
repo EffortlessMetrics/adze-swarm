@@ -561,7 +561,7 @@ mod tests {
         let computed = compute_release_graph(&root).expect("computed release graph");
 
         assert_eq!(graph.ordered_crates, computed.ordered_crates);
-        assert_eq!(graph.ordered_crates.len(), 12);
+        assert_eq!(graph.ordered_crates.len(), 13);
     }
 
     #[test]
@@ -608,7 +608,7 @@ mod tests {
             .map(|package| (package.name.as_str(), package.version.as_str()))
             .collect();
 
-        assert_eq!(graph.ordered_crates.len(), 12);
+        assert_eq!(graph.ordered_crates.len(), 13);
         for crate_name in &graph.ordered_crates {
             assert_eq!(
                 versions.get(crate_name.as_str()).copied(),
