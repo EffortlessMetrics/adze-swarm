@@ -190,6 +190,47 @@ usually follows only a few readings of valid text and stays far below the limit.
 The limit still applies to text with a mistake, to a rare text on which that parser
 gives up, and to the search that `document.ambiguities()` starts.
 
+### Parsing from several threads
+
+One parse runs on the thread that starts it. Any number of threads can parse at
+the same time, with the same grammar or with several, and get the same results
+as one thread. This also holds for imported grammars and their C scanners. There
+is nothing to set up and no parser object to share: call `grammar::parse` or
+`grammar::parse_document` on each thread.
+
+```rust
+use adze::document::AdzeDocument;
+
+fn parse_all(sources: &[String]) -> Vec<AdzeDocument> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = sources
+            .iter()
+            .map(|source| scope.spawn(move || grammar::parse_document(source).unwrap()))
+            .collect();
+        workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+    })
+}
+```
+
+For many files, use a thread pool instead of one thread for each file.
+
+| Value | Between threads |
+| --- | --- |
+| `AdzeDocument`, its tree and nodes, parse errors, a compiled `Query` | Move or share them. A clone of a document shares its content, and `reparse` leaves the document unchanged. |
+| Typed values | As their fields allow, like any Rust type |
+| `ts_compat::Language`, `Tree` and `Node` | Move or share them |
+| `ts_compat::Parser` | Move it, or use one on each thread. `parse` needs `&mut self`. |
+| `pure_parser` and `pure_incremental` parsers and trees | Keep them on the thread that made them. The compiler refuses to move them. |
+
+- The first parse of a language decodes its tables, and other threads that need the
+  same language wait for that. The program keeps one copy until it ends, shared by
+  all threads. For a large imported grammar that copy can take several hundred
+  megabytes with `glr`.
+- `with_depth_limit` and `with_ambiguity_limit` apply to the current thread only. Set
+  them inside the closure that runs on a worker thread.
+- Each parse creates its own external scanner. A scanner must keep its state in that
+  instance. See [scanners and threads](../how-to/external-scanners.md#scanners-and-threads).
+
 ## Feature Flags
 
 | Feature | Description | Support |

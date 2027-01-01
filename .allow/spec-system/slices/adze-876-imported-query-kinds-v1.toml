@@ -1,0 +1,47 @@
+schema_version = "2.0"
+id = "adze.slice.876.imported-query-kinds.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "In a checked query for an imported grammar, a pattern can name an extra that is a rule with parts inside any node, and a field that lies inside a supertype of the owner. A hidden token is never selected there, also if it has a field."
+non_goals = ["Grammars written in Rust keep hidden tokens with a field visible. Parsing, trees, compile_query and support tiers are unchanged."]
+return_conditions = ["Rerun the imported grammar comparison when extras with parts or supertypes change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-imported-query-kinds-v1.toml",
+]
+shared_seams = [
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/pure_parser/extra.rs",
+    "runtime/src/query/compiler.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/fixtures/upstream_grammar_import/queried.js",
+    "docs/specs/ADZE-SPEC-0013-query-compatibility.md",
+    "runtime/src/query/parser.rs",
+    "runtime/tests/query_document.rs",
+    "docs/reference/query-compatibility.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

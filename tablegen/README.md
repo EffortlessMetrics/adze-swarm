@@ -1,5 +1,8 @@
 # adze-tablegen
 
+This crate is an internal part of [Adze](https://crates.io/crates/adze). To write
+a parser, start with the `adze` crate.
+
 `adze-tablegen` provides table generation and compression utilities used by the
 `adze` pipeline. It converts parser IR and GLR artifacts into runtime-ready
 parse tables and related generated outputs.

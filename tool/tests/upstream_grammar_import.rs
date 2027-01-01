@@ -356,7 +356,14 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 72 + usize::from(go));
+    // Counted, so that two changes can each add a test. One test needs Go.
+    let tests = include_str!("fixtures/upstream_grammar_import/lib.rs")
+        .matches("#[test]")
+        .count();
+    let passed = format!(
+        "test result: ok. {} passed; 0 failed",
+        tests - usize::from(!go)
+    );
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }
