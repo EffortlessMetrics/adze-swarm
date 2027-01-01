@@ -2,11 +2,12 @@
 
 use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
+use crate::changed_ranges::{included_range_differences, ranges_intersect};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
 use crate::memo::{self, Found, Memo, Probe};
-use crate::reuse::{ReusableNode, range_differences, ranges_intersect};
+use crate::reuse::ReusableNode;
 use crate::stack::{ERROR_STATE, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
@@ -858,8 +859,8 @@ impl TSParser {
 
     /// `ts_parser__has_included_range_difference`.
     fn has_range_difference(&self, start: u32, end: u32) -> bool {
-        let rest = (self.included_range_differences).get(self.included_range_difference_index..);
-        ranges_intersect(rest.unwrap_or_default(), start, end)
+        let first = self.included_range_difference_index;
+        ranges_intersect(&self.included_range_differences, first, start, end)
     }
 
     /// `ts_parser__reuse_node`.
@@ -1924,7 +1925,7 @@ impl TSParser {
     }
 
     fn push_to_balance(&mut self, tree: Subtree) {
-        if tree.child_count() > 0 && tree.header().ref_count == 1 {
+        if tree.child_count() > 0 && tree.has_one_reference() {
             self.balance_stack.push(tree);
         }
     }
@@ -2008,11 +2009,8 @@ impl TSParser {
         self.lexer.hold.replace(old_tree.arena.clone());
         old_tree.root.retain(self.lexer.hold.get());
         self.old_tree = old_tree.root;
-        range_differences(
-            &old_tree.included_ranges,
-            &self.lexer.ranges,
-            &mut self.included_range_differences,
-        );
+        self.included_range_differences =
+            included_range_differences(&old_tree.included_ranges, &self.lexer.ranges);
         self.reusable_node.reset(old_tree.root);
         log!(self, "parse_after_edit");
         if self.lexer.logger.log.is_some() {
@@ -2114,7 +2112,7 @@ fn compress(tree: Subtree, count: u32, language: &Tables, stack: &mut Vec<Subtre
     let initial_size = stack.len();
     let symbol = tree.symbol();
     let can_change = |tree: Subtree| {
-        tree.child_count() >= 2 && tree.header().ref_count == 1 && tree.symbol() == symbol
+        tree.child_count() >= 2 && tree.has_one_reference() && tree.symbol() == symbol
     };
     let mut tree = tree;
     for _ in 0..count {

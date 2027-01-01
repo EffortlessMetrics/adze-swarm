@@ -9,6 +9,7 @@ use crate::arena::Arena;
 use crate::language::Lang;
 use crate::length::Length;
 use crate::stack::Entry;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// `TS_TREE_STATE_NONE`.
 pub const STATE_NONE: TSStateId = u16::MAX;
@@ -83,10 +84,11 @@ pub struct Subtree(u64);
 /// What a node with children or a large token has. `children` more words
 /// follow.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Header {
-    /// References. Only used under the lock of the arena.
-    pub ref_count: u32,
+    /// References. Only used under the lock of the arena, so a plain load and a
+    /// plain store are enough to change it. It is an atomic number because
+    /// other threads can borrow the header at the same time.
+    ref_count: AtomicU32,
     /// Number of children. They follow the header.
     pub child_count: u32,
     /// White space before the node.
@@ -188,6 +190,18 @@ impl ScannerState {
         };
         // SAFETY: `new` put `length` bytes there.
         unsafe { std::slice::from_raw_parts(start, length) }
+    }
+
+    /// See [`Subtree::repeat_depth`].
+    #[cold]
+    fn repeat_depth(&self) -> u32 {
+        let mut depth = [0; 4];
+        if let 17..=24 = self.length {
+            for (target, byte) in depth.iter_mut().zip(&self.bytes()[16..]) {
+                *target = *byte;
+            }
+        }
+        u32::from_ne_bytes(depth)
     }
 
     /// # Safety
@@ -544,11 +558,16 @@ impl Subtree {
             .map_or_else(|| self.parse_state(), |parent| parent.first_leaf_state)
     }
 
-    /// `ts_subtree_repeat_depth`.
+    /// `ts_subtree_repeat_depth`. C does not ask whether the node has children.
+    /// In a token of the external scanner, bytes 16 to 19 of its state are in
+    /// the same place, unless the state is longer than 24 bytes.
     #[inline]
     #[must_use]
     pub fn repeat_depth(self) -> u32 {
-        self.parent().map_or(0, |parent| parent.repeat_depth)
+        match self.parent() {
+            Some(parent) => parent.repeat_depth,
+            None => self.scanner_state().map_or(0, ScannerState::repeat_depth),
+        }
     }
 
     /// `ts_subtree_is_repetition`.
@@ -712,7 +731,7 @@ impl Subtree {
         if lookahead <= mine {
             return Some(self);
         }
-        (lookahead < 16).then(|| Self(self.0 ^ (mine ^ lookahead) << 44))
+        (lookahead < 16).then_some(Self(self.0 ^ (mine ^ lookahead) << 44))
     }
 
     /// An inline token like another one.
@@ -726,7 +745,7 @@ impl Subtree {
         // SAFETY: the block is large enough and nobody else has it.
         unsafe {
             header.write(Header {
-                ref_count: 1,
+                ref_count: AtomicU32::new(1),
                 child_count: 0,
                 padding: leaf.padding,
                 size: leaf.size,
@@ -787,7 +806,7 @@ impl Subtree {
         // nobody else has it.
         unsafe {
             header.write(Header {
-                ref_count: 1,
+                ref_count: AtomicU32::new(1),
                 child_count: children.len() as u32,
                 padding: Length::ZERO,
                 size: Length::ZERO,
@@ -899,15 +918,15 @@ impl Subtree {
         parent.first_leaf_state = first.tree.leaf_parse_state();
         if entries.len() >= 2 && flags & (VISIBLE | NAMED) == 0 && first.tree.symbol() == symbol {
             let depths = (first.tree.repeat_depth(), last.tree.repeat_depth());
-            parent.repeat_depth = depths.0.max(depths.1) + 1;
-            if depths.0 >= depths.1 + 2 {
+            parent.repeat_depth = depths.0.max(depths.1).wrapping_add(1);
+            if depths.0.saturating_sub(depths.1) >= 2 {
                 flags |= UNBALANCED;
             }
         }
         // SAFETY: the block has room for the header, and nobody else has it.
         unsafe {
             header.write(Header {
-                ref_count: 1,
+                ref_count: AtomicU32::new(1),
                 child_count: entries.len() as u32,
                 padding,
                 size: last.end.minus(content_start),
@@ -1018,8 +1037,8 @@ impl Subtree {
                 && first.symbol() == header.symbol
             {
                 let depths = (first.repeat_depth(), last.repeat_depth());
-                parent.repeat_depth = depths.0.max(depths.1) + 1;
-                if depths.0 >= depths.1 + 2 {
+                parent.repeat_depth = depths.0.max(depths.1).wrapping_add(1);
+                if depths.0.saturating_sub(depths.1) >= 2 {
                     flags |= UNBALANCED;
                 }
             }
@@ -1108,30 +1127,33 @@ impl Subtree {
     #[inline]
     pub fn retain(self, _arena: &mut Arena) {
         if !self.is_inline() && !self.is_null() {
-            // SAFETY: the lock keeps others away from the count, and no one
-            // borrows a header while its count changes.
-            unsafe {
-                debug_assert!((1..1 << 30).contains(&(*(self.0 as *mut Header)).ref_count));
-                (*(self.0 as *mut Header)).ref_count += 1;
-            }
+            let count = &self.header().ref_count;
+            count.store(count.load(Relaxed) + 1, Relaxed);
         }
+    }
+
+    /// Give up one reference to a node that is not inline. Returns whether it
+    /// was the last one. The caller has the lock of the arena.
+    #[inline]
+    fn drop_reference(self) -> bool {
+        let count = &self.header().ref_count;
+        let left = count.load(Relaxed) - 1;
+        count.store(left, Relaxed);
+        left == 0
+    }
+
+    /// Whether the node is not inline and has only one reference. The caller
+    /// has the lock of the arena.
+    #[inline]
+    pub(crate) fn has_one_reference(self) -> bool {
+        !self.is_inline() && self.header().ref_count.load(Relaxed) == 1
     }
 
     /// `ts_subtree_release`: give up one reference, and free what nobody uses
     /// any more.
     #[inline]
     pub fn release(self, arena: &mut Arena) {
-        if self.is_inline() || self.is_null() {
-            return;
-        }
-        // SAFETY: as in `retain`.
-        let count = unsafe {
-            let count = &raw mut (*(self.0 as *mut Header)).ref_count;
-            debug_assert!((1..1 << 30).contains(&*count));
-            *count -= 1;
-            *count
-        };
-        if count == 0 {
+        if !self.is_inline() && !self.is_null() && self.drop_reference() {
             self.free(arena);
         }
     }
@@ -1142,16 +1164,8 @@ impl Subtree {
         pending.push(self);
         while let Some(tree) = pending.pop() {
             for &child in tree.children() {
-                if child.is_inline() {
-                    continue;
-                }
-                // SAFETY: as in `retain`.
-                unsafe {
-                    let count = &raw mut (*(child.0 as *mut Header)).ref_count;
-                    *count -= 1;
-                    if *count == 0 {
-                        pending.push(child);
-                    }
+                if !child.is_inline() && child.drop_reference() {
+                    pending.push(child);
                 }
             }
             let words = HEADER_WORDS + tree.child_count() as usize;
@@ -1184,7 +1198,7 @@ impl Subtree {
     /// `ts_subtree_make_mut`: takes over a reference, and returns the only one
     /// to an equal node.
     pub fn make_mut(self, arena: &mut Arena) -> Self {
-        if self.is_inline() || self.header().ref_count == 1 {
+        if self.is_inline() || self.has_one_reference() {
             return self;
         }
         let words = HEADER_WORDS + self.child_count() as usize;
@@ -1200,7 +1214,7 @@ impl Subtree {
         let state = (self.scanner_state()).map(|state| ScannerState::new(arena, state.bytes()));
         // SAFETY: the copy is new and has no other user.
         let header = unsafe { copy.header_mut() };
-        header.ref_count = 1;
+        header.ref_count = AtomicU32::new(1);
         if let Some(scanner) = state {
             header.detail = Detail { scanner };
         }
