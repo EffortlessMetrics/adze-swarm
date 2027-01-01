@@ -684,34 +684,15 @@ impl Driver<'_> {
                 }
                 Step::Refused { found, start } => (found, start),
             };
-            // A scanner can offer a token without text that no stack takes,
-            // such as the end of a block whose repair the scanner did not
-            // see. The reader wrote what comes after it.
-            let empty = |(symbol, end)| end == start && symbol != self.tables.eof_symbol;
-            let found = if found.is_some_and(empty) {
-                if start >= input.len() {
-                    let end = (start, start);
-                    let undo = Undo::new(&state);
-                    let (next, used) =
-                        self.process_token(&mut state, self.tables.eof_symbol, end)?;
-                    state.check_accepts()?;
-                    if used {
-                        state.heads = next;
-                        break;
-                    }
-                    undo.restore(&mut state);
-                    Some((self.tables.eof_symbol, start))
-                } else {
-                    None
-                }
-            } else {
-                found
-            };
-
             // Describe the mistake before any repair changes the stacks.
+            let eof = self.tables.eof_symbol;
+            // A scanner token without length covers no text of its own. The
+            // mistake is what follows it.
+            let empty = found.is_some_and(|(symbol, end)| symbol != eof && end <= start);
             let (found, end) = match found {
-                Some((symbol, end)) => (Some(symbol), end),
-                None => search.whole_token(self, start),
+                Some((symbol, end)) if !empty => (Some(symbol), end),
+                Some(_) if start >= input.len() => (Some(eof), start),
+                Some(_) | None => search.whole_token(self, start),
             };
             let expected = if search.exhausted() {
                 self.expected_terminals_for_tops(&state.head_states()?)
@@ -725,14 +706,15 @@ impl Driver<'_> {
                 byte_start: start,
                 byte_end: end,
                 found,
-                found_is_eof: found == Some(self.tables.eof_symbol),
+                found_is_eof: found == Some(eof),
                 expected,
             };
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
             let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
+            let found_is_eof = error.found_is_eof;
             state.nodes.trial = true;
-            let repair = if error.found_is_eof {
+            let repair = if found_is_eof {
                 self.repair_end(&mut state, &mut search, &mut error)
             } else if end > start {
                 self.repair_token(&mut state, &mut search, &error, pos)
@@ -771,6 +753,12 @@ impl Driver<'_> {
                 Repair::Complete(symbols) => {
                     for symbol in symbols {
                         self.insert(&mut state, symbol, start)?;
+                    }
+                    if found_is_eof {
+                        // The search showed that the input can end here. A
+                        // scanner asked once more could give the finished stack
+                        // an empty token, and the search would begin again.
+                        break;
                     }
                     start
                 }
