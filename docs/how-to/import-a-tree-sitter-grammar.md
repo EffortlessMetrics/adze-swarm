@@ -32,8 +32,10 @@ adze = { path = "../adze-swarm/runtime", default-features = false, features = ["
 [build-dependencies]
 adze-tool = { path = "../adze-swarm/tool" }
 
-# Without this, building a large grammar takes minutes.
+# Without these, building a large grammar takes minutes.
 [profile.dev.build-override]
+opt-level = 2
+[profile.release.build-override]
 opt-level = 2
 ```
 
@@ -151,7 +153,7 @@ External scanners are [Experimental](external-scanners.md).
 | --- | --- |
 | The build script stops with an error about `grammar.js` | The message names the line or rule. The [compatibility reference](../reference/tree-sitter-compatibility.md#importing-grammarjs) lists what the importer supports. |
 | Valid input is rejected or gives an unexpected tree | The grammar may have conflicts, where Tree-sitter follows several readings at once. Adze does this only with the `glr` feature. Print `build_stats.conflict_cells` from the result of `build_parser_from_grammar_js`. If it is not 0, add `glr` to the features of `adze`. Python and JavaScript need it. |
-| The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`. |
+| The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`, and for `cargo build --release` under `[profile.release.build-override]`. Cargo does not optimize build scripts by default in either profile. |
 | `couldn't read .../parser_json.rs` | Use the `name` from `grammar.js` in the `include!` path. |
 | A query returns `UndefinedNodeType` | Compare the name with `document.language().symbols()`. |
 

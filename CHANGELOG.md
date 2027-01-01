@@ -35,6 +35,13 @@ Changes for the release after 0.10.0.
 - Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
   large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
   The trees, messages and ambiguities are the same (#876).
+- Projects with a large grammar build faster and with less memory. For the
+  published Swift grammar, compiling the generated module takes 9 seconds and
+  1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
+  their lookup. Generating the SQL parser takes about half as long in an
+  optimized build script. The parsers and the typed accessors are the same. The
+  [import guide](docs/how-to/import-a-tree-sitter-grammar.md) now also optimizes
+  the build script of release builds, which Cargo does not do by default (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its

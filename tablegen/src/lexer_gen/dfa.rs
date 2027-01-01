@@ -16,6 +16,7 @@ use regex_automata::{
     util::primitives::StateID,
 };
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Most states one token may use. Transitions are stored as `u16`.
@@ -33,6 +34,9 @@ const DETERMINIZE_SIZE_LIMIT: usize = 8 << 20;
 /// HTML entities of Markdown shrink to a third, and the macro text of
 /// SystemVerilog from 4,656 states to 195.
 const MERGED_FROM: usize = 4;
+
+/// How many automata to keep. A large grammar has several hundred tokens.
+const MAX_KNOWN: usize = 4096;
 
 /// Index of the dead state in every emitted table.
 const DEAD: u16 = 0;
@@ -52,6 +56,29 @@ pub(super) struct DfaPattern {
     matched_at_end: Vec<bool>,
     start: u16,
     pub(super) max_length: usize,
+    /// The first byte of each run that shares a class.
+    runs: ByteSet,
+}
+
+/// One bit per byte.
+pub(super) type ByteSet = [u64; 4];
+
+pub(super) fn add_byte(set: &mut ByteSet, byte: u8) {
+    if let Some(word) = set.get_mut(usize::from(byte / 64)) {
+        *word |= 1 << (byte % 64);
+    }
+}
+
+/// The bytes of a set in ascending order.
+pub(super) fn bytes_of(set: ByteSet) -> impl Iterator<Item = u8> {
+    let firsts = [0u8, 64, 128, 192].into_iter();
+    firsts.zip(set).flat_map(|(first, mut word)| {
+        std::iter::from_fn(move || {
+            let bit = (word != 0).then(|| word.trailing_zeros() as u8)?;
+            word &= word - 1;
+            Some(first + bit)
+        })
+    })
 }
 
 /// Map each state to the first of those that accept the same input. States
@@ -115,8 +142,23 @@ fn merge_equal_states(
 }
 
 impl DfaPattern {
+    /// The automaton of a pattern. Each step of the generator asks for those of
+    /// all tokens again, so this keeps the recent ones.
     pub(super) fn lower(pattern: &str) -> Option<Self> {
-        Self::lower_as(pattern, false).or_else(|| Self::lower_as(pattern, true))
+        thread_local! {
+            static KNOWN: RefCell<HashMap<String, Option<DfaPattern>>> = RefCell::default();
+        }
+        if let Some(known) = KNOWN.with_borrow(|known| known.get(pattern).cloned()) {
+            return known;
+        }
+        let lowered = Self::lower_as(pattern, false).or_else(|| Self::lower_as(pattern, true));
+        KNOWN.with_borrow_mut(|known| {
+            if known.len() >= MAX_KNOWN {
+                known.clear();
+            }
+            known.insert(pattern.to_owned(), lowered.clone());
+        });
+        lowered
     }
 
     fn lower_as(pattern: &str, merge: bool) -> Option<Self> {
@@ -236,8 +278,17 @@ impl DfaPattern {
                 name
             },
         );
+        let mut runs = [0; 4];
+        let mut last = None;
+        for (byte, class) in (0..=u8::MAX).zip(&classes) {
+            if last != Some(class) {
+                add_byte(&mut runs, byte);
+            }
+            last = Some(class);
+        }
         Some(Self {
             name,
+            runs,
             classes,
             class_count,
             transitions,
@@ -250,6 +301,21 @@ impl DfaPattern {
 
     pub(super) fn start(&self) -> u16 {
         self.start
+    }
+
+    /// The first byte of each run on which every state goes to one place. A walk
+    /// over the states can leave out the other bytes.
+    pub(super) fn runs(&self) -> ByteSet {
+        self.runs
+    }
+
+    /// As [`Self::runs`], in ascending order, for a walk over two automata.
+    pub(super) fn runs_with(&self, other: &Self) -> Vec<u8> {
+        let mut runs = self.runs;
+        for (into, from) in runs.iter_mut().zip(other.runs) {
+            *into |= from;
+        }
+        bytes_of(runs).collect()
     }
 
     pub(super) fn is_dead(state: u16) -> bool {
@@ -592,5 +658,40 @@ mod tests {
         assert_eq!(first.helper().to_string(), second.helper().to_string());
         let other = DfaPattern::lower(r"[a-z]+(_[a-z]+)*").expect("lowers");
         assert_ne!(first.name(), other.name());
+    }
+
+    #[test]
+    fn a_state_treats_all_bytes_of_a_run_alike() {
+        let patterns = [r"[a-z]+", r"[^\n\\]*x", r"\p{L}+", "\u{10ffff}|\0|[@-Z]"];
+        let lower = |pattern: &&str| DfaPattern::lower(pattern).expect(pattern);
+        let automata: Vec<_> = patterns.iter().map(lower).collect();
+        for left in &automata {
+            for right in &automata {
+                let runs = left.runs_with(right);
+                assert_eq!(runs.first(), Some(&0));
+                assert!(runs.is_sorted_by(|a, b| a < b));
+                assert!(runs.len() < 256);
+                let mut run = 0;
+                for byte in 0..=u8::MAX {
+                    if runs.binary_search(&byte).is_ok() {
+                        run = byte;
+                    }
+                    for dfa in [left, right] {
+                        for state in (0u16..).take(dfa.matched.len()) {
+                            assert_eq!(dfa.next(state, byte), dfa.next(state, run));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_automaton_is_the_same_as_a_new_one() {
+        for pattern in [r"[a-z]+(_[a-z]+)*", "", "a{2,3}?"] {
+            let first = DfaPattern::lower(pattern);
+            assert_eq!(first, DfaPattern::lower(pattern));
+            assert_eq!(first, DfaPattern::lower_as(pattern, false));
+        }
     }
 }

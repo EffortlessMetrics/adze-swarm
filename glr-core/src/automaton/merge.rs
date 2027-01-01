@@ -94,7 +94,7 @@ impl Groups {
                         if let Some(cell) = actions.get_mut(column)
                             && cell.is_empty()
                         {
-                            cell.extend(steps.iter().map(|(_, step)| action(step)));
+                            *cell = steps.iter().map(|(_, step)| action(step)).collect();
                         }
                     }
                 }
@@ -174,10 +174,6 @@ impl Merger<'_> {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn row(&self, state: usize) -> Option<&Row> {
-        self.rows.rows.get(*self.rows.row_of.get(state)?)
-    }
-
     /// Candidates share every rule and dot position, so they also leave
     /// through the same symbols.
     fn candidates(&self, reference: &[usize]) -> Groups {
@@ -240,6 +236,7 @@ impl Merger<'_> {
     /// and none keeps another from gaining one. A member moves out if it
     /// disagrees with an earlier one that stays.
     fn split_by_row(&self, groups: &mut Groups, facts: &Facts) {
+        let columns = RowColumns::of_all(&self.rows.rows, facts);
         let mut members = Vec::with_capacity(groups.members.len());
         for group in &groups.members {
             if group.len() < 2 {
@@ -259,8 +256,14 @@ impl Merger<'_> {
                     let mut joined = Joined::new(facts);
                     rest.retain_mut(|states| {
                         let stays = states.first().is_some_and(|&state| {
-                            let row = self.row(state);
-                            row.is_some_and(|row| joined.admit(row, facts.keeps_out(row)))
+                            let row = self.rows.row_of.get(state).copied();
+                            row.and_then(|row| {
+                                Some(Member {
+                                    row: self.rows.rows.get(row)?,
+                                    columns: columns.get(row)?,
+                                })
+                            })
+                            .is_some_and(|member| joined.admit(&member))
                         });
                         if stays || kept.is_empty() {
                             kept.append(states);
@@ -397,26 +400,70 @@ impl<'r> Joined<'r> {
 
     /// Add a row that may not gain the columns in `keeps_out`, unless it
     /// disagrees with a row that is already here.
-    pub(super) fn admit(&mut self, row: &'r Row, mut keeps_out: Columns) -> bool {
-        let mut present = vec![0; self.present.len()];
-        for (column, _) in &row.steps {
-            insert(&mut present, *column);
-        }
-        for (refused, present) in keeps_out.iter_mut().zip(&present) {
-            *refused &= !present;
-        }
-        if overlap(&present, &self.refused)
-            || overlap(&self.present, &keeps_out)
-            || row
-                .cells()
+    pub(super) fn admit(&mut self, member: &Member<'r>) -> bool {
+        let Member { row, columns } = member;
+        if overlap(&columns.present, &self.refused)
+            || overlap(&self.present, &columns.refused)
+            || (row.cells())
                 .any(|(column, cell)| self.cells.get(&column).is_some_and(|known| *known != cell))
         {
             return false;
         }
-        add(&mut self.present, &present);
-        add(&mut self.refused, &keeps_out);
+        add(&mut self.present, &columns.present);
+        add(&mut self.refused, &columns.refused);
+        self.cells.reserve(row.steps.len());
         self.cells.extend(row.cells());
         true
+    }
+}
+
+/// The columns that decide which rows one can stay with.
+pub(super) struct RowColumns {
+    present: Columns,
+    /// Columns that it neither occupies nor may gain.
+    refused: Columns,
+}
+
+impl RowColumns {
+    pub(super) fn of_all(rows: &[Row], facts: &Facts) -> Vec<Self> {
+        let columns = rows.iter().map(|row| {
+            let mut present = facts.no_columns();
+            for (column, _) in &row.steps {
+                insert(&mut present, *column);
+            }
+            let mut refused = facts.keeps_out(row);
+            for (refused, present) in refused.iter_mut().zip(&present) {
+                *refused &= !present;
+            }
+            Self { present, refused }
+        });
+        columns.collect()
+    }
+}
+
+/// A row with its columns.
+pub(super) struct Member<'r> {
+    pub(super) row: &'r Row,
+    pub(super) columns: &'r RowColumns,
+}
+
+impl Member<'_> {
+    /// Whether the two rows alone could stay together, as [`Joined::admit`]
+    /// decides it.
+    pub(super) fn agrees(&self, other: &Self) -> bool {
+        if overlap(&self.columns.present, &other.columns.refused)
+            || overlap(&other.columns.present, &self.columns.refused)
+        {
+            return false;
+        }
+        // Steps are sorted by column.
+        let mut cells = other.row.cells().peekable();
+        self.row.cells().all(|(column, cell)| {
+            while cells.next_if(|(next, _)| *next < column).is_some() {}
+            cells
+                .next_if(|(next, _)| *next == column)
+                .is_none_or(|(_, known)| known == cell)
+        })
     }
 }
 
@@ -460,7 +507,7 @@ impl Facts {
     }
 
     /// Columns that a state with this row may not gain.
-    pub(super) fn keeps_out(&self, row: &Row) -> Columns {
+    fn keeps_out(&self, row: &Row) -> Columns {
         // A scanner decides from the whole set of tokens it is offered.
         let mut columns = self.externals.clone();
         for (column, _) in &row.steps {
@@ -479,5 +526,49 @@ pub(super) fn assign(groups: &[Vec<usize>], group_of: &mut [usize]) {
                 *slot = index;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adze_ir::RuleId;
+
+    #[test]
+    fn two_rows_agree_exactly_when_one_admits_the_other() {
+        // Offering column 2 would take input from column 0. Column 3 belongs to
+        // the scanner.
+        let facts = Facts {
+            words: 1,
+            beaten_by: vec![vec![0b100], vec![0], vec![0], vec![0]],
+            externals: vec![0b1000],
+        };
+        let cells = [None, Some(Step::Reduce(RuleId(1))), Some(Step::Accept)];
+        let mut rows = Vec::new();
+        for mut number in 0..81usize {
+            let mut steps = Vec::new();
+            for column in 0..4 {
+                let step = cells.get(number % 3).copied().flatten();
+                steps.extend(step.map(|step| (column, step)));
+                number /= 3;
+            }
+            rows.push(Row { steps });
+        }
+        let columns = RowColumns::of_all(&rows, &facts);
+        let members: Vec<_> = rows
+            .iter()
+            .zip(&columns)
+            .map(|(row, columns)| Member { row, columns })
+            .collect();
+        let mut agreeing = 0;
+        for left in &members {
+            for right in &members {
+                let mut joined = Joined::new(&facts);
+                assert!(joined.admit(left));
+                assert_eq!(left.agrees(right), joined.admit(right));
+                agreeing += usize::from(left.agrees(right));
+            }
+        }
+        assert!((82..81 * 81).contains(&agreeing), "{agreeing}");
     }
 }
