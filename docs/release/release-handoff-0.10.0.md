@@ -18,8 +18,10 @@ The generated [promotion packet](promotion-packet-0.10.0.md) holds the exact
 identities, digests and receipts. The [receipt plan](candidate-receipt-plan-0.10.0.md)
 holds the commands that produce them.
 
-The one remaining `TO FILL` is evidence that was never collected. The copy inside the
-candidate keeps its blanks, so read the one on `main`.
+One gap was never closed: the Linux and Windows receipt files were not compared byte
+for byte (rows A5, C1 and C2). The decision page listed it as open when the
+maintainer approved publishing. The copy inside the candidate keeps its blanks, so
+read the one on `main`.
 
 ## 1. Decisions for the maintainer
 
@@ -94,7 +96,7 @@ Results from earlier candidates don't count. Each row needs a link to a run on
 | Rows | What it shows | Result on `C` |
 | --- | --- | --- |
 | A1 to A4 | Landing checks, executed tests, first project, invalid input | A1: `C` never passed the merge queue, so the [Rust](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854155256), [Product on Linux and Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854129665) and [CI policy](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854163170) runs on its branch stand in. All three passed. Of the two checks that only run in a queue, the proof receipt targets passed with 32 tests, and the config edit check found nothing to test, because `C` changes none of its files. A2: 94 Rust and 180 Python tests passed. A3: 65 command-line tests passed. `just ci-supported` passed [on GitHub](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854089409/job/163618788794) with 71,308 tests, 17 ignored. **The local run of it failed**, see below. A4: 29 tests passed |
-| A5, C1, C2 | All 12 packages install and work on Linux and Windows | All seven checks passed on [Linux](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854138236) and [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854146723), with three starter tests on each. The two receipt files are not compared byte for byte yet, because the project can't reach their download host (`*.blob.core.windows.net`): TO FILL. C1: the graph and package limits passed locally on Linux |
+| A5, C1, C2 | All 12 packages install and work on Linux and Windows | All seven checks passed on [Linux](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854138236) and [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854146723), with three starter tests on each. The two receipt files are not compared byte for byte yet, because the project can't reach their download host (`*.blob.core.windows.net`). The release shipped with this gap. C1: the graph and package limits passed locally on Linux |
 | A6, A7 | Ambiguity and the public claims | Passed locally on Linux: the precedence test, 93 product tests, 59 refusal tests and the README claim test |
 | B1 to B5 | Parser, compiler, documents, queries, diagnostics | Passed. B1: 11,387 tests. B2: 26,279. B3: 55. B4: 35. B5: 41 |
 | B6 | Panic policy, API profiles, users of the API | Passed: the policy checks, the six API profiles, the API record, 14 API contract tests and 43 tests of the sample project |
@@ -204,7 +206,8 @@ Stop at the first step that fails. Nothing here starts without its decision.
    checked out `M`, repeated the trial run, and uploaded
    `adze-common-type-ops-core` first. That crate was new and needs no other Adze
    crate, so a token that may not create crates would have failed before any
-   upload. Then `./scripts/release.sh 0.10.0` uploaded the rest in order, and
+   upload. This differs from the order in the release graph, which only has to put
+   each crate after its dependencies. Then `./scripts/release.sh 0.10.0` uploaded the rest in order, and
    created and pushed `v0.10.0`. The tag is annotated and not signed. The branch is
    `claude/release-0.10.0`. Never merge it.
 7. **Confirm.** Done on January 1, 2027: the real install check passed, and a new

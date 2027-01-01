@@ -1,7 +1,8 @@
 # Known red
 
-**Last updated:** 2026-12-30
-**Update scope:** The limits users meet, the checks skipped or failing in
+**Last updated:** 2027-01-01
+**Update scope:** The crates.io install of 0.10.0, checked on Linux x86_64 only.
+On 2026-12-30: the limits users meet, the checks skipped or failing in
 advisory lanes, and the generated replay result (#873). The existing exclusions
 and historical results keep their original scope.
 
@@ -230,7 +231,7 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
 - Published `cargo install adze-cli` proof outside Linux. Version 0.10.0 has a
   [crates.io install receipt](../release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
-  from Linux. No CI lane repeats it, and Windows and macOS are not covered.
+  from Linux x86_64. No CI lane repeats it, and Windows and macOS are not covered.
 
 ---
 
