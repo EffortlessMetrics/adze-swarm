@@ -8,7 +8,7 @@ use crate::arena::Arena;
 use crate::length::Length;
 use crate::parser::{Pending, Stopped, TSParser};
 use crate::stack::{ERROR_STATE, Entry};
-use crate::subtree::{STATE_NONE, Subtree, flag};
+use crate::subtree::{Rule, STATE_NONE, Subtree, flag};
 use crate::tables::Tables;
 
 /// The only thing to do for a lookahead.
@@ -28,6 +28,24 @@ pub(crate) enum Action {
 #[inline]
 pub(crate) fn action_of(actions: &[TSParseAction]) -> Action {
     let mut result = Action::Other;
+    if let [action] = actions {
+        // SAFETY: as below.
+        unsafe {
+            if action.kind == ACTION_REDUCE {
+                return Action::Reduce {
+                    action: action.reduce,
+                    is_fragile: false,
+                };
+            }
+            if action.kind == ACTION_SHIFT && !action.shift.repetition {
+                return Action::Shift {
+                    state: action.shift.state,
+                    is_extra: action.shift.extra,
+                };
+            }
+        }
+        return Action::Other;
+    }
     for action in actions {
         // SAFETY: the kind tells which part of the union is there.
         let next = unsafe {
@@ -69,11 +87,14 @@ pub(crate) fn new_parent(
     let next_state = language.goto_state(state, symbol);
     let tree = Subtree::new_node_on_stack(
         arena,
-        symbol,
-        language.symbol_flags(symbol),
+        Rule {
+            symbol,
+            flags: language.symbol_flags(symbol),
+            production_id: action.production_id,
+        },
         children,
         position,
-        action.production_id,
+        language.aliases(action.production_id),
         language.lang(),
     );
     // SAFETY: the node is new, and the lock is held.
@@ -125,22 +146,32 @@ impl TSParser {
     }
 
     fn run_flat_loop(&mut self, language: &Tables) -> Result<Pending, Stopped> {
+        let must_count = self.options.progress_callback.is_some();
+        let has_pure_scanner = self.has_pure_scanner();
         loop {
             let (position, mut state) = match self.stack.flat.last() {
                 Some(top) => (top.end, top.state),
                 None => unreachable!("the first entry stays"),
             };
-            // The last token is only here again if it was empty.
-            let mut lookahead = Subtree::NULL;
             let last_external_token = self.stack.last_external_token(0);
-            if !self.token_cache.token.is_null() {
+            let mut lookahead = Subtree::NULL;
+            let mut did_lex = true;
+            if self.token_cache.token.is_null() {
+                let mode = language.lex_mode(state);
+                if (mode.external_lex_state == 0 || has_pure_scanner)
+                    && let Some(token) = self.remembered(language, state, mode, position.bytes)
+                {
+                    lookahead = token;
+                }
+            } else {
+                // The last token is only here again if it was empty.
                 let mut entry = crate::parser::NO_ENTRY;
                 let bytes = position.bytes;
                 lookahead =
                     self.cached_token(language, state, bytes, last_external_token, &mut entry);
+                did_lex = lookahead.is_null();
             }
-            let did_lex = lookahead.is_null();
-            if did_lex {
+            if lookahead.is_null() {
                 lookahead = self.lex_at(language, 0, state, position);
                 if !lookahead.is_null() && !self.token_cache.token.is_null() {
                     self.set_cached_token(0, Subtree::NULL, Subtree::NULL);
@@ -165,9 +196,7 @@ impl TSParser {
                         entry,
                     });
                 }
-                if self.options.progress_callback.is_some()
-                    && let Err(stopped) = self.check_progress(Some(position.bytes), 1)
-                {
+                if must_count && let Err(stopped) = self.check_progress(Some(position.bytes), 1) {
                     // The next call goes on with this token.
                     if did_lex && !lookahead.is_null() {
                         self.set_cached_token(position.bytes, last_external_token, lookahead);

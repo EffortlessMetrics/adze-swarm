@@ -16,6 +16,7 @@ pub(crate) const MARGIN: usize = MAX_SPACE + MAX_KEY + 8;
 const MAX_SPACE: usize = 120;
 /// The longest key without the white space before it.
 const MAX_KEY: usize = 32;
+const KEY_WORDS: usize = MAX_KEY / 8;
 const MAX_LEVEL: u64 = 2;
 const MIN_ENTRIES: usize = 1 << 7;
 const MAX_ENTRIES: usize = 1 << 16;
@@ -37,7 +38,7 @@ pub(crate) enum Kind {
 pub(crate) struct Entry {
     /// Lexer state, white space, and length of the key. Zero if empty.
     header: u64,
-    text: [u64; MAX_KEY / 8],
+    text: [u64; KEY_WORDS],
     /// An inline token without its parse state.
     pub(crate) token: Subtree,
     /// The same with the symbol of the keyword, or null.
@@ -48,7 +49,7 @@ pub(crate) struct Entry {
 
 const EMPTY: Entry = Entry {
     header: 0,
-    text: [0; MAX_KEY / 8],
+    text: [0; KEY_WORDS],
     token: Subtree::NULL,
     keyword: Subtree::NULL,
     keyword_symbol: 0,
@@ -56,29 +57,18 @@ const EMPTY: Entry = Entry {
 };
 
 /// A key for which there is no entry.
-#[derive(Clone, Copy)]
 pub(crate) struct Probe {
-    header: u64,
-    text: [u64; MAX_KEY / 8],
+    key: Key,
     level: u64,
     /// Bytes of white space before the key.
     pub(crate) space: u32,
-    /// Bytes in the key, and whether all are ASCII.
-    pub(crate) length: u32,
-    is_ascii: bool,
-}
-
-pub(crate) enum Found<'a> {
-    Token(&'a Entry),
-    /// Ask the lexer, and remember the result.
-    Missing(Probe),
-    /// Ask the lexer.
-    Unknown,
 }
 
 /// The table. It is small at first and grows with the number of tokens.
 pub(crate) struct Memo {
     entries: Vec<Entry>,
+    /// The slot is in the bits of the hash from here on.
+    shift: u32,
     inserted: usize,
     /// For each state of the lexer, whether it has tokens that begin with a
     /// newline.
@@ -100,14 +90,32 @@ const fn is_between(text: u64, first: u8, last: u8) -> u64 {
     (text + ONES * (0x80 - first as u64)) & !(text + ONES * (0x7f - last as u64)) & HIGH
 }
 
-/// The high bit of each letter, digit, `_` and `$`.
+const OTHER: u8 = 0;
+const WORD: u8 = 1;
+const SPACE: u8 = 2;
+/// For each byte whether it can begin a word, or is white space or a control
+/// character.
+static CLASSES: [u8; 256] = {
+    let mut classes = [OTHER; 256];
+    let mut byte = 0;
+    while byte < 128 {
+        if byte <= b' ' as usize {
+            classes[byte] = SPACE;
+        } else if (byte as u8).is_ascii_alphanumeric() || byte == b'_' as usize {
+            classes[byte] = WORD;
+        }
+        byte += 1;
+    }
+    classes
+};
+
+/// The high bit of each letter, digit and `_`.
 #[inline]
 const fn word_bytes(text: u64) -> u64 {
     let ascii = text & !HIGH;
     (is_between(ascii | (ONES * 0x20), b'a', b'z')
         | is_between(ascii, b'0', b'9')
-        | equals(ascii, b'_')
-        | equals(ascii, b'$'))
+        | equals(ascii, b'_'))
         & !text
 }
 
@@ -135,8 +143,23 @@ unsafe fn load(text: *const u8, index: usize) -> u64 {
     u64::from_le(unsafe { text.add(index).cast::<u64>().read_unaligned() })
 }
 
-/// The length of the run of bytes for which `class` has its high bit, or a
-/// larger number if it is too long.
+/// Masks for a key of each length.
+static MASKS: [[u64; KEY_WORDS]; MAX_KEY + 1] = {
+    let mut masks = [[0; KEY_WORDS]; MAX_KEY + 1];
+    let mut length = 0;
+    while length <= MAX_KEY {
+        let mut index = 0;
+        while index < length {
+            masks[length][index / 8] |= 0xff << (index % 8 * 8);
+            index += 1;
+        }
+        length += 1;
+    }
+    masks
+};
+
+/// The length of the run of bytes for which `class` has its high bit, or
+/// [`MAX_KEY`] if it is longer.
 ///
 /// # Safety
 ///
@@ -155,10 +178,58 @@ unsafe fn run_length(text: *const u8, class: impl Fn(u64) -> u64) -> usize {
     length
 }
 
+/// What a lookup begins with.
+struct Start {
+    /// The text behind the white space.
+    text: *const u8,
+    /// The bytes of white space.
+    space: usize,
+    /// State of the lexer and white space, for the header.
+    state: u64,
+    is_word: bool,
+}
+
+struct Key {
+    header: u64,
+    text: [u64; KEY_WORDS],
+    length: usize,
+}
+
+impl Start {
+    /// The key of a level, or `None` if it would be too long.
+    ///
+    /// # Safety
+    ///
+    /// The text has [`MAX_KEY`] bytes.
+    #[inline]
+    unsafe fn key(&self, level: u64) -> Option<Key> {
+        // SAFETY: see above.
+        let length = 1 + unsafe {
+            match (level, self.is_word) {
+                (0, true) => run_length(self.text, word_bytes),
+                (0, false) => 1,
+                (1, false) => 3,
+                _ => run_length(self.text, string_bytes).max(1),
+            }
+        };
+        let masks = MASKS.get(length)?;
+        // SAFETY: see above.
+        let text =
+            std::array::from_fn(|index| unsafe { load(self.text, index * 8) & masks[index] });
+        let header = self.state | (length as u64) << 48 | level << 56 | 1 << 63;
+        Some(Key {
+            header,
+            text,
+            length,
+        })
+    }
+}
+
 impl Memo {
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
+            shift: 0,
             inserted: 0,
             newline_states: Vec::new(),
         }
@@ -169,102 +240,163 @@ impl Memo {
         *self = Self::new();
     }
 
-    /// Look for the token at the start of `text`.
+    /// The entry for the token at the start of `text`.
     ///
     /// # Safety
     ///
     /// The text has [`MARGIN`] bytes.
     #[inline]
-    pub(crate) unsafe fn find(&self, text: *const u8, lex_state: u16, external: u16) -> Found<'_> {
-        // SAFETY: the white space has less than `MAX_SPACE` bytes, and the key
-        // less than `MAX_KEY`.
-        let byte = |index: usize| unsafe { text.add(index).read() };
-        let mut space = 0;
-        let mut code = 0;
-        let mut first = byte(0);
-        if first <= b' ' {
-            if first == b'\n' && !self.has_newline_tokens(lex_state) {
-                while first == b'\n' && space < 15 {
-                    space += 1;
-                    first = byte(space);
-                }
-                code = (space as u64) << 8;
-            }
-            let newlines = space;
-            if first == b' ' || first == b'\t' {
-                code |= u64::from(first == b'\t') << 15;
-                let pattern = ONES * u64::from(first);
-                while space < MAX_SPACE - 16 {
-                    // SAFETY: as above.
-                    let different = unsafe { load(text, space) } ^ pattern;
-                    space += different.trailing_zeros() as usize / 8;
-                    if different != 0 {
-                        break;
-                    }
-                }
-                code |= (space - newlines) as u64;
-                first = byte(space);
-            }
-            if first <= b' ' && first != b'\n' {
-                return Found::Unknown;
-            }
-        }
-        // SAFETY: the text goes on for `MAX_KEY` bytes and eight more.
+    pub(crate) unsafe fn find(
+        &self,
+        text: *const u8,
+        lex_state: u16,
+        external: u16,
+    ) -> Option<&Entry> {
+        // SAFETY: see above.
         unsafe {
-            let text = text.add(space);
-            let state = u64::from(lex_state) | u64::from(external) << 16 | code << 32;
-            self.find_key(text, first, state, space as u32)
+            let start = self.start(text, lex_state, external)?;
+            let key = start.key(0)?;
+            let entry = self.entry(&key)?;
+            if entry.kind == Kind::Token {
+                return Some(entry);
+            }
+            self.find_longer(&start)
         }
     }
 
     /// # Safety
     ///
-    /// The text has [`MAX_KEY`] and eight more bytes.
-    #[inline]
-    unsafe fn find_key(&self, text: *const u8, first: u8, state: u64, space: u32) -> Found<'_> {
-        let is_word = first.is_ascii_alphanumeric() || first == b'_' || first == b'$';
-        let mut level = 0;
-        loop {
+    /// The text has [`MAX_KEY`] bytes.
+    unsafe fn find_longer(&self, start: &Start) -> Option<&Entry> {
+        for level in 1..=MAX_LEVEL {
             // SAFETY: see above.
-            let length = 1 + match (level, is_word) {
-                (0, true) => unsafe { run_length(text, word_bytes) },
-                (0, false) => 1,
-                (1, false) => 3,
-                _ => unsafe { run_length(text, string_bytes) }.max(1),
-            };
-            if length > MAX_KEY {
-                return Found::Unknown;
-            }
-            let mut key = [0; MAX_KEY / 8];
-            let words = length.div_ceil(8);
-            for (index, word) in key.iter_mut().enumerate().take(words) {
-                // SAFETY: see above.
-                *word = unsafe { load(text, index * 8) };
-            }
-            key[words - 1] &= u64::MAX >> ((words * 8 - length) * 8);
-            let header = state | (length as u64) << 48 | level << 56 | 1 << 63;
-            let Some(entry) = self.entries.get(self.slot(header, &key)) else {
-                return Found::Missing(Probe::new(header, key, level, space, length));
-            };
-            if entry.header != header || entry.text != key {
-                return Found::Missing(Probe::new(header, key, level, space, length));
-            }
+            let entry = self.entry(&unsafe { start.key(level) }?)?;
             match entry.kind {
-                Kind::Token => return Found::Token(entry),
-                Kind::Longer => level += 1,
-                Kind::TooLong => return Found::Unknown,
+                Kind::Token => return Some(entry),
+                Kind::Longer => {}
+                Kind::TooLong => return None,
             }
         }
+        None
+    }
+
+    /// The key for which [`Self::find`] found nothing, if the lexer can help.
+    ///
+    /// # Safety
+    ///
+    /// The text has [`MARGIN`] bytes.
+    pub(crate) unsafe fn probe(
+        &self,
+        text: *const u8,
+        lex_state: u16,
+        external: u16,
+    ) -> Option<Probe> {
+        // SAFETY: see above.
+        let start = unsafe { self.start(text, lex_state, external) }?;
+        for level in 0..=MAX_LEVEL {
+            // SAFETY: see above.
+            let key = unsafe { start.key(level) }?;
+            match self.entry(&key).map(|entry| entry.kind) {
+                None => {
+                    let is_ascii = key.text.iter().all(|word| word & HIGH == 0);
+                    return is_ascii.then_some(Probe {
+                        key,
+                        level,
+                        space: start.space as u32,
+                    });
+                }
+                Some(Kind::Longer) => {}
+                Some(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// # Safety
+    ///
+    /// The text has [`MARGIN`] bytes.
+    #[inline]
+    unsafe fn start(&self, text: *const u8, lex_state: u16, external: u16) -> Option<Start> {
+        // SAFETY: see above.
+        let first = unsafe { text.read() };
+        let class = CLASSES[usize::from(first)];
+        let (mut space, mut code, mut is_word) = (0, 0, class == WORD);
+        if class == SPACE {
+            // SAFETY: see above.
+            let second = CLASSES[usize::from(unsafe { text.add(1).read() })];
+            if first == b' ' && second != SPACE {
+                (space, code, is_word) = (1, 1, second == WORD);
+            } else {
+                // SAFETY: see above.
+                (space, code, is_word) = unsafe { self.white_space(text, lex_state) }?;
+            }
+        }
+        Some(Start {
+            // SAFETY: the white space is shorter than the text.
+            text: unsafe { text.add(space) },
+            space,
+            state: u64::from(lex_state) | u64::from(external) << 16 | code << 32,
+            is_word,
+        })
+    }
+
+    /// The length of newlines and then spaces or tabs, a number for just this
+    /// white space, and whether a word follows. `None` for other white space.
+    ///
+    /// # Safety
+    ///
+    /// The text has [`MARGIN`] bytes.
+    unsafe fn white_space(&self, text: *const u8, lex_state: u16) -> Option<(usize, u64, bool)> {
+        // SAFETY: the white space has less than `MAX_SPACE` bytes.
+        let byte = |index: usize| unsafe { text.add(index).read() };
+        let mut space = 0;
+        if !self.has_newline_tokens(lex_state) {
+            while byte(space) == b'\n' && space < 15 {
+                space += 1;
+            }
+        }
+        let newlines = space;
+        let first = byte(space);
+        let mut code = (newlines as u64) << 8;
+        if first == b' ' || first == b'\t' {
+            code |= u64::from(first == b'\t') << 15;
+            let pattern = ONES * u64::from(first);
+            while space < MAX_SPACE - 16 {
+                // SAFETY: as above.
+                let different = unsafe { load(text, space) } ^ pattern;
+                space += different.trailing_zeros() as usize / 8;
+                if different != 0 {
+                    break;
+                }
+            }
+            code |= (space - newlines) as u64;
+        }
+        let next = byte(space);
+        let class = CLASSES[usize::from(next)];
+        (class != SPACE || next == b'\n').then_some((space, code, class == WORD))
     }
 
     #[inline]
-    fn slot(&self, header: u64, key: &[u64; MAX_KEY / 8]) -> usize {
-        const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut hash = (header ^ key[0].rotate_left(29)).wrapping_mul(FACTOR);
-        for word in &key[1..] {
-            hash = (hash.rotate_left(23) ^ word).wrapping_mul(FACTOR);
+    fn entry(&self, key: &Key) -> Option<&Entry> {
+        let entry = self.entries.get(self.slot(key))?;
+        (entry.header == key.header && entry.text == key.text).then_some(entry)
+    }
+
+    /// The sum of products with random odd numbers. Its high bits depend on all
+    /// bits of the key.
+    #[inline]
+    fn slot(&self, key: &Key) -> usize {
+        const FACTORS: [u64; KEY_WORDS] = [
+            0x9e37_79b9_7f4a_7c15,
+            0xbf58_476d_1ce4_e5b9,
+            0x94d0_49bb_1331_11eb,
+            0xd6e8_feb8_6659_fd93,
+        ];
+        let mut sum = key.header.wrapping_mul(0xa076_1d64_78bd_642f);
+        for (word, factor) in key.text.iter().zip(FACTORS) {
+            sum = sum.wrapping_add(word.wrapping_mul(factor));
         }
-        (hash >> 32) as usize & self.entries.len().wrapping_sub(1)
+        (sum >> self.shift) as usize
     }
 
     #[inline]
@@ -289,15 +421,12 @@ impl Memo {
         token: Subtree,
         keyword: Option<(Subtree, u16)>,
     ) {
-        if !probe.is_ascii {
-            return;
-        }
         let mut entry = Entry {
-            header: probe.header,
-            text: probe.text,
+            header: probe.key.header,
+            text: probe.key.text,
             ..EMPTY
         };
-        if reach <= probe.space + probe.length {
+        if reach <= probe.space + probe.key.length as u32 {
             entry.kind = Kind::Token;
             entry.token = token;
             if let Some((keyword, symbol)) = keyword {
@@ -311,19 +440,30 @@ impl Memo {
         if self.inserted > self.entries.len() && self.entries.len() < MAX_ENTRIES {
             self.grow();
         }
-        let slot = self.slot(entry.header, &entry.text);
-        self.entries[slot] = entry;
+        self.put(entry);
+    }
+
+    fn put(&mut self, entry: Entry) {
+        let key = Key {
+            header: entry.header,
+            text: entry.text,
+            length: 0,
+        };
+        let slot = self.slot(&key);
+        if let Some(place) = self.entries.get_mut(slot) {
+            *place = entry;
+        }
     }
 
     #[cold]
     fn grow(&mut self) {
         let size = (self.entries.len() * 4).clamp(MIN_ENTRIES, MAX_ENTRIES);
         let old = std::mem::replace(&mut self.entries, vec![EMPTY; size]);
+        self.shift = 64 - size.trailing_zeros();
         self.inserted = 0;
         for entry in old {
             if entry.header != 0 {
-                let slot = self.slot(entry.header, &entry.text);
-                self.entries[slot] = entry;
+                self.put(entry);
                 self.inserted += 1;
             }
         }
@@ -333,17 +473,6 @@ impl Memo {
 impl Probe {
     /// Whether the white space begins with a newline.
     pub(crate) fn has_newline(&self) -> bool {
-        self.header >> 40 & 0xf != 0
-    }
-
-    fn new(header: u64, text: [u64; MAX_KEY / 8], level: u64, space: u32, length: usize) -> Self {
-        Self {
-            header,
-            text,
-            level,
-            space,
-            length: length as u32,
-            is_ascii: text.iter().all(|word| word & HIGH == 0),
-        }
+        self.key.header >> 40 & 0xf != 0
     }
 }
