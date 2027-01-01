@@ -22,6 +22,7 @@ name = "adze"
 version = "0.10.0"
 dependencies = [
  "adze-bdd-governance-core",
+ "adze-engine",
  "adze-example",
  "adze-glr-core",
  "adze-ir",

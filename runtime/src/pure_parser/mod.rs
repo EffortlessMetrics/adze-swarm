@@ -241,7 +241,24 @@ const COUNTED: u8 = 8;
 #[cfg(feature = "glr")]
 const FOLLOWED: u8 = 16;
 
+/// Bit of [`TSRule::_pad`] in a parser that `adze-engine` runs. The engine's
+/// language comes behind the last name in `symbol_names`.
+const ENGINE: u8 = 32;
+
 impl TSLanguage {
+    /// The language for `adze-engine`, if that runs this parser.
+    pub(crate) fn engine(&self) -> Option<adze_engine::language::Lang> {
+        if !self.is_imported() || !self.has_rule_bit(0, ENGINE) {
+            return None;
+        }
+        // SAFETY: the bit says that the generator put a pointer there, and that
+        // it leads to a constant language.
+        unsafe {
+            let language = *self.symbol_names.add(self.symbol_count as usize);
+            Some(adze_engine::language::Lang::new(language.cast()))
+        }
+    }
+
     /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
     /// and Tree-sitter choose differently, such a parser follows Tree-sitter.
     pub(crate) fn is_imported(&self) -> bool {
@@ -288,7 +305,6 @@ impl TSLanguage {
         self.has_rule_bit(0, FOLLOWED)
     }
 
-    #[cfg(feature = "glr")]
     fn has_rule_bit(&self, rule: usize, bit: u8) -> bool {
         // SAFETY: a generated language has `rule_count` rules.
         !self.rules.is_null()

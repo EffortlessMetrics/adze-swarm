@@ -1,0 +1,76 @@
+//! Parts of a document that are only built when somebody asks for them.
+
+use super::{EngineTree, NodeDiagnostics, NodeId, ParseDiagnostic, SyntaxTree};
+use adze_engine::view::Shape;
+use std::ops::Deref;
+use std::sync::OnceLock;
+
+/// The selected tree as tables. If the engine made the tree, the first use
+/// builds them.
+#[derive(Clone, Debug)]
+pub(super) struct Syntax {
+    flat: OnceLock<SyntaxTree>,
+    pub(super) engine: Option<EngineTree>,
+}
+
+impl Syntax {
+    pub(super) fn engine(tree: EngineTree) -> Self {
+        Self {
+            flat: OnceLock::new(),
+            engine: Some(tree),
+        }
+    }
+}
+
+impl From<SyntaxTree> for Syntax {
+    fn from(tree: SyntaxTree) -> Self {
+        Self {
+            flat: OnceLock::from(tree),
+            engine: None,
+        }
+    }
+}
+
+impl Deref for Syntax {
+    type Target = SyntaxTree;
+
+    fn deref(&self) -> &SyntaxTree {
+        self.flat.get_or_init(|| match &self.engine {
+            Some(engine) => engine.flat(Shape::Rules),
+            // A parser that makes tables hands them over at once.
+            None => SyntaxTree {
+                root_id: NodeId::new(0),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                links: Vec::new(),
+                vectors: Default::default(),
+            },
+        })
+    }
+}
+
+/// Tests damage the tables to see that somebody notices.
+#[cfg(test)]
+impl std::ops::DerefMut for Syntax {
+    fn deref_mut(&mut self) -> &mut SyntaxTree {
+        let tree = self.deref().clone();
+        *self = Self::from(tree);
+        self.flat.get_mut().expect("the tables were just set")
+    }
+}
+
+/// The diagnostics of a document, and which of them belong to a node.
+#[derive(Clone, Debug)]
+pub(super) struct Diagnostics {
+    pub(super) list: Vec<ParseDiagnostic>,
+    pub(super) by_node: NodeDiagnostics,
+}
+
+impl From<Vec<ParseDiagnostic>> for Diagnostics {
+    fn from(list: Vec<ParseDiagnostic>) -> Self {
+        Self {
+            by_node: NodeDiagnostics::new(&list),
+            list,
+        }
+    }
+}

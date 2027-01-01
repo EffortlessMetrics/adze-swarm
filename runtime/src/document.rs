@@ -12,8 +12,10 @@ mod changed_ranges;
 mod field_projection;
 pub use field_projection::{FieldProjectionError, FieldProjectionView, ProjectedTarget};
 mod diagnostics;
+pub(crate) mod engine_tree;
 #[cfg(feature = "serialization")]
 mod json_projection;
+mod lazy;
 mod node_diagnostics;
 mod reparse;
 mod runtime_metadata;
@@ -29,10 +31,12 @@ mod visible_tree;
 
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics};
+pub(crate) use engine_tree::{EngineSymbols, EngineTree};
 #[cfg(feature = "serialization")]
 use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
+use lazy::{Diagnostics, Syntax};
 use node_diagnostics::NodeDiagnostics;
 pub(crate) use reparse::DocumentParser;
 pub use reparse::{ParseOptions, SourceEdit};
@@ -122,14 +126,14 @@ pub(crate) enum StreamingRejection {
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
     source: String,
-    syntax: SyntaxTree,
+    syntax: Syntax,
     language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
     /// The tree without hidden rules, once the compatibility view asks for it.
     #[cfg(feature = "ts-compat")]
     shown: std::sync::OnceLock<Option<SyntaxTree>>,
-    diagnostics: Vec<ParseDiagnostic>,
-    node_diagnostics: NodeDiagnostics,
+    /// Those of an engine tree are made when somebody asks.
+    diagnostics: std::sync::OnceLock<Diagnostics>,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
@@ -207,25 +211,7 @@ impl AdzeDocument {
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
     ) -> Self {
-        let build = || {
-            LanguageMetadata::from_runtime_with_schema(
-                runtime.language_name,
-                runtime.grammar,
-                runtime.parse_table,
-                runtime.field_schema,
-                |id| {
-                    #[cfg(feature = "pure-rust")]
-                    if let Some(language) = runtime.pure_language {
-                        return crate::__private::public_table_symbol_id(
-                            language,
-                            runtime.parse_table,
-                            id,
-                        );
-                    }
-                    id
-                },
-            )
-        };
+        let build = || Self::language_metadata(&runtime);
         let language = match runtime.shared_metadata {
             Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
             None => Arc::new(build()),
@@ -264,17 +250,15 @@ impl AdzeDocument {
     ) -> Self {
         let mut diagnostics = diagnostics;
         attach_related_nodes(&syntax, &mut diagnostics);
-        let node_diagnostics = NodeDiagnostics::new(&diagnostics);
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
                 projection: field_projection::Projection::default(),
                 #[cfg(feature = "ts-compat")]
                 shown: std::sync::OnceLock::new(),
-                syntax,
+                syntax: syntax.into(),
                 language,
-                diagnostics,
-                node_diagnostics,
+                diagnostics: Diagnostics::from(diagnostics).into(),
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
@@ -289,6 +273,63 @@ impl AdzeDocument {
             document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
+    }
+
+    /// A document for a tree of `adze-engine`.
+    pub(crate) fn from_engine(
+        source: String,
+        tree: EngineTree,
+        runtime: DocumentRuntime<'_>,
+    ) -> Self {
+        let error_count = tree.mistake_count();
+        let build = || {
+            let mut language = Self::language_metadata(&runtime);
+            language.symbols.extend(tree.symbols.added.iter().cloned());
+            language
+        };
+        let language = match runtime.shared_metadata {
+            Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
+            None => Arc::new(build()),
+        };
+        Self {
+            snapshot: Arc::new(DocumentSnapshot {
+                source,
+                projection: field_projection::Projection::default(),
+                #[cfg(feature = "ts-compat")]
+                shown: std::sync::OnceLock::new(),
+                syntax: Syntax::engine(tree),
+                language,
+                diagnostics: std::sync::OnceLock::new(),
+                #[cfg(feature = "glr")]
+                streaming_rejection: None,
+                ambiguities: Vec::new(),
+                #[cfg(feature = "glr")]
+                later_ambiguities: None,
+            }),
+            metadata: ParseMetadata::new(error_count),
+            pure_language: runtime.pure_language,
+            parser: None,
+        }
+    }
+
+    fn language_metadata(runtime: &DocumentRuntime<'_>) -> LanguageMetadata {
+        LanguageMetadata::from_runtime_with_schema(
+            runtime.language_name,
+            runtime.grammar,
+            runtime.parse_table,
+            runtime.field_schema,
+            |id| {
+                #[cfg(feature = "pure-rust")]
+                if let Some(language) = runtime.pure_language {
+                    return crate::__private::public_table_symbol_id(
+                        language,
+                        runtime.parse_table,
+                        id,
+                    );
+                }
+                id
+            },
+        )
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -347,7 +388,27 @@ impl AdzeDocument {
 
     /// Return structured diagnostics recorded for this parse.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
-        &self.snapshot.diagnostics
+        &self.all_diagnostics().list
+    }
+
+    fn all_diagnostics(&self) -> &Diagnostics {
+        self.snapshot.diagnostics.get_or_init(|| {
+            let mut list = match self.engine() {
+                Some(engine) if self.metadata.error_count > 0 => {
+                    engine.diagnostics(self.source_text(), self.language())
+                }
+                _ => Vec::new(),
+            };
+            if !list.is_empty() {
+                attach_related_nodes(self.syntax(), &mut list);
+            }
+            list.into()
+        })
+    }
+
+    /// The tree of the engine, if that made this document.
+    fn engine(&self) -> Option<&EngineTree> {
+        self.snapshot.syntax.engine.as_ref()
     }
 
     /// Return the explicit outcome of the parse that produced this document.
@@ -359,6 +420,9 @@ impl AdzeDocument {
     pub fn outcome(&self) -> ParseOutcome {
         // The root's aggregate flag includes error and missing descendants,
         // even when the producer did not supply a diagnostic or error count.
+        if let Some(engine) = self.engine() {
+            return engine.outcome();
+        }
         if self.diagnostics().is_empty() && !self.tree().has_errors() {
             return ParseOutcome::Complete;
         }
@@ -582,10 +646,8 @@ impl AdzeDocument {
         &self,
         node_id: NodeId,
     ) -> impl Iterator<Item = &ParseDiagnostic> + '_ {
-        self.snapshot
-            .node_diagnostics
-            .indices(node_id)
-            .filter_map(|index| self.snapshot.diagnostics.get(index))
+        let all = self.all_diagnostics();
+        (all.by_node.indices(node_id)).filter_map(|index| all.list.get(index))
     }
 
     /// Extract a typed AST from this document's selected tree.
@@ -731,7 +793,7 @@ impl AdzeDocument {
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if let Some(kind) = self.snapshot.streaming_rejection
-            && let [diagnostic] = self.snapshot.diagnostics.as_slice()
+            && let [diagnostic] = self.diagnostics()
         {
             use crate::errors::{ParseError, ParseErrorReason};
             let reason = match kind {
@@ -756,10 +818,9 @@ impl AdzeDocument {
                 expected: diagnostic.expected.clone(),
             }]);
         }
-        if !self.snapshot.diagnostics.is_empty() {
+        if !self.diagnostics().is_empty() {
             return Err(self
-                .snapshot
-                .diagnostics
+                .diagnostics()
                 .iter()
                 .map(ParseDiagnostic::to_parse_error)
                 .collect());
@@ -1418,13 +1479,12 @@ impl LanguageMetadata {
         )
     }
 
-    fn from_runtime_with_schema(
-        language_name: &str,
+    /// The symbols of the tables in the order of their public numbers.
+    pub(crate) fn node_kinds(
         grammar: &Grammar,
         parse_table: &ParseTable,
-        schema: DocumentFieldSchema,
         public_id: impl Fn(SymbolId) -> SymbolId,
-    ) -> Self {
+    ) -> Vec<NodeKind> {
         let mut symbols = BTreeMap::new();
 
         for metadata in &parse_table.symbol_metadata {
@@ -1470,7 +1530,17 @@ impl LanguageMetadata {
                 is_extra: is_extra(symbol_id),
             });
         }
-        let symbols = symbols.into_values().collect();
+        symbols.into_values().collect()
+    }
+
+    fn from_runtime_with_schema(
+        language_name: &str,
+        grammar: &Grammar,
+        parse_table: &ParseTable,
+        schema: DocumentFieldSchema,
+        public_id: impl Fn(SymbolId) -> SymbolId,
+    ) -> Self {
+        let symbols = Self::node_kinds(grammar, parse_table, &public_id);
 
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their

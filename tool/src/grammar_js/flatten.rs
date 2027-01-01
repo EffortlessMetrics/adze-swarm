@@ -77,6 +77,8 @@ struct Annotations {
 
 /// Flat productions with the precedence of each step.
 pub(crate) struct FlatGrammar {
+    /// The `grammar.json` text that all of this comes from.
+    pub(crate) document: String,
     pub(crate) grammar: Grammar,
     pub(crate) steps: StepPrecedences,
     /// Pairs of tokens that no parser state may offer together. The first one
@@ -195,6 +197,7 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         lowering.steps.reserved.push(set);
     }
     Ok(FlatGrammar {
+        document: String::new(),
         interrupted: lowering.interrupted(),
         openings: lowering.openings,
         nullable: lowering.nullable.into_iter().collect(),

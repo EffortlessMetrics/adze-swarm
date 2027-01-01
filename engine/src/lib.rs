@@ -31,6 +31,7 @@ pub mod sexp;
 pub mod subtree;
 pub mod tree;
 pub mod unicode;
+pub mod view;
 
 mod flat;
 mod lexer;
