@@ -9,6 +9,7 @@ pub mod adapter;
 pub mod lifecycle;
 
 pub(crate) mod generated;
+pub(crate) mod long_scans;
 mod scanners;
 mod types;
 

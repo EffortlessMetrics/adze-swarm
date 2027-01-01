@@ -42,7 +42,7 @@ pub(crate) use reuse::NodeReuse;
 use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
 use types::{Children, Pending};
-use types::{ExternalState, Lexer, LongScans, StackEntry};
+use types::{ExternalState, Lexer, StackEntry};
 pub(crate) use types::{Nodes, Subtree};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
@@ -706,7 +706,7 @@ impl Parser {
                     pending: None,
                     declined: None,
                     later: Vec::new(),
-                    long_scans: LongScans::default(),
+                    long_scans: Default::default(),
                 }
             }),
         });

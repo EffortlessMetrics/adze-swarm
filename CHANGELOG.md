@@ -113,7 +113,8 @@ Changes for the release after 0.10.0.
   does not ask it again for the same place. Results are the same (#876).
 - Files with syntax errors in an ambiguous imported grammar parse faster. Large C
   files full of macros take less than half the time, some an eighth. Results are
-  the same (#876).
+  the same. Damaged Kotlin files take about a third of the time, because what an
+  external scanner found far ahead is remembered here as well (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
