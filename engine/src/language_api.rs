@@ -6,11 +6,6 @@
 //! symbol or state is one of the language where `api.h` does not say what
 //! happens otherwise, and other pointers are valid as in C.
 
-#![allow(
-    clippy::missing_safety_doc,
-    reason = "the module documentation has the rules for all functions"
-)]
-
 use crate::abi::*;
 use crate::language::Lang;
 use std::ffi::{c_char, c_int, c_void};
@@ -35,7 +30,7 @@ pub const SYMBOL_TYPE_AUXILIARY: TSSymbolType = 3;
 /// A field of the language, without touching the others: see [`TSLanguage`].
 macro_rules! field {
     ($language:expr, $name:ident) => {
-        // SAFETY: the language is valid, see `Lang` and the module.
+        // SAFETY: the language is valid, see `Lang`.
         unsafe { (&raw const (*$language).$name).read() }
     };
 }
@@ -244,7 +239,7 @@ impl LookaheadIterator {
 /// A language that the caller of a C function gave.
 macro_rules! lang {
     ($language:expr) => {
-        // SAFETY: see the module.
+        // SAFETY: see above.
         unsafe { Lang::new($language) }
     };
 }
@@ -253,35 +248,61 @@ fn has_supertypes(language: Lang) -> bool {
     language.abi_version() >= LANGUAGE_VERSION_WITH_RESERVED_WORDS
 }
 
-/// `ts_language_copy`.
+/// `ts_language_copy`. Languages are static, so this is the same one.
+///
+/// # Safety
+///
+/// None: this does not look at the language.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_copy(language: *const TSLanguage) -> *const TSLanguage {
     language
 }
 
 /// `ts_language_delete`. Languages are static, so there is nothing to do.
+///
+/// # Safety
+///
+/// None: this does not look at the language.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_delete(_language: *const TSLanguage) {}
 
-/// `ts_language_is_parseable`.
+/// `ts_language_is_parseable`. Whether the language has a lexer. Not if it is
+/// null.
+///
+/// # Safety
+///
+/// The language is null or valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_is_parseable(language: *const TSLanguage) -> bool {
     !language.is_null() && field!(language, lex_fn).is_some()
 }
 
-/// `ts_language_symbol_count`.
+/// `ts_language_symbol_count`. How many symbols there are, with aliases.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_count(language: *const TSLanguage) -> u32 {
     symbol_count(lang!(language))
 }
 
-/// `ts_language_state_count`.
+/// `ts_language_state_count`. How many parse states there are.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_state_count(language: *const TSLanguage) -> u32 {
     field!(language, state_count)
 }
 
-/// `ts_language_supertypes`.
+/// `ts_language_supertypes`. The supertypes, and how many there are. Null
+/// before version 15.
+///
+/// # Safety
+///
+/// The language is valid. The length can be written.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_supertypes(
     language: *const TSLanguage,
@@ -293,12 +314,17 @@ pub unsafe extern "C" fn ts_language_supertypes(
     } else {
         (null(), 0)
     };
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { length.write(count) };
     symbols
 }
 
-/// `ts_language_subtypes`.
+/// `ts_language_subtypes`. The symbols that a supertype stands for, and how
+/// many there are. Null if the symbol is no supertype.
+///
+/// # Safety
+///
+/// The language is valid. The length can be written.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_subtypes(
     language: *const TSLanguage,
@@ -318,18 +344,26 @@ pub unsafe extern "C" fn ts_language_subtypes(
     } else {
         (null(), 0)
     };
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { length.write(count.into()) };
     symbols
 }
 
-/// `ts_language_abi_version`.
+/// `ts_language_abi_version`. The version of the format of the tables.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_abi_version(language: *const TSLanguage) -> u32 {
     field!(language, abi_version)
 }
 
 /// `ts_language_metadata`. Null before version 15.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_metadata(
     language: *const TSLanguage,
@@ -343,6 +377,10 @@ pub unsafe extern "C" fn ts_language_metadata(
 }
 
 /// `ts_language_name`. Null before version 15.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_name(language: *const TSLanguage) -> *const c_char {
     if has_supertypes(lang!(language)) {
@@ -352,13 +390,21 @@ pub unsafe extern "C" fn ts_language_name(language: *const TSLanguage) -> *const
     }
 }
 
-/// `ts_language_field_count`.
+/// `ts_language_field_count`. How many fields there are.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_count(language: *const TSLanguage) -> u32 {
     field!(language, field_count)
 }
 
-/// `ts_language_symbol_name`.
+/// `ts_language_symbol_name`. The name of a symbol. Null for an unknown one.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_name(
     language: *const TSLanguage,
@@ -367,7 +413,13 @@ pub unsafe extern "C" fn ts_language_symbol_name(
     symbol_name(lang!(language), symbol)
 }
 
-/// `ts_language_symbol_for_name`.
+/// `ts_language_symbol_for_name`. The symbol with a name. Zero if there is
+/// none.
+///
+/// # Safety
+///
+/// The language is valid. The name has at least this length, or ends with a
+/// zero.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_for_name(
     language: *const TSLanguage,
@@ -394,7 +446,12 @@ pub unsafe extern "C" fn ts_language_symbol_for_name(
     0
 }
 
-/// `ts_language_symbol_type`.
+/// `ts_language_symbol_type`. What kind of symbol this is.
+///
+/// # Safety
+///
+/// The language is valid. The symbol is one of the language, or the one for an
+/// error.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_symbol_type(
     language: *const TSLanguage,
@@ -409,7 +466,12 @@ pub unsafe extern "C" fn ts_language_symbol_type(
     }
 }
 
-/// `ts_language_field_name_for_id`.
+/// `ts_language_field_name_for_id`. The name of a field. Null for an unknown
+/// one.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_name_for_id(
     language: *const TSLanguage,
@@ -424,7 +486,13 @@ pub unsafe extern "C" fn ts_language_field_name_for_id(
     }
 }
 
-/// `ts_language_field_id_for_name`.
+/// `ts_language_field_id_for_name`. The field with a name. Zero if there is
+/// none.
+///
+/// # Safety
+///
+/// The language is valid. The name has at least this length, or ends with a
+/// zero.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_field_id_for_name(
     language: *const TSLanguage,
@@ -450,7 +518,12 @@ pub unsafe extern "C" fn ts_language_field_id_for_name(
     0
 }
 
-/// `ts_language_next_state`.
+/// `ts_language_next_state`. The state behind a symbol. Zero for an unknown
+/// symbol or state.
+///
+/// # Safety
+///
+/// The language is valid.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_next_state(
     language: *const TSLanguage,
@@ -460,7 +533,12 @@ pub unsafe extern "C" fn ts_language_next_state(
     next_state(lang!(language), state, symbol)
 }
 
-/// `ts_lookahead_iterator_new`. Null for an unknown state.
+/// `ts_lookahead_iterator_new`. An iterator over the symbols that a state has a
+/// use for. Null for an unknown state.
+///
+/// # Safety
+///
+/// The language is valid. It stays so for as long as the iterator is in use.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_new(
     language: *const TSLanguage,
@@ -473,7 +551,11 @@ pub unsafe extern "C" fn ts_lookahead_iterator_new(
     Box::into_raw(Box::new(LookaheadIterator::new(language, state)))
 }
 
-/// `ts_lookahead_iterator_delete`.
+/// `ts_lookahead_iterator_delete`. Null does nothing.
+///
+/// # Safety
+///
+/// The iterator is null, or from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_delete(iterator: *mut LookaheadIterator) {
     if !iterator.is_null() {
@@ -482,17 +564,28 @@ pub unsafe extern "C" fn ts_lookahead_iterator_delete(iterator: *mut LookaheadIt
     }
 }
 
-/// `ts_lookahead_iterator_reset_state`.
+/// `ts_lookahead_iterator_reset_state`. Begin again with a state. False for an
+/// unknown one.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_reset_state(
     iterator: *mut LookaheadIterator,
     state: TSStateId,
 ) -> bool {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { ts_lookahead_iterator_reset(iterator, (*iterator).language, state) }
 }
 
-/// `ts_lookahead_iterator_reset`.
+/// `ts_lookahead_iterator_reset`. Begin again with a language and a state.
+/// False for an unknown one.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted. The
+/// language is valid, and stays so for as long as the iterator is in use.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_reset(
     iterator: *mut LookaheadIterator,
@@ -503,42 +596,59 @@ pub unsafe extern "C" fn ts_lookahead_iterator_reset(
     if u32::from(state) >= language.state_count() {
         return false;
     }
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { iterator.write(LookaheadIterator::new(language, state)) };
     true
 }
 
-/// `ts_lookahead_iterator_language`.
+/// `ts_lookahead_iterator_language`. The language of the iterator.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_language(
     iterator: *const LookaheadIterator,
 ) -> *const TSLanguage {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { (*iterator).language }
 }
 
-/// `ts_lookahead_iterator_next`.
+/// `ts_lookahead_iterator_next`. Go to the next symbol. False if there is none.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_next(iterator: *mut LookaheadIterator) -> bool {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { &mut *iterator }.advance()
 }
 
-/// `ts_lookahead_iterator_current_symbol`.
+/// `ts_lookahead_iterator_current_symbol`. The current symbol.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol(
     iterator: *const LookaheadIterator,
 ) -> TSSymbol {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     unsafe { (*iterator).symbol }
 }
 
-/// `ts_lookahead_iterator_current_symbol_name`.
+/// `ts_lookahead_iterator_current_symbol_name`. The name of the current symbol.
+/// Null if there is none.
+///
+/// # Safety
+///
+/// The iterator is from `ts_lookahead_iterator_new` and not deleted.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol_name(
     iterator: *const LookaheadIterator,
 ) -> *const c_char {
-    // SAFETY: see the module.
+    // SAFETY: see above.
     let iterator = unsafe { &*iterator };
     if iterator.phase == Phase::Positioned {
         symbol_name(iterator.lang(), iterator.symbol)
@@ -551,11 +661,19 @@ pub unsafe extern "C" fn ts_lookahead_iterator_current_symbol_name(
 // functions for it, besides those of the parser.
 
 /// `ts_language_is_wasm`: always false.
+///
+/// # Safety
+///
+/// None: this does not look at the language.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_language_is_wasm(_language: *const TSLanguage) -> bool {
     false
 }
 
 /// `ts_wasm_store_delete`: does nothing.
+///
+/// # Safety
+///
+/// None: this does not look at the store.
 #[cfg_attr(feature = "capi", unsafe(no_mangle))]
 pub unsafe extern "C" fn ts_wasm_store_delete(_store: *mut c_void) {}

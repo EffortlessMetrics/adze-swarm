@@ -566,20 +566,6 @@ impl Subtree {
         self.has(DEPENDS_ON_COLUMN)
     }
 
-    /// `ts_subtree_fragile_left`.
-    #[inline]
-    #[must_use]
-    pub fn is_fragile_left(self) -> bool {
-        self.has(FRAGILE_LEFT)
-    }
-
-    /// `ts_subtree_fragile_right`.
-    #[inline]
-    #[must_use]
-    pub fn is_fragile_right(self) -> bool {
-        self.has(FRAGILE_RIGHT)
-    }
-
     /// `ts_subtree_is_fragile`.
     #[inline]
     #[must_use]

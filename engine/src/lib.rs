@@ -1,10 +1,11 @@
 //! A fast incremental parsing engine.
 //!
 //! It reads the parse tables of a Tree-sitter grammar and takes the same steps
-//! as Tree-sitter, so it gives the same trees, also for text with mistakes.
-//! What differs is the way it keeps its data:
+//! as Tree-sitter, to give the same trees, also for text with mistakes. The
+//! README says how far that was checked. What differs is the way it keeps its
+//! data:
 //!
-//! - All nodes of a document lie in one [`arena`]. A finished document goes
+//! - All nodes of a document lie in one arena. A finished document goes
 //!   away as a whole, without a walk over its nodes.
 //! - While only one reading of the text is open, the parse stack is a flat
 //!   array. Linked stack nodes exist only where several readings are open.
@@ -18,25 +19,30 @@
 
 pub mod abi;
 pub mod alloc_c;
-pub mod arena;
 pub mod changed_ranges;
 pub mod cursor;
 pub mod generated;
 pub mod language;
 pub mod language_api;
-pub mod length;
 pub mod node;
 pub mod parser;
 pub mod query;
-pub mod sexp;
-pub mod subtree;
 pub mod tree;
-pub mod unicode;
 pub mod view;
 
+mod arena;
 mod flat;
+mod length;
 mod lexer;
 mod memo;
 mod reuse;
+mod sexp;
 mod stack;
+mod subtree;
 mod tables;
+mod unicode;
+
+/// Checks the example of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

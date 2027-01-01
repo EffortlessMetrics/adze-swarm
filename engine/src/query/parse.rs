@@ -15,7 +15,9 @@ struct Stream<'a> {
 
 /// `ts_decode_utf8`: a character, or -1, and how many bytes it takes.
 fn decode(text: &[u8]) -> (i32, usize) {
-    let lead = text[0];
+    let Some(&lead) = text.first() else {
+        return (0, 0);
+    };
     if lead < 0x80 {
         return (lead.into(), 1);
     }
@@ -117,13 +119,9 @@ impl<'a> Stream<'a> {
     /// `stream_advance`.
     fn advance(&mut self) -> bool {
         self.input += self.next_size;
-        if self.input < self.text.len() {
-            (self.next, self.next_size) = decode(&self.text[self.input..]);
-            true
-        } else {
-            (self.next, self.next_size) = (0, 0);
-            false
-        }
+        let rest = self.text.get(self.input..).unwrap_or_default();
+        (self.next, self.next_size) = decode(rest);
+        !rest.is_empty()
     }
 
     /// `stream_reset`.
@@ -162,9 +160,14 @@ impl<'a> Stream<'a> {
         loop {
             self.advance();
             if !self.is_ident_start() && !self.is_at(b'.') {
-                return &self.text[start..self.input];
+                return self.part(start, self.input);
             }
         }
+    }
+
+    /// The text between two places.
+    fn part(&self, start: usize, end: usize) -> &'a [u8] {
+        self.text.get(start..end).unwrap_or_default()
     }
 }
 
@@ -230,7 +233,9 @@ fn add_for_id(all: &mut Quantifiers, id: u16, quantifier: Quantifier) {
     if all.len() <= index {
         all.resize(index + 1, 0);
     }
-    update(&mut all[index], |own| own.add(quantifier));
+    if let Some(own) = all.get_mut(index) {
+        update(own, |own| own.add(quantifier));
+    }
 }
 
 /// `capture_quantifiers_add_all`.
@@ -365,15 +370,15 @@ impl Parser<'_> {
                     0x72 => self.string.push(b'\r'),
                     0x74 => self.string.push(b'\t'),
                     0x30 => self.string.push(0),
-                    _ => (self.string).extend_from_slice(&stream.text[stream.input..end]),
+                    _ => (self.string).extend_from_slice(stream.part(stream.input, end)),
                 }
                 copied = end;
             } else if stream.is_at(b'\\') {
-                (self.string).extend_from_slice(&stream.text[copied..stream.input]);
+                (self.string).extend_from_slice(stream.part(copied, stream.input));
                 copied = stream.input + 1;
                 is_escaped = true;
             } else if stream.is_at(b'"') {
-                (self.string).extend_from_slice(&stream.text[copied..stream.input]);
+                (self.string).extend_from_slice(stream.part(copied, stream.input));
                 stream.advance();
                 return Ok(());
             } else if stream.is_at(b'\n') {
@@ -398,7 +403,7 @@ impl Parser<'_> {
             return Err(SYNTAX);
         }
         self.stream.advance();
-        let name = &self.stream.text[start..self.stream.input];
+        let name = self.stream.part(start, self.stream.input);
         self.push_predicate_string(name);
         self.stream.skip_whitespace();
         loop {
@@ -546,16 +551,16 @@ impl Parser<'_> {
             self.query.steps.push(Step::new(0, depth, false));
             branch_quantifiers.clear();
         }
-        let steps = &mut self.query.steps;
-        steps.pop();
+        self.query.steps.pop();
         // Each branch but the last one leads to the next branch at its start,
         // and behind all branches at its end.
-        let end = steps.len() as u16;
-        for pair in branches.windows(2) {
-            steps[pair[0]].alternative = pair[1] as u16;
-            let last = &mut steps[pair[1] - 1];
-            last.alternative = end;
-            last.flags |= flag::DEAD_END;
+        let end = self.query.steps.len() as u16;
+        for &[branch, next] in branches.array_windows() {
+            (self.query).edit_step(branch, |step| step.alternative = next as u16);
+            self.query.edit_step(next - 1, |last| {
+                last.alternative = end;
+                last.flags |= flag::DEAD_END;
+            });
         }
         Ok(())
     }
@@ -834,7 +839,7 @@ impl TSQuery {
         // A repetition in a repetition can lead back here. Tree-sitter never
         // stops then.
         for _ in 0..self.steps.len() {
-            let next = self.steps[index].alternative;
+            let next = step_at(&self.steps, index).alternative;
             if next == NONE || usize::from(next) >= end {
                 break;
             }
@@ -879,8 +884,10 @@ impl TSQuery {
             let end = self.steps.len() - usize::from(quantifier.1 > 1);
             let last = self.last_alternative(first_step, end);
             let behind = self.steps.len() as u16;
-            self.steps[last].alternative = behind;
-            self.steps[last].flags |= flag::ALTERNATIVE_IS_SKIP;
+            self.edit_step(last, |step| {
+                step.alternative = behind;
+                step.flags |= flag::ALTERNATIVE_IS_SKIP;
+            });
         }
     }
 
@@ -888,14 +895,12 @@ impl TSQuery {
     fn add_negated_fields(&mut self, step: usize, fields: &[TSFieldId]) {
         let mut start = 0;
         let mut found = None;
-        for (index, field) in self.negated_fields.iter().enumerate() {
-            if *field == 0 {
-                if self.negated_fields[start..index] == *fields {
-                    found = Some(start);
-                    break;
-                }
-                start = index + 1;
+        for list in self.negated_fields.split_inclusive(|field| *field == 0) {
+            if list.strip_suffix(&[0]) == Some(fields) {
+                found = Some(start);
+                break;
             }
+            start += list.len();
         }
         let list = found.unwrap_or_else(|| {
             let start = self.negated_fields.len();
@@ -903,7 +908,7 @@ impl TSQuery {
             self.negated_fields.push(0);
             start
         });
-        self.steps[step].negated_fields = list as u16;
+        self.edit_step(step, |step| step.negated_fields = list as u16);
     }
 
     /// Add the pattern to the pattern map, once for each way to begin it.
@@ -912,7 +917,7 @@ impl TSQuery {
         let mut wildcard_alternative = NONE;
         let mut jumps_back = Vec::new();
         loop {
-            let mut step = self.steps[start];
+            let mut step = *step_at(&self.steps, start);
             // A wildcard with a child is found through the child. The cursor
             // looks for the parent then.
             if step.symbol == WILDCARD
@@ -928,7 +933,7 @@ impl TSQuery {
                 step = *second;
             }
             let is_rooted = step.depth == 0
-                && !(self.steps[start + 1..].iter())
+                && !(self.steps.iter().skip(start + 1))
                     .take_while(|other| !other.has(flag::DEAD_END))
                     .any(|other| other.depth == step.depth);
             let entry = PatternEntry {
@@ -965,7 +970,7 @@ impl TSQuery {
     /// also leads to the next branch. Let it lead to a copy without that.
     fn unlink_repeated_branches(&mut self, first_step: usize, end: usize) {
         for index in first_step..end {
-            let step = self.steps[index];
+            let step = *step_at(&self.steps, index);
             let target = usize::from(step.alternative);
             if !step.has(flag::PASS_THROUGH)
                 || !step.has(flag::INSIDE_ALTERNATION)
@@ -974,7 +979,7 @@ impl TSQuery {
             {
                 continue;
             }
-            let mut copy = self.steps[target];
+            let mut copy = *step_at(&self.steps, target);
             let next = usize::from(copy.alternative);
             if copy.alternative == NONE || next <= target || next >= end {
                 continue;
@@ -986,7 +991,7 @@ impl TSQuery {
             redirect.flags |= flag::DEAD_END;
             redirect.alternative = (target + 1) as u16;
             self.steps.push(redirect);
-            self.steps[index].alternative = copy_index;
+            self.edit_step(index, |step| step.alternative = copy_index);
         }
     }
 }

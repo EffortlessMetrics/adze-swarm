@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.876.tree-sitter-engine.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0001#production-dependency-closure"
+change_class = "behavior_change"
+claim_boundary = "The new published crate adze-engine has the C functions of Tree-sitter 0.27.3. For the JSON grammar and the texts, edits and queries of engine/parity it gives the same results as the C library."
+non_goals = [
+    "No generated parser, document or adapter uses the crate yet.",
+    "No claim for grammars with a scanner, keywords or conflicts.",
+    "No Wasm, no dot graphs and no safe Rust interface.",
+    "No stable release claim.",
+]
+return_conditions = [
+    "Compare again when the crate follows another version of Tree-sitter.",
+    "Replace this slice when generated parsers use the crate.",
+]
+owned_seams = ["engine", "docs/adr/ADZE-ADR-0011-tree-sitter-engine-crate.md"]
+shared_seams = [
+    "Cargo.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/package-boundary.toml",
+    "policy/release-graph.toml",
+    "scripts/ci-supported.sh",
+]
+forbidden_seams = ["runtime/src", "runtime2", "glr-core/src", "ir/src", "tablegen/src", "tool/src", "macro/src", "grammars"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0006#selected-tree-adapter"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

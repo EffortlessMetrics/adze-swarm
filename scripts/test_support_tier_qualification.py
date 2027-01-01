@@ -105,7 +105,7 @@ def _write_fake_cargo(directory: Path) -> None:
 CORE = [
     "-p", "adze", "-p", "adze-macro", "-p", "adze-tool",
     "-p", "adze-common", "-p", "adze-ir", "-p", "adze-glr-core",
-    "-p", "adze-tablegen",
+    "-p", "adze-tablegen", "-p", "adze-engine",
 ]
 SUMMARY = (
     "test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; "
@@ -167,6 +167,8 @@ if validator:
     sys.stdout.write(summary)
     raise SystemExit(37 if case == "child_nonzero" else 0)
 sys.stdout.write(summary)
+if "engine/parity/Cargo.toml" in argv:
+    raise SystemExit(47 if case == "parity_failure" else 0)
 if case == "core_failure" and "--doc" not in argv:
     raise SystemExit(41)
 if case == "doc_failure" and "--doc" in argv:
@@ -282,8 +284,8 @@ class SupportedQualificationControls(unittest.TestCase):
         result, calls = self.run_case("success")
         self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
         # Only the core tests start through the runner that refuses empty files.
-        option, setting = calls[4][1:3]
-        del calls[4][1:3]
+        option, setting = calls[5][1:3]
+        del calls[5][1:3]
         self.assertEqual(option, "--config")
         self.assertRegex(setting, r"^target\.\S+\.runner=\['.+', '.+/scripts/lib/run-test-shard\.sh'\]$")
         self.assertEqual(calls, [
@@ -291,6 +293,10 @@ class SupportedQualificationControls(unittest.TestCase):
             ["clippy", "--locked", "-p", "xtask", "--lib", "--test", TARGET, "--", "-D", "warnings"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--list"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"],
+            [
+                "test", "--locked", "--manifest-path", "engine/parity/Cargo.toml", "--target-dir",
+                "engine/parity/target", "--test", "same_results", "--", "--test-threads=2", "--quiet",
+            ],
             ["test", *CORE, "--lib", "--tests", "--bins", "--", "--test-threads=2", "--quiet"],
             ["test", "-p", "adze-glr-core", "--features", "serialization", "--doc", "--", "--test-threads=2", "--quiet"],
         ])
@@ -335,7 +341,9 @@ class SupportedQualificationControls(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_original_core_and_doctest_failures_still_propagate(self):
-        for case, status, count in (("core_lint", 29, 1), ("core_failure", 41, 5), ("doc_failure", 43, 6)):
+        for case, status, count in (
+            ("core_lint", 29, 1), ("parity_failure", 47, 5), ("core_failure", 41, 6), ("doc_failure", 43, 7),
+        ):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertEqual(result.returncode, status, result.stdout.decode(errors="replace"))

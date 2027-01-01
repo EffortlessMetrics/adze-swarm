@@ -22,6 +22,11 @@ cannot silently select a different engine.
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
 | Any | `glr` feature off | `DeterministicLr` | `pure_parser` (the profile's sole selected engine; upfront capability decision, never a retry — profile-semantics compatibility is owned by #1072) |
 
+The crate [`adze-engine`](../../engine/README.md) is not in this table. It runs
+Tree-sitter's own tables behind Tree-sitter's C functions, and no generated parser
+selects it. It is experimental. See
+[what it was compared with](tree-sitter-compatibility.md#the-c-functions-of-adze-engine).
+
 For generated pure-Rust calls with valid language identity
 
 - Exactly one decision is made per invocation, from the table decoded

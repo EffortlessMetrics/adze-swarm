@@ -84,12 +84,6 @@ impl SharedArena {
     pub fn is_last(&self) -> bool {
         Arc::strong_count(&self.0) == 1
     }
-
-    /// Whether both are the same arena.
-    #[must_use]
-    pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 /// Memory in words of eight bytes. A released block is used again for the next
@@ -212,8 +206,8 @@ impl Arena {
     }
 
     /// Bytes that the arena has from the system.
-    #[must_use]
-    pub fn size(&self) -> usize {
+    #[cfg(test)]
+    fn size(&self) -> usize {
         let words: usize = self.chunks.iter().map(|chunk| chunk.words).sum();
         words * size_of::<u64>()
     }

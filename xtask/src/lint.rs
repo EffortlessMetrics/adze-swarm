@@ -56,7 +56,7 @@ pub fn lint(
     let mut clippy = Command::new("cargo");
     clippy.arg("clippy");
     if fast {
-        println!("Running Clippy on the seven supported core crates...");
+        println!("Running Clippy on the eight supported core crates...");
         for package in [
             "adze",
             "adze-macro",
@@ -65,6 +65,7 @@ pub fn lint(
             "adze-ir",
             "adze-glr-core",
             "adze-tablegen",
+            "adze-engine",
         ] {
             clippy.args(["-p", package]);
         }

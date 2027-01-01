@@ -43,7 +43,7 @@ fn add_range(ranges: &mut Vec<TSRange>, start: Length, end: Length) {
 
 /// `ts_range_array_intersects`.
 #[must_use]
-pub fn ranges_intersect(
+pub(crate) fn ranges_intersect(
     ranges: &[TSRange],
     start_index: usize,
     start_byte: u32,
@@ -56,7 +56,7 @@ pub fn ranges_intersect(
 
 /// `ts_range_array_get_changed_ranges`: what is in one of the lists only.
 #[must_use]
-pub fn included_range_differences(old: &[TSRange], new: &[TSRange]) -> Vec<TSRange> {
+pub(crate) fn included_range_differences(old: &[TSRange], new: &[TSRange]) -> Vec<TSRange> {
     /// The next place where the ranges of a list begin or end.
     fn next_position(ranges: &[TSRange], is_inside: bool) -> Length {
         match ranges.first() {
@@ -97,7 +97,7 @@ pub fn included_range_differences(old: &[TSRange], new: &[TSRange]) -> Vec<TSRan
 }
 
 /// `ts_range_edit`, for a borrowed range.
-pub fn edit_range(range: &mut TSRange, edit: &TSInputEdit) {
+pub(crate) fn edit_range(range: &mut TSRange, edit: &TSInputEdit) {
     let shifted = |place: Length| {
         let bytes = (edit.new_end_byte).wrapping_add(place.bytes - edit.old_end_byte);
         if bytes < edit.new_end_byte {
@@ -446,7 +446,7 @@ fn compare(old_walk: &Walk, new_walk: &Walk) -> Comparison {
 /// `ts_subtree_get_changed_ranges`. The differences are those between the
 /// included ranges of the trees.
 #[must_use]
-pub fn subtree_changed_ranges(
+pub(crate) fn subtree_changed_ranges(
     old_tree: Subtree,
     new_tree: Subtree,
     language: Lang,

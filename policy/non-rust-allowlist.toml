@@ -598,6 +598,16 @@ classification = "config"
 reason = "Per-crate MIT licence."
 covered_by = ["manual review"]
 
+# The engine follows the algorithms of Tree-sitter, whose licence asks for this.
+[[allow]]
+glob = "engine/LICENSE-TREE-SITTER"
+kind = "license"
+owner = "core-pipeline/engine"
+surface = "compliance"
+classification = "config"
+reason = "Licence notice of Tree-sitter for adze-engine."
+covered_by = ["manual review"]
+
 # Trybuild stderr captures for `adze-macro` UI tests.
 [[allow]]
 glob = "macro/tests/ui/*.stderr"

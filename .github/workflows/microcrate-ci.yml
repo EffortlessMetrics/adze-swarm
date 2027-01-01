@@ -87,8 +87,8 @@ jobs:
           docs=false
           wasm=false
           strict=false
-          fmt_paths='^(Cargo\.toml|rust-toolchain\.toml|\.rustfmt\.toml)$|^(runtime/|runtime2/|macro/|common/|ir/|glr-core/|tablegen/|crates/|grammars/|tool/|cli/|xtask/|tests/|testing/|glr-test-support/|test-mini/|lsp-generator/|playground/|wasm-demo/).*\.(rs|toml)$'
-          docs_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$|^(runtime/|runtime2/|macro/|common/|ir/|glr-core/|tablegen/|crates/|grammars/|tool/|cli/|xtask/|tests/|testing/|glr-test-support/|test-mini/|lsp-generator/|playground/|wasm-demo/).*\.(rs|toml)$'
+          fmt_paths='^(Cargo\.toml|rust-toolchain\.toml|\.rustfmt\.toml)$|^(runtime/|runtime2/|macro/|common/|ir/|glr-core/|engine/|tablegen/|crates/|grammars/|tool/|cli/|xtask/|tests/|testing/|glr-test-support/|test-mini/|lsp-generator/|playground/|wasm-demo/).*\.(rs|toml)$'
+          docs_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$|^(runtime/|runtime2/|macro/|common/|ir/|glr-core/|engine/|tablegen/|crates/|grammars/|tool/|cli/|xtask/|tests/|testing/|glr-test-support/|test-mini/|lsp-generator/|playground/|wasm-demo/).*\.(rs|toml)$'
           strict_paths='^(Cargo\.toml|Cargo\.lock)$|^(common/|ir/|glr-core/|tablegen/|macro/|tool/|crates/bdd-governance-core/|crates/linecol-core/|crates/parsetable-metadata/).*\.(rs|toml)$'
           wasm_paths='^(Cargo\.toml|Cargo\.lock)$|^(runtime/|ir/|glr-core/|tablegen/).*\.(rs|toml)$'
           if match "$fmt_paths"; then
