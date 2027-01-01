@@ -56,6 +56,10 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- Parsing many short texts with an imported grammar and the `glr` feature takes
+  less time, such as the lines of a Markdown file. What the parser needs to know
+  about the grammar to decide as Tree-sitter does is found once, not for each
+  text. The trees are unchanged (#876).
 - Queries with many patterns run faster. A pattern that names the kind or text of
   its outermost node is tried only on such nodes, and only a pattern such as
   `(_)` still on every node. The matches and their order are unchanged.
