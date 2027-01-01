@@ -39,8 +39,9 @@ Changes for the release after 0.10.0.
   ask for them. Text with mistakes gives Tree-sitter's tree with its `ERROR` and
   `MISSING` nodes, so such trees and their diagnostics can differ from before.
   `reparse` keeps what an edit leaves as it is, and says so in the metadata.
-  A grammar that `tree-sitter generate` refuses still builds, with a warning, and
-  runs on the previous engine (#876).
+  A grammar that `tree-sitter generate` refuses, or for which Tree-sitter's
+  parser would not end, still builds with a warning and runs on the previous
+  engine (#876).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
   outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
   missing tokens (#875).

@@ -1,8 +1,10 @@
 //! The part of a generated parser that `adze-engine` runs.
 
 use crate::grammar_js::Origin;
-use adze_tablegen::tree_sitter_tables::{LanguageTables, RustOptions, SymbolMetadata, generate};
-use anyhow::Result;
+use adze_tablegen::tree_sitter_tables::{
+    Diagnostic, LanguageTables, RustOptions, SymbolMetadata, generate,
+};
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 
 /// The name of the module inside the generated one.
@@ -15,6 +17,11 @@ const SUPPORT: &str = "::adze::__private";
 /// formatting.
 pub(super) fn write(origin: &Origin) -> Result<String> {
     let generated = generate(&origin.document, None)?;
+    if let Some(endless) = (generated.warnings.iter())
+        .find(|warning| matches!(warning, Diagnostic::EndlessRule { .. }))
+    {
+        bail!("{endless}");
+    }
     let mut options = RustOptions::default();
     options.engine = format!("{SUPPORT}::engine");
     let tables = generated.tables.to_rust(&options);
@@ -67,8 +74,8 @@ pub(super) fn warn(grammar: &str, error: &anyhow::Error) {
         return;
     }
     println!(
-        "cargo:warning=grammar '{grammar}': `tree-sitter generate` would refuse it, \
-         so parsing uses Adze's own engine and is slower"
+        "cargo:warning=grammar '{grammar}': Tree-sitter could not use it, \
+         so parsing takes Adze's own engine and is slower"
     );
     for line in format!("{error:#}").lines() {
         println!("cargo:warning=  {line}");

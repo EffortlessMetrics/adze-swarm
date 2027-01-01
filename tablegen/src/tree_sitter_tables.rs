@@ -7,7 +7,7 @@
 //! them, also for text with mistakes. [`LanguageTables::to_rust`] writes them as
 //! Rust source for the `adze-engine` crate.
 //!
-//! The modules below, except `layout`, `lexer`, `lookup` and `emit`, are a port
+//! The modules below, except `endless`, `layout`, `lexer`, `lookup` and `emit`, are a port
 //! of `tree-sitter-generate` 0.27.3 by Max Brunsfeld, Amaan Qureshi and
 //! contributors, which has the MIT license. See `LICENSE-TREE-SITTER`.
 //!
@@ -26,6 +26,7 @@ mod bitvec;
 mod build_tables;
 mod dedup;
 mod emit;
+mod endless;
 mod grammars;
 mod layout;
 mod lexer;
@@ -44,6 +45,7 @@ pub use layout::{
 };
 pub use lexer::{LexRange, LexState, LexStep, LexerTables};
 
+use lookup::Lookup;
 use thiserror::Error;
 
 /// A language that [`generate`] built.
@@ -97,6 +99,13 @@ pub fn generate(
         &mut warnings,
     )
     .map_err(GenerateErrorKind::from)?;
+    if let Some(symbol) = endless::find(&tables.parse_table).map_err(GenerateErrorKind::from)? {
+        let variable = (grammar.syntax_grammar.variables.as_slice())
+            .at(symbol.index, "variable")
+            .map_err(GenerateErrorKind::from)?;
+        let name = grammar.str_pool.resolve(variable.name).to_string();
+        warnings.push(Diagnostic::EndlessRule { name });
+    }
     let tables = layout::Layout::new(tables, grammar, supertypes)
         .tables(name, version.unwrap_or_default())
         .map_err(GenerateErrorKind::from)?;
@@ -135,6 +144,9 @@ pub enum Diagnostic {
     UnsupportedRegexFlag { flag: char, pattern: String },
     /// A supertype that is also inlined, so it is no supertype.
     SupertypeInlined { name: String },
+    /// A rule that can hold itself over the same text. Tree-sitter's parser does
+    /// not end for such a text, and its generator does not say so.
+    EndlessRule { name: String },
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -185,6 +197,13 @@ impl std::fmt::Display for Diagnostic {
                     "rule `{name}` is both a supertype and inlined. the supertype is ignored."
                 )?;
             }
+            Self::EndlessRule { name } => {
+                write!(
+                    f,
+                    "rule `{name}` can hold itself over the same text, \
+                     so Tree-sitter's parser would not end."
+                )?;
+            }
         }
         Ok(())
     }
@@ -221,5 +240,36 @@ mod tests {
             error.to_string(),
             "The extra rule `comment` matches the empty string, which is not allowed."
         );
+    }
+
+    #[test]
+    fn a_rule_that_can_hold_only_itself_is_reported() {
+        let item = r#"{"type": "SYMBOL", "name": "_item"}"#;
+        let endless = |before: &str| {
+            let grammar = format!(
+                r#"{{
+                    "name": "a",
+                    "rules": {{
+                        "start": {item},
+                        "_item": {{"type": "CHOICE", "members": [
+                            {{"type": "STRING", "value": "a"}},
+                            {{"type": "SEQ", "members": [{before} {item}]}}
+                        ]}}
+                    }},
+                    "conflicts": [["_item"], ["start", "_item"]]
+                }}"#
+            );
+            let generated = generate(&grammar, None).unwrap();
+            (generated.warnings.iter()).any(
+                |warning| matches!(warning, Diagnostic::EndlessRule { name } if name == "_item"),
+            )
+        };
+        let sign = r#"{"type": "STRING", "value": "-"}"#;
+        assert!(endless(""));
+        assert!(!endless(&format!("{sign},")));
+        assert!(!endless(&format!("{item},")));
+        assert!(endless(&format!(
+            r#"{{"type": "CHOICE", "members": [{sign}, {{"type": "BLANK"}}]}},"#
+        )));
     }
 }

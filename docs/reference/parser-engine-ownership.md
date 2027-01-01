@@ -73,10 +73,12 @@ not a second attempt. `adze-engine` takes the same steps as Tree-sitter, and the
 document has its tree, with `ERROR` and `MISSING` nodes where the text has a
 mistake.
 
-Two kinds of imported grammars keep the engines of the other rows, and the
+Three kinds of imported grammars keep the engines of the other rows, and the
 build decides this too. A grammar that `tree-sitter generate` refuses gives a
-warning. A grammar with external tokens but without a C scanner has no scanner
-that the engine could call.
+warning. So does one with a rule that can hold itself over the same text, such as
+`_item: $ => choice($._item, "a")`, because Tree-sitter's steps would not end for
+it. A grammar with external tokens but without a C scanner has no scanner that
+the engine could call.
 
 - The document keeps the engine's tree. Nodes, edges and the compatibility
   cursor read it in place. The tables of records are built once, when a caller
