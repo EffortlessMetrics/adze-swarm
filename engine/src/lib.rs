@@ -39,6 +39,7 @@ mod list;
 mod memo;
 mod reuse;
 mod sexp;
+mod shape;
 mod stack;
 mod subtree;
 mod tables;

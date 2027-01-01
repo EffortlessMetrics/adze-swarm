@@ -596,6 +596,11 @@ impl Subtree {
         }
     }
 
+    /// Another number for each node that is not inline.
+    pub(crate) fn address(self) -> u64 {
+        self.0
+    }
+
     /// `ts_subtree_children`. The slice lives as long as the node does.
     #[inline]
     #[must_use]
@@ -1645,7 +1650,9 @@ impl Subtree {
             let target = block.add(HEADER_WORDS).cast::<Self>();
             std::ptr::copy_nonoverlapping(children.as_ptr(), target, children.len());
             let tree = Self::from_header(block.cast());
-            tree.header_mut().child_count = children.len() as u32;
+            let header = tree.header_mut();
+            header.ref_count = AtomicU32::new(1);
+            header.child_count = children.len() as u32;
             tree
         }
     }

@@ -10,6 +10,7 @@ use crate::length::Length;
 use crate::lexer::Lexer;
 use crate::memo::{self, Memo, Probe};
 use crate::reuse::ReusableNode;
+use crate::shape;
 use crate::stack::{ERROR_STATE, Entry, Slice, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
@@ -241,9 +242,8 @@ pub struct TSParser {
     included_range_difference_index: usize,
     pub(crate) options: TSParseOptions,
     parse_state: TSParseState,
-    /// The nodes that are still to balance, and whether each is a part of a list
-    /// that was set up as after a parse from the start, see [`linearize`].
-    balance_stack: Vec<(Subtree, bool)>,
+    /// The nodes that are still to balance.
+    balance_stack: Vec<ToBalance>,
     /// Scratch space for a reduction.
     entries: Vec<Entry>,
     canceled_balancing: bool,
@@ -3117,11 +3117,13 @@ impl TSParser {
         if !self.canceled_balancing {
             self.balance_rest = None;
             self.balance_stack.clear();
-            push_to_balance(&mut self.balance_stack, self.finished_tree, false);
+            let (tree, form, start) = (self.finished_tree, Form::Unknown, 0);
+            push_to_balance(&mut self.balance_stack, ToBalance { tree, form, start });
         }
-        while let Some(&(tree, is_linear)) = self.balance_stack.last() {
+        while let Some(&ToBalance { tree, form, start }) = self.balance_stack.last() {
             self.check_progress(None, 1)?;
             if tree.repeat_depth() > 0
+                && form != Form::Balanced
                 && let (Some(first), Some(last)) = (tree.children().first(), tree.children().last())
             {
                 let (first, last) = (first.repeat_depth(), last.repeat_depth());
@@ -3132,7 +3134,7 @@ impl TSParser {
                 }
                 while count > 0 {
                     self.lexer.hold.get();
-                    compress(tree, count, language, only_lists && !is_linear);
+                    compress(tree, count, language, only_lists && form == Form::Unknown);
                     let result = self.check_progress(None, (count >> 4).max(1));
                     count /= 2;
                     if count == 0 || result.is_err() {
@@ -3151,26 +3153,42 @@ impl TSParser {
             }
             self.balance_stack.pop();
             // A part that is balanced already can begin with an element.
-            let is_part = is_linear || tree.is_part_of(tree.symbol());
+            let is_part = form != Form::Unknown || tree.is_part_of(tree.symbol());
             let arena = self.lexer.hold.get();
+            let mut next_start = start;
             // SAFETY: only nodes with one reference are in `balance_stack`, and
             // the lock is held.
             for child in unsafe { tree.children_mut() } {
+                let start = next_start;
+                if only_lists {
+                    next_start = start.wrapping_add(child.total_bytes());
+                }
                 let is_inner = is_part && child.symbol() == tree.symbol();
                 let is_particular = only_lists
                     && child.child_count() > 0
                     && child.flags() & flag::PARTICULAR != 0
                     && child.has_one_reference();
-                let mut is_linear = is_linear && is_inner;
+                let mut form = if is_inner { form } else { Form::Unknown };
                 if is_particular && !is_inner && child.symbol() == SYM_ERROR_REPEAT {
                     // Nothing in it comes from a node of the old tree.
-                    is_linear = true;
+                    form = Form::Linear;
                 } else if is_particular && !is_inner && child.is_part_of(child.symbol()) {
-                    linearize(child, language, arena);
-                    is_linear = true;
+                    let old = find_list(self.old_tree, start, child.symbol());
+                    let same = old
+                        .filter(|_| !must_count)
+                        .and_then(|old| shape::like(*child, old, language.lang(), arena));
+                    if let Some(same) = same {
+                        child.release(arena);
+                        *child = same;
+                        form = Form::Balanced;
+                    } else {
+                        linearize(child, language, arena);
+                        form = Form::Linear;
+                    }
                 }
                 if must_count || is_particular || child.flags() & flag::UNBALANCED != 0 {
-                    push_to_balance(&mut self.balance_stack, *child, is_linear);
+                    let tree = *child;
+                    push_to_balance(&mut self.balance_stack, ToBalance { tree, form, start });
                 }
             }
         }
@@ -3502,10 +3520,53 @@ fn escape(name: &str) -> String {
     text
 }
 
-fn push_to_balance(stack: &mut Vec<(Subtree, bool)>, tree: Subtree, is_linear: bool) {
-    if tree.child_count() > 0 && tree.has_one_reference() {
-        stack.push((tree, is_linear));
+/// What is known about a part of a repetition, or a node that is none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Unknown,
+    /// As right after a parse from the start, see [`linearize`].
+    Linear,
+    /// As after all steps of [`TSParser::balance`], see [`shape::like`].
+    Balanced,
+}
+
+/// A node that is still to balance.
+#[derive(Clone, Copy)]
+struct ToBalance {
+    tree: Subtree,
+    form: Form,
+    /// Where it begins, if there is an old tree.
+    start: u32,
+}
+
+fn push_to_balance(stack: &mut Vec<ToBalance>, node: ToBalance) {
+    if node.tree.child_count() > 0 && node.tree.has_one_reference() {
+        stack.push(node);
     }
+}
+
+/// The repetition of this symbol in the old tree that begins here, if the edits
+/// before gave it the shape of a parse from the start.
+fn find_list(root: Subtree, start: u32, symbol: TSSymbol) -> Option<Subtree> {
+    let (mut tree, mut tree_start) = (root, 0u32);
+    while !tree.is_null() {
+        if tree_start == start && tree.flags() & flag::PARTICULAR != 0 && tree.is_part_of(symbol) {
+            return Some(tree);
+        }
+        let next = tree.children().iter().find(|child| {
+            let end = tree_start.saturating_add(child.total_bytes());
+            let is_there = end > start;
+            if !is_there {
+                tree_start = end;
+            }
+            is_there
+        });
+        tree = next.copied()?;
+        if tree_start > start {
+            return None;
+        }
+    }
+    None
 }
 
 /// Put the parts of a repetition together as they are right after a parse from
@@ -3857,20 +3918,25 @@ fn right_edge(
 /// Compute the facts of all nodes that [`compress`] changed, from below. C does
 /// that after each step for some of them, but only the last result counts. Each
 /// changed node is the first or the last child of another one or of `tree`.
-fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<(Subtree, bool)>) {
+fn summarize_stale(tree: Subtree, language: &Tables, stack: &mut Vec<ToBalance>) {
+    let to_balance = |tree| ToBalance {
+        tree,
+        form: Form::Unknown,
+        start: 0,
+    };
     let initial_size = stack.len();
     let is_stale = |tree: &&Subtree| !tree.is_inline() && tree.header().flags & flag::STALE != 0;
     if is_stale(&&tree) {
-        stack.push((tree, false));
+        stack.push(to_balance(tree));
     }
     while stack.len() > initial_size {
-        let Some(&(tree, _)) = stack.last() else {
+        let Some(&ToBalance { tree, .. }) = stack.last() else {
             break;
         };
         let children = tree.children();
         let first = children.first().filter(is_stale);
         if let Some(&child) = first.or_else(|| children.last().filter(is_stale)) {
-            stack.push((child, false));
+            stack.push(to_balance(child));
             continue;
         }
         stack.pop();
