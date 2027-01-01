@@ -4,6 +4,7 @@ use crate::abi::*;
 use crate::arena::{Arena, SharedArena};
 use crate::changed_ranges::{included_range_differences, ranges_intersect};
 use crate::flat::{Action, Fragile, action_of, new_parent};
+use crate::generated::{GeneratedLanguage, LexTable};
 use crate::language::{Lang, TableEntry};
 use crate::length::Length;
 use crate::lexer::Lexer;
@@ -167,6 +168,8 @@ pub struct TSParser {
     parts: Vec<Entry>,
     /// See [`ts_parser_set_exact_reuse`].
     exact_reuse: bool,
+    /// The lexer and the one for keywords as tables, if the language has them.
+    lex_tables: (Option<&'static LexTable>, Option<&'static LexTable>),
 
     /// The state of the external scanner, if there is a scanner.
     scanner: Option<*mut c_void>,
@@ -294,6 +297,18 @@ fn new_error_node(
 }
 
 impl TSParser {
+    /// The same as [`ts_parser_set_language`] for a language that Adze
+    /// generated. The parser then runs the lexer from its tables, which is
+    /// faster than a call for each character.
+    pub fn set_generated_language(&mut self, language: &'static GeneratedLanguage) -> bool {
+        // SAFETY: the parser is valid, and the language lives forever.
+        let did_set = unsafe { ts_parser_set_language(self, &language.language) };
+        if did_set {
+            self.lex_tables = (Some(language.lexer), language.keyword_lexer);
+        }
+        did_set
+    }
+
     /// Choose how a parse after an edit uses the old tree. Set it before the
     /// first parse, for it also decides what a token is said to depend on.
     ///
@@ -333,6 +348,7 @@ impl TSParser {
             edge: Vec::new(),
             parts: Vec::new(),
             exact_reuse: false,
+            lex_tables: (None, None),
 
             scanner: None,
             scanner_buffer: Box::new([0; TREE_SITTER_SERIALIZATION_BUFFER_SIZE]),
@@ -700,7 +716,7 @@ impl TSParser {
                 position.extent.column
             );
             self.lexer.start();
-            let found = self.call_lexer(language.lex_fn(), mode.lex_state);
+            let found = self.call_lexer(language.lex_fn(), self.lex_tables.0, mode.lex_state);
             own_end = self
                 .lexer
                 .finish(if has_pure_scanner { lookahead_end } else { 0 });
@@ -774,7 +790,17 @@ impl TSParser {
         result
     }
 
-    fn call_lexer(&mut self, function: Option<LexFn>, state: u16) -> bool {
+    fn call_lexer(
+        &mut self,
+        function: Option<LexFn>,
+        table: Option<&LexTable>,
+        state: u16,
+    ) -> bool {
+        if let Some(table) = table
+            && self.lexer.logger.log.is_none()
+        {
+            return self.lexer.run(table, state);
+        }
         let Some(function) = function else {
             return false;
         };
@@ -894,7 +920,7 @@ impl TSParser {
         } else if symbol == language.keyword_capture_token() && symbol != 0 {
             self.lexer.reset(start);
             self.lexer.start();
-            if self.call_lexer(language.keyword_lex_fn(), 0) {
+            if self.call_lexer(language.keyword_lex_fn(), self.lex_tables.1, 0) {
                 flags |= flag::KEYWORD;
                 let keyword = self.lexer.data.result_symbol;
                 if self.lexer.token_end().bytes == end.bytes
@@ -2953,6 +2979,7 @@ pub unsafe extern "C" fn ts_parser_set_language(
     // SAFETY: see above.
     let parser = unsafe { &mut *self_ };
     parser.reset();
+    parser.lex_tables = (None, None);
     let old_language = parser.language.take();
     if language.is_null() {
         parser.memo.clear();

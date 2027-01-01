@@ -6,6 +6,7 @@ use super::{
 };
 use crate::abi::*;
 use crate::cursor::*;
+use crate::generated::{GeneratedLanguage, LexState, LexStep, LexTable};
 use crate::node::*;
 use crate::tree::*;
 use std::cell::Cell;
@@ -43,7 +44,7 @@ fn leak<T>(items: Vec<T>) -> *const T {
     items.leak().as_ptr()
 }
 
-fn language() -> *const TSLanguage {
+fn language() -> TSLanguage {
     let count = |count| TSParseActionEntry {
         entry: EntryHeader {
             count,
@@ -136,7 +137,44 @@ fn language() -> *const TSLanguage {
     }]);
     language.primary_state_ids = leak((0..6).collect());
     language.lex_fn = Some(lex);
-    Box::leak(Box::new(language))
+    language
+}
+
+/// The same language with the table for [`lex`].
+fn generated_language() -> &'static GeneratedLanguage {
+    const START: LexState = LexState {
+        accept: LexState::NO_TOKEN,
+        at_end: LexStep(2),
+        invalid: LexStep::STOP,
+        range_count: 0,
+        first_range: 0,
+    };
+    let mut classes = [0; 128];
+    classes[b'a'.into()..=b'z'.into()].fill(1);
+    (classes[usize::from(b' ')], classes[usize::from(b'\n')]) = (2, 2);
+    let accept = |accept| LexState {
+        accept,
+        at_end: LexStep::STOP,
+        ..START
+    };
+    let table = LexTable {
+        states: vec![START, accept(WORD), accept(0)].leak(),
+        classes,
+        class_count: 3,
+        steps: vec![
+            [LexStep::STOP, LexStep(1), LexStep(1 << 15)],
+            [LexStep::STOP, LexStep(1), LexStep::STOP],
+            [LexStep::STOP; 3],
+        ]
+        .leak()
+        .as_flattened(),
+        ranges: &[],
+    };
+    Box::leak(Box::new(GeneratedLanguage {
+        language: language(),
+        lexer: Box::leak(Box::new(table)),
+        keyword_lexer: None,
+    }))
 }
 
 struct Tree(*mut TSTree);
@@ -155,7 +193,10 @@ impl Parser {
         // SAFETY: the parser is new, and the language lives forever.
         unsafe {
             let parser = ts_parser_new();
-            assert!(ts_parser_set_language(parser, language()));
+            assert!(ts_parser_set_language(
+                parser,
+                Box::leak(Box::new(language()))
+            ));
             Self(parser)
         }
     }
@@ -308,4 +349,17 @@ fn a_token_depends_on_the_whole_next_character() {
     unsafe { &mut *parser.0 }.set_exact_reuse(true);
     let (tree, _) = parser.parse(None, text);
     assert!(!word_has_changes(&tree));
+}
+
+#[test]
+fn the_table_of_a_lexer_gives_the_same_tokens() {
+    let text = " ab\ncde f  x1y \u{e9} zz\n ";
+    let (expected, calls) = Parser::new().parse(None, text);
+    assert!(calls > 0);
+    let parser = Parser::new();
+    // SAFETY: the parser is valid, and nobody else has it.
+    assert!(unsafe { &mut *parser.0 }.set_generated_language(generated_language()));
+    let (tree, calls) = parser.parse(None, text);
+    assert_eq!(calls, 0);
+    assert_eq!(nodes(&tree, true), nodes(&expected, true));
 }
