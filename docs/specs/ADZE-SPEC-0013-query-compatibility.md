@@ -139,8 +139,15 @@ ranges that cannot be sliced from the source must also fail closed.
 ### B10. Directives are parsed before they are product claims
 
 Property directives and predicates such as `#set!`, `#is?`, and `#is-not?` may
-be parsed and stored, but they are not a product compatibility claim until a
-consumer contract and fixture proof exist.
+be parsed and stored with the number of their pattern, but they are not a
+product compatibility claim until a consumer contract and fixture proof exist.
+
+`HighlightLanguage` is the one consumer. It reads a highlight, an injection and
+a locals query, and applies `injection.language`, `injection.self`,
+`injection.parent`, `injection.combined`, `injection.include-children`,
+`local.scope-inherits` and `(#is-not? local)`, with the meaning that the
+`tree-sitter-highlight` crate gives them. `runtime/tests/query_highlights.rs`
+is the fixture proof. Other directives stay advisory.
 
 ### B11. Cursor options affect matching
 
@@ -175,7 +182,7 @@ claim_class = "runtime_behavior"
 ## Non-Goals
 
 - No full Tree-sitter query parity claim.
-- No directive semantics for highlighting or injection yet.
+- No directive semantics beyond those that B10 lists.
 - No multiple-parse-alternative query matching over GLR forests.
 - No imported grammar corpus parity guarantee.
 - No query JSON schema stability.
@@ -217,8 +224,8 @@ Source-aware text predicate:
 Expected gap:
 
 ```text
-Do not claim directive-driven highlighting or injection compatibility until
-consumer behavior and fixture proof exist.
+Do not claim directives beyond the list in B10 until consumer behavior and
+fixture proof exist.
 ```
 
 ## Test Mapping

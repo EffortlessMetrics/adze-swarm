@@ -197,6 +197,19 @@ impl Nodes {
             .map(|node| (node.start as usize, node.end as usize))
     }
 
+    /// Whether the first leaf of `id` covers no text, as a scanner's token can.
+    pub(super) fn starts_empty(&self, mut id: NodeId) -> bool {
+        // Children are older than their node, so this ends.
+        while let Some(&first) = self
+            .derivations(id)
+            .next()
+            .and_then(|(_, children)| children.first())
+        {
+            id = first;
+        }
+        self.span(id).is_none_or(|(start, end)| start == end)
+    }
+
     pub(super) fn is_skipped(&self, id: NodeId) -> bool {
         self.get(id).is_some_and(|node| node.mark == Mark::Skipped)
     }

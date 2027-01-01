@@ -35,7 +35,7 @@ shows how to turn captured node IDs into byte ranges.
 | Match enumeration | Supported subset | Every way to fit the pattern gives a match, as in Tree-sitter. See [how many matches](#how-many-matches-a-pattern-gives). |
 | Grouped patterns | Supported subset | `((kind) @name (#eq? @name "x"))` holds a pattern and its predicates, `((comment)* @doc . (function))` holds siblings. See [groups](#groups). |
 | Wildcards | Supported subset | `(_)` matches any named node and `_` any node. See [wildcards and alternatives](#wildcards-and-alternatives). |
-| `ERROR` and `MISSING` patterns | `ERROR` only | In checked compilation, `(ERROR)` matches an error node. `(MISSING)` is looked up as an ordinary node kind and rejected if the schema has none. |
+| `ERROR` and `MISSING` patterns | `ERROR` only | In checked compilation, `(ERROR)` matches an error node, but not a missing one. `(MISSING)` is looked up as an ordinary node kind and rejected if the schema has none. |
 | Supertypes | Supported subset | `(expression)` matches each node that stands for the supertype in its place, and `(expression/identifier)` those of one kind. |
 | Quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | `"text"` matches an anonymous token, also at the start of a pattern and with a capture or quantifier. Missing source or terminal metadata yields no match. |
@@ -43,7 +43,8 @@ shows how to turn captured node IDs into byte ranges.
 | Anchors | Supported subset | Covered for first-child, last-child, and adjacent sibling constraints. |
 | Alternatives | Supported subset | `[ ... ]` matches what any of its branches matches. |
 | Predicates | Source-aware subset | Text predicates need source text. A predicate can stand anywhere in its pattern after the captures it names. |
-| Directives | Parsed/advisory | `#set!` and other names are kept with the pattern for the caller. No highlighting or injection semantics claim yet. |
+| Directives | Parsed/advisory | `#set!` and other names are kept for the caller, with the number of their pattern. `HighlightLanguage` applies those for highlighting. |
+| Highlighting | Advisory | `HighlightLanguage` colors a document with its `highlights.scm`, `injections.scm` and `locals.scm`. See [highlight a document](#highlight-a-document). |
 | Byte-range filtering | Supported subset | Cursor filtering is covered by canaries. |
 | Root-only matching | Supported subset | Cursor root-only matching is covered by canaries. |
 | Execution-time schema binding | Supported subset | `compile_query` records the compiled schema; `matches_document_checked` refuses a mismatch instead of returning empty. |
@@ -470,6 +471,64 @@ stays absent. The table remains a separate part of the schema
 comparison. Inspect the [generated field contract](generated-field-schema-transport.md)
 for the supported production shapes.
 
+## Highlight a document
+
+`adze::query::HighlightLanguage` combines a parser with the three query files of
+a published grammar. It can color JavaScript in HTML, or the code blocks of a
+Markdown file:
+
+```rust,ignore
+let javascript = HighlightLanguage::new(
+    "javascript",
+    javascript::parse_document,
+    include_str!("../javascript/highlights.scm"),
+    include_str!("../javascript/injections.scm"),
+    include_str!("../javascript/locals.scm"),
+)?;
+let html = HighlightLanguage::new(
+    "html",
+    html::parse_document,
+    include_str!("../html/highlights.scm"),
+    include_str!("../html/injections.scm"),
+    "",
+)?;
+
+let document = html::parse_document(source)?;
+let events = html.highlight(&document, |name| match name {
+    "javascript" | "js" => Some(&javascript),
+    _ => None,
+})?;
+```
+
+The events are parts of the text in order, and the start and end of each
+highlight. Their names are the captures of `highlights.scm`. With
+`recognize(&["function", "string"])` you get the names of your theme instead:
+`@string.special` then counts as `string`. The API documentation of
+`HighlightLanguage` has a complete example that writes HTML.
+
+The query files mean the same as in the `tree-sitter-highlight` crate:
+
+| In the query | Meaning |
+| --- | --- |
+| several patterns for one node | The last one wins. |
+| `@injection.content` | The text of this node is in another language. The text of its children is left out, unless the pattern has `(#set! injection.include-children)`. |
+| `@injection.language` or `(#set! injection.language "css")` | The name of that language. `injection.self` stands for the same language and `injection.parent` for the one around it. |
+| `(#set! injection.combined)` | All matches of the pattern are read as one text. |
+| `@local.scope`, `@local.definition`, `@local.reference` | A reference gets the highlight of its definition. |
+| `(#is-not? local)` | Skips the pattern for a name that has a definition. |
+
+Text in a language that your function does not return, or that its parser
+refuses, keeps the highlights around it. An inner `injection.parent` names the
+language directly around it, where the crate always names the outermost one.
+Two highlights that start at the same place can be nested the other way around if
+a pattern names a token that the grammar makes optional.
+
+Both were run on up to 100 real files in each of 15 languages, with 19 grammars
+for the languages inside them. Every file without a syntax error got the same
+highlights, also in the code inside it. In a file with syntax errors the two
+parsers can recover differently, and then the highlights near the error differ.
+Adze needed more time for these files, but there is no benchmark for it yet.
+
 ## Runnable Cookbook Example
 
 Start with [the generated CSV example](parser-cookbook.md#query-captures).
@@ -496,7 +555,7 @@ These features are not product claims yet:
 - full Tree-sitter query parity;
 - `MISSING` node patterns;
 - a quantifier on a group of siblings, such as `("," (_) @x)*`;
-- directive-driven highlighting and injection semantics;
+- editor directives such as `#offset!` and `#lua-match?`;
 - query matching over every GLR forest alternative;
 - query JSON schema stability;
 - broad imported grammar corpus compatibility.

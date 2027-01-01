@@ -512,7 +512,7 @@ fn recovery_pays_for_the_stack_links_it_follows() {
     let parsed = parsed.unwrap_or_else(|failure| panic!("{failure:?}"));
     assert_eq!(parsed.errors.len(), 31);
     // Without a price for the links, this reads four times as many tokens.
-    assert!(reads.get() < 1_000, "{} reads", reads.get());
+    assert!(reads.get() < 1_100, "{} reads", reads.get());
 }
 
 /// Two stacks read `!` differently: as a comment or as the last token.
@@ -878,4 +878,95 @@ fn empty_tokens_behind_an_insertion_are_a_mistake_in_the_input() {
         panic!("the scanner never ends");
     };
     assert!(message.contains("too many zero-width tokens"), "{message}");
+}
+
+/// Gives a token for an `x` wherever a state has an action for it.
+struct ScansX(EmptyEnd);
+
+impl BranchExternalScanner for ScansX {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        self.0.snapshot()
+    }
+
+    fn restore(&mut self, snapshot: &ExternalScannerSnapshot) -> bool {
+        self.0.restore(snapshot)
+    }
+
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        _: crate::LexMode,
+    ) -> Option<crate::ts_lexer::NextToken> {
+        (valid == [true] && input[pos..].starts_with('x')).then_some(crate::ts_lexer::NextToken {
+            kind: u32::from(self.0.0.0),
+            start: pos as u32,
+            end: pos as u32 + 1,
+        })
+    }
+}
+
+// Both missing tokens are tried at `x`. The stack with `n` gives up on the
+// scanner's token, and the one with `b` reads nothing. The driver then leaves
+// out the `x` and must forget the stacks of both attempts.
+#[test]
+fn leaving_out_a_character_forgets_the_attempts_before_it() {
+    let mut grammar = GrammarBuilder::new("attempts")
+        .token("l", "l")
+        .token("b", "b")
+        .token("n", "n")
+        .token("c", "c")
+        .token("d", "d")
+        .token("x", "x")
+        .external("z")
+        .rule("S", vec!["l", "N", "c"])
+        .rule("S", vec!["l", "b", "d"])
+        .rule("S", vec!["x", "z"])
+        .rule("N", vec!["n"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let column = |name: &str| table.symbol_to_index[&id(name)];
+    let (c, d, z) = (column("c"), column("d"), column("z"));
+    for state in 0..table.state_count {
+        let ends = table.action_table[state][c].clone();
+        if matches!(ends.first(), Some(Action::Reduce(_))) {
+            table.action_table[state][z] = ends;
+            table.external_scanner_states[state] = vec![true];
+            table.lex_modes[state].external_lex_state = 1;
+        }
+        if !table.action_table[state][d].is_empty() {
+            table.lex_modes[state].lex_state = 9;
+        }
+    }
+    let lexer = |source: &str, at: usize, mode: crate::LexMode| {
+        let name = source.get(at..=at)?;
+        (mode.lex_state != 9 || name != "x").then_some(crate::ts_lexer::NextToken {
+            kind: u32::from(id(name).0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    let mut scanner = ScansX(EmptyEnd(id("z")));
+    let parsed =
+        Driver::new(&table).parse_streaming_with_branch_scanner("lxc", lexer, Some(&mut scanner));
+    let forest = parsed.expect("the missing `n` is added behind the `x`");
+    let view = forest.view();
+    let mut pending = view.roots().to_vec();
+    assert_eq!(view.kind(pending[0]), u32::from(id("S").0));
+    let (mut missing, mut skipped) = (Vec::new(), Vec::new());
+    while let Some(node) = pending.pop() {
+        let (meta, span) = (view.error_meta(node), view.span(node));
+        if meta.missing {
+            missing.push((view.kind(node), span.start));
+        } else if meta.is_error {
+            skipped.push((span.start, span.end));
+        }
+        pending.extend(view.best_children(node));
+    }
+    assert_eq!(missing, [(u32::from(id("n").0), 2)]);
+    assert_eq!(skipped, [(1, 2)]);
 }

@@ -12,7 +12,7 @@ use super::timeout::ParseTimeout;
 use super::types::Nodes;
 use super::types::{Children, StackEntry, Subtree};
 use super::{Action, Parser, Point, TSLanguage, TSStateId, TSSymbol, Token};
-#[cfg(feature = "query")]
+#[cfg(all(feature = "query", feature = "pure-rust"))]
 use crate::__private::public_symbol_id_for_index;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 use crate::lex::native_callback::LexContext;
@@ -27,7 +27,7 @@ pub(super) struct ParsedExtra {
 }
 
 /// The kinds of the extras with parts, as documents name them.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "query", feature = "pure-rust"))]
 pub(crate) fn extra_rules(language: &TSLanguage) -> Vec<adze_ir::SymbolId> {
     let parser = Parser::new();
     let mut found = Vec::new();

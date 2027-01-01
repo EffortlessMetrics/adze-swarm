@@ -734,6 +734,7 @@ fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
         "(target) @v",
         "(value/number) @v",
         "(target/name) @v",
+        "(target /name) @v",
         "(entry value: (target/name) @v)",
         "(loop name: (target/name) @v)",
     ];
@@ -2240,6 +2241,8 @@ fn a_missing_bracket_is_one_mistake_where_lines_matter() {
         ("g(a, k(b)\n", "h"),
         ("g(a,, b)\n", ","),
         ("g(a))\n", ")"),
+        // Without `def`, this is a call, and the `:` is the first surprise.
+        ("f(a):\n  h(b, c)\n", ":"),
     ] {
         let source = format!("{first}{rest}");
         for document in [

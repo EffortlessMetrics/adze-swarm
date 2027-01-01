@@ -30,6 +30,10 @@ matches, even for negated predicates.
 
 Property forms such as `#set!`, `#is?`, and `#is-not?` can be parsed, but do not
 supply highlighting, injection, or property-filtering behavior by themselves.
+`HighlightLanguage` in `adze::query` applies `injection.language`,
+`injection.self`, `injection.parent`, `injection.combined`,
+`injection.include-children`, `local.scope-inherits` and `(#is-not? local)`, and
+ignores the others.
 The query compiler rejects unknown predicate names.
 
 ## Try the Example

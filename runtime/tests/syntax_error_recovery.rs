@@ -6,7 +6,7 @@ use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze_example::statements::{
     calls, far_reading,
     grammar::{self, Statement, Value},
-    quoted_text,
+    matches, quoted_text,
 };
 use std::ops::Range;
 
@@ -66,6 +66,21 @@ fn intact<'a>(document: &AdzeDocument, source: &'a str) -> Vec<&'a str> {
     }
     let mut found = Vec::new();
     visit(document.tree().root(), source, &mut found);
+    found
+}
+
+/// Where the parser added text that was missing.
+fn missing_at(document: &AdzeDocument) -> Vec<usize> {
+    fn visit(node: AdzeNode<'_>, found: &mut Vec<usize>) {
+        if node.is_missing() {
+            found.push(node.start_byte());
+        }
+        for index in 0..node.child_count() {
+            visit(node.child(index).expect("child"), found);
+        }
+    }
+    let mut found = Vec::new();
+    visit(document.tree().root(), &mut found);
     found
 }
 
@@ -340,4 +355,40 @@ fn a_missing_quote_does_not_turn_the_rest_around() {
     assert!(spans(&document).len() <= 2, "{:?}", spans(&document));
     let kept = intact(&document, &source);
     assert!(kept.len() >= 23, "{kept:?}");
+}
+
+/// The word that is missing stands several tokens before the first one that does
+/// not fit. Each arm would give its own error if it were put anywhere else.
+#[test]
+fn a_keyword_missing_further_back_is_reported_once() {
+    let before = "let a = match b { 1 => 2, 3 => 4 };\nlet c = d { e: 5, f: 6 };\n";
+    let arms = (1..40).map(|arm| format!("\n  {arm} => {arm} + 1,"));
+    let arms = format!("{} 0 => 0", arms.collect::<String>());
+    let valid = format!("{before}let x = match y {{{arms}\n}};\n{before}");
+    assert_eq!(matches::parse(&valid).expect("valid").statements.len(), 5);
+
+    let source = valid.replacen("match y", "y", 1);
+    let document = matches::parse_document(&source).expect("document");
+    let arm = source.find("\n  1 =>").expect("first arm") + 3;
+    let span = arm..arm + 1;
+    assert_eq!(spans(&document), [span], "{source:?}");
+    let missing = source.find("y {").expect("name");
+    assert_eq!(missing_at(&document), [missing], "{source:?}");
+    assert_eq!(intact(&document, &source).len(), 4, "{source:?}");
+
+    // The text before an earlier mistake is not read again.
+    let twice = source.replacen("let c =", "let c = =", 1);
+    let document = matches::parse_document(&twice).expect("document");
+    let second = twice.find("= =").expect("mistake") + 2;
+    assert_eq!(
+        spans(&document),
+        [second..second + 1, arm + 2..arm + 3],
+        "{twice:?}"
+    );
+
+    // Two mistakes of this kind are found one after the other.
+    let both = valid.replace("match ", "");
+    let document = matches::parse_document(&both).expect("document");
+    assert_eq!(missing_at(&document).len(), 3, "{both:?}");
+    assert_eq!(spans(&document).len(), 3, "{both:?}");
 }
