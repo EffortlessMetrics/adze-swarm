@@ -576,7 +576,8 @@ mod long_scan_tests {
         STATE.set(if length == 0 { 0 } else { unsafe { *state } });
     }
 
-    fn external() -> ExternalState {
+    /// A language with nothing but this scanner.
+    static LANGUAGE: super::super::TSLanguage = {
         // SAFETY: the fields are integers, nullable pointers and optional
         // functions, for which zero is a valid value.
         let mut language: super::super::TSLanguage = unsafe { core::mem::zeroed() };
@@ -584,9 +585,13 @@ mod long_scan_tests {
         language.external_scanner.scan = Some(scan);
         language.external_scanner.serialize = Some(serialize);
         language.external_scanner.deserialize = Some(deserialize);
+        language
+    };
+
+    fn external() -> ExternalState {
         SCANS.set(0);
         ExternalState {
-            scanner: LanguageScanner::new(Box::leak(Box::new(language))),
+            scanner: LanguageScanner::new(&LANGUAGE),
             committed: Some(vec![0]),
             oversized: false,
             pending: None,
