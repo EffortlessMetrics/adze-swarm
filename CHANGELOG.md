@@ -53,6 +53,9 @@ Changes for the release after 0.10.0.
   `children_by_field_name`, `children_by_field_id`, `child_with_descendant`,
   `field_name_for_named_child` and `id`, and `Tree::walk`. Nodes can be compared
   and used as keys, and the names they return live as long as the tree (#878).
+- `ts_compat::Tree::changed_ranges` gives the ranges where the syntax of a new
+  tree differs from the old one, as in Tree-sitter. Call `edit` on the old tree
+  first. `parse` still reads the whole text (#878).
 
 ### Changed
 

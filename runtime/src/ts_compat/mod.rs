@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+mod changed_ranges;
 mod generated;
 mod tree_cursor_nav;
 
@@ -448,7 +449,7 @@ impl Default for Parser {
 #[derive(Clone, Debug)]
 pub struct Tree {
     document: AdzeDocument,
-    pub(crate) last_edit: Option<CoreEdit>,
+    edits: Vec<InputEdit>,
     pub(crate) language: Language,
 }
 
@@ -468,7 +469,7 @@ impl Tree {
     pub fn from_document(language: impl AsRef<Language>, document: &AdzeDocument) -> Self {
         Self {
             document: document.clone(),
-            last_edit: None,
+            edits: Vec::new(),
             language: language.as_ref().clone(),
         }
     }
@@ -487,7 +488,18 @@ impl Tree {
     /// Nodes keep their positions, and [`Parser::parse`] reads the whole
     /// source again.
     pub fn edit(&mut self, edit: &InputEdit) {
-        self.last_edit = Some(CoreEdit::from(edit.clone()));
+        self.edits.push(edit.clone());
+    }
+
+    /// Get the ranges where the syntax of a newer tree differs from this one.
+    ///
+    /// Tell this tree about each change of the text with [`edit`](Self::edit)
+    /// first, so that its nodes match the new text. The ranges are positions in
+    /// the new text. They come in order and do not touch. As in Tree-sitter,
+    /// text that changed without another kind of node, such as a new name for a
+    /// variable, is not in them, and a range can hold more than what changed.
+    pub fn changed_ranges(&self, other: &Self) -> impl ExactSizeIterator<Item = Range> + use<> {
+        changed_ranges::changed_ranges(self, other).into_iter()
     }
 
     /// Get the root node of this tree.
