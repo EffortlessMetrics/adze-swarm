@@ -274,7 +274,7 @@ impl Parser {
             .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
-            if !recovery.may_scan() {
+            if !recovery.may_scan() || crate::parse_stop::requested() {
                 break;
             }
             let mut unread = usize::MAX;
@@ -963,6 +963,9 @@ impl Parser {
         symbol: TSSymbol,
         steps: &mut usize,
     ) -> Step {
+        if crate::parse_stop::requested() {
+            *steps = 0;
+        }
         while *steps > 0 {
             *steps -= 1;
             let Some(state) = trial.state(&self.stack) else {

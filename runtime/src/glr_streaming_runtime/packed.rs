@@ -284,6 +284,7 @@ impl<'a> RootTrees<'a> {
         let mut empty: HashMap<u32, Built> = HashMap::new();
         let mut pending = vec![(self.root, None)];
         while let Some((id, derivation)) = pending.pop() {
+            check_stop()?;
             if let Some(tree) = empty.get(&id) {
                 built.push(tree.clone());
                 continue;
@@ -338,6 +339,7 @@ impl<'a> RootTrees<'a> {
         };
         let mut pending = vec![(self.root, false)];
         while let Some((id, expanded)) = pending.pop() {
+            check_stop()?;
             if self.nodes.contains_key(&id) {
                 continue;
             }
@@ -413,6 +415,7 @@ impl<'a> RootTrees<'a> {
         let mut reason: Option<SelectionReason> = None;
         let mut aliased = false;
         for &(child_ids, rule) in derivations.iter() {
+            check_stop()?;
             let (built, follows) = self.derive(id, child_ids, rule, aliases_follow)?;
             aliased |= built.stats.aliased;
             // Over the same children, equal keys mean equal fields, aliases
@@ -593,6 +596,7 @@ impl<'a> RootTrees<'a> {
         }];
         let mut built: Vec<Built> = Vec::new();
         while let Some(mut item) = pending.pop() {
+            check_stop()?;
             if let Some((child_ids, rule)) = item.expanded {
                 let first = built.len().saturating_sub(child_ids.len());
                 let tree = self.node(item.id, child_ids, rule, built.drain(first..))?;

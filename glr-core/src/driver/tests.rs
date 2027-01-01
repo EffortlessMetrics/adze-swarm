@@ -35,6 +35,34 @@ fn parse_with(
 }
 
 #[test]
+fn the_caller_can_stop_a_parse() {
+    thread_local!(static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    fn stop() -> bool {
+        let left = LEFT.get();
+        LEFT.set(left.saturating_sub(1));
+        left == 0
+    }
+    let builder = GrammarBuilder::new("list").token("z", "z");
+    let builder = builder.rule("S", vec!["z", "S"]).rule("S", vec![]);
+    let mut grammar = builder.start("S").build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let z = u32::from(grammar.find_symbol_by_name("z").unwrap().0);
+    let mut driver = Driver::new(&table);
+    let mut parse = |stop: Option<fn() -> bool>, left| {
+        LEFT.set(left);
+        driver.stop_when(stop);
+        let forest = driver.parse_tokens((0..9).map(|at| (z, at, at + 1)));
+        forest.map(|forest| forest.view().span(forest.view().roots()[0]).end)
+    };
+    let stopped = (0..1000)
+        .take_while(|left| parse(Some(stop), *left).is_err())
+        .count();
+    assert!((9..1000).contains(&stopped), "stopped at {stopped} places");
+    assert_eq!(parse(None, 0).unwrap(), 9);
+}
+
+#[test]
 fn a_long_deterministic_unwind_uses_no_allowance() {
     // Two empty symbols in a row stack one new parser state on another.
     for rule in [vec!["z", "S"], vec!["z", "A", "B", "S"]] {

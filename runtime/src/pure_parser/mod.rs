@@ -670,6 +670,7 @@ impl Parser {
         self.cancellation_flag
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            || crate::parse_stop::requested()
     }
 
     /// Run the parse loop, recording what a later parse needs.

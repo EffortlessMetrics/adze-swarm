@@ -181,6 +181,9 @@ that calls them does not compile:
 | Other node access | `Node::id`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `field_name_for_named_child`, `child_with_descendant`, `Tree::walk` |
 | Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
+To limit the time of a parse or to cancel it, call `parse` inside a closure of
+[`adze::parse_stop`](api.md#limit-the-time-of-a-parse). A stopped parse returns `None`.
+
 ### Generated compatibility matrix
 
 [`ts_compat_upstream_differential`](../../runtime/tests/ts_compat_upstream_differential.rs)

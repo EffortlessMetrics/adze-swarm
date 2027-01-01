@@ -467,7 +467,7 @@ where
         let mut best = Readable::default();
         let mut broken = false;
         for &mode in &modes {
-            if !self.may_scan() {
+            if !self.may_scan() || driver.stopped() {
                 break;
             }
             self.spent += 1;
@@ -605,6 +605,7 @@ impl Driver<'_> {
         };
         let nodes = (input.len() / 10).max(64);
         let mut state = GlrState::new(self.tables, input.len(), nodes, start_state);
+        state.graph.stop = self.stop;
         let mut pos = self.first_byte;
         let mut zero_width = 0;
         let mut frontier = Frontier::default();
@@ -668,6 +669,7 @@ impl Driver<'_> {
             };
             state.nodes.trial = false;
             let repair = repair?;
+            self.check_stop()?;
             if matches!(repair, Repair::Stop) {
                 return Err(GlrError::UnexpectedToken(Box::new(error)));
             }
@@ -724,6 +726,7 @@ impl Driver<'_> {
     where
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
+        self.check_stop()?;
         frontier.checkpoint = pos;
         search.read_alike = None;
         let mut read = None;
@@ -1341,7 +1344,7 @@ impl Driver<'_> {
                     break 'search;
                 };
                 for symbol in self.expected_terminals_for_tops(&tops) {
-                    if *steps == 0 {
+                    if *steps == 0 || self.stopped() {
                         break 'search;
                     }
                     *steps -= 1;
@@ -1483,7 +1486,7 @@ impl Driver<'_> {
                 break;
             };
             for symbol in self.expected_terminals_for_tops(&tops) {
-                if *steps == 0 {
+                if *steps == 0 || self.stopped() {
                     break 'search;
                 }
                 *steps -= 1;

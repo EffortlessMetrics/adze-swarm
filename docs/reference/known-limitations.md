@@ -72,10 +72,30 @@ with typed extraction.
 
 ## How large an input can I accept?
 
-Generated parsers have no time limit. If the text comes from someone you
-don't trust, check its length before you parse it.
+Generated parsers have no time limit by default. If the text comes from someone
+you don't trust, check its length before you parse it, and set a limit:
 
-This matters most with the `glr` feature and an ambiguous grammar. The parser
+```rust
+use adze::parse_stop::with_time_limit;
+use std::time::Duration;
+
+let result = with_time_limit(Duration::from_millis(200), || grammar::parse(source));
+```
+
+A parse that takes longer returns `ParseErrorReason::Stopped` and no document.
+See [Limit the time of a parse](api.md#limit-the-time-of-a-parse), also for how to
+stop a parse from another thread. Some things to know:
+
+- A parse can end later than its deadline. With an imported Java, Python or JSON
+  grammar and files of up to 1 MB, half of the parses ended within 20 ms of it.
+  The slowest took 0.2 s longer, for a Java file with a mistake at its end.
+- Memory is not limited by this. A parse can use a lot of it in a short time.
+- `document.ambiguities()` may parse the text again. Inside a limit, an empty
+  answer can mean that this search was stopped.
+- On `wasm32-unknown-unknown` there is no clock, so a time limit stops every parse
+  at once. A stop flag works there.
+
+The length matters most with the `glr` feature and an ambiguous grammar. The parser
 then keeps every reading of the input. Take `if` with an optional `else`, and
 no precedence to say which `if` an `else` belongs to. The time and memory grow
 at least with the square of the nesting depth:

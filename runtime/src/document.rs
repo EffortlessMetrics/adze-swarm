@@ -389,13 +389,21 @@ impl AdzeDocument {
     /// `ambiguity_budget::with_ambiguity_limit`
     /// was in force. That parses the text again and can take longer than the
     /// first parse. The slice is empty if the text has more readings than the
-    /// built-in limit allows.
+    /// built-in limit allows. It is also empty if a limit from `parse_stop`
+    /// around this call ends the search, and then does not mean that the text
+    /// has only one reading. A later call searches again.
     pub fn ambiguities(&self) -> &[AmbiguitySummary] {
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if let Some(later) = &self.snapshot.later_ambiguities {
-            return later
-                .found
-                .get_or_init(|| later.search.find(&self.snapshot.source));
+            let find = || later.search.find(&self.snapshot.source);
+            if later.found.get().is_none() && crate::parse_stop::is_limited() {
+                // Keep only the answer of a search that came to its end.
+                return match find() {
+                    Ok(found) => later.found.get_or_init(|| found),
+                    Err(_) => &[],
+                };
+            }
+            return later.found.get_or_init(|| find().unwrap_or_default());
         }
         &self.snapshot.ambiguities
     }

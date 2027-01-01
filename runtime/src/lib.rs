@@ -106,6 +106,15 @@ pub mod external_scanner;
 /// FFI bindings for external scanners.
 pub mod external_scanner_ffi;
 pub mod extract_budget;
+#[cfg(feature = "pure-rust")]
+pub mod parse_stop;
+/// Only the generated parsers of the Rust engines can be stopped.
+#[cfg(not(feature = "pure-rust"))]
+mod parse_stop {
+    pub(crate) const fn requested() -> bool {
+        false
+    }
+}
 /// FFI bindings and types for Tree-sitter compatibility.
 pub mod ffi;
 /// Field mapping support for parse trees.
@@ -2125,6 +2134,10 @@ pub mod errors {
             /// Maximum depth admitted, inclusive.
             limit: usize,
         },
+        /// The caller stopped the parse, see [`parse_stop`](crate::parse_stop).
+        /// The source may be valid. The span is `0..0`.
+        #[cfg(feature = "pure-rust")]
+        Stopped(crate::parse_stop::StopCause),
         /// Generated native language identity failed before parsing.
         #[cfg(feature = "pure-rust")]
         InvalidLanguageIdentity(crate::generated_identity::NativeIdentityError),
@@ -2279,6 +2292,8 @@ pub mod errors {
                 ParseErrorReason::InvalidLexerResult(detail) => {
                     write!(f, "invalid generated lexer result ({detail})")
                 }
+                #[cfg(feature = "pure-rust")]
+                ParseErrorReason::Stopped(cause) => std::fmt::Display::fmt(cause, f),
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {
                     std::fmt::Display::fmt(error, f)

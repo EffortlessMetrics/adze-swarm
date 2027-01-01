@@ -923,8 +923,12 @@ impl<'a, S: Source> Replay<'a, S> {
         self.places.get(usize::from(symbol.0)).copied().flatten()
     }
 
-    /// Count work whose amount the input does not limit.
+    /// Count work whose amount the input does not limit. `None` also if the
+    /// caller wants the parse to stop.
     fn spend(&self, steps: usize) -> Option<()> {
+        if crate::parse_stop::requested() {
+            return None;
+        }
         self.steps.set(self.steps.get().checked_sub(steps)?);
         Some(())
     }

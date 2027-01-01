@@ -90,6 +90,10 @@ pub fn run<'tree, T: Extract<T>>(
     let mut active: Vec<Constructor<'_>> = Vec::new();
     let mut cx = Context::from_waker(Waker::noop());
     loop {
+        #[cfg(feature = "pure-rust")]
+        if let Some(stopped) = crate::parse_stop::requested_error() {
+            return Err(stopped);
+        }
         if let Some(frame) = active.last_mut() {
             if frame.as_mut().poll(&mut cx).is_ready() {
                 active.pop();

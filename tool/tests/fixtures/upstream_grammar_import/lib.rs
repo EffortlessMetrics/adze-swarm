@@ -1880,3 +1880,66 @@ fn a_separator_of_letters_does_not_split_a_word() {
 fn go_source() {
     same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
 }
+
+/// Stop a parse at each place where it asks. Nothing of it may reach the next.
+#[test]
+fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
+    use adze::errors::ParseErrorReason;
+    use adze::parse_stop::{StopCause, stop_after};
+    macro_rules! stops {
+        ($module:ident, $($source:expr),+) => {$({
+            let source: &str = $source;
+            let parse = || $module::parse_document(source);
+            let show = |document: &AdzeDocument| {
+                let mut nodes = vec![document.tree().root()];
+                let mut shown = format!("{:?}", document.diagnostics());
+                while let Some(node) = nodes.pop() {
+                    shown += &format!(" {:?} {:?}", node.kind_name(), node.byte_range());
+                    nodes.extend((0..node.child_count()).filter_map(|at| node.child(at)));
+                }
+                shown
+            };
+            let whole = show(&parse().unwrap());
+            let mut questions = 0;
+            loop {
+                let (document, reached) = stop_after(questions, parse);
+                if !reached {
+                    assert_eq!(show(&document.unwrap()), whole, "{source:?}");
+                    break;
+                }
+                let errors = document.unwrap_err();
+                assert!(
+                    matches!(
+                        errors.as_slice(),
+                        [error] if matches!(
+                            error.reason,
+                            ParseErrorReason::Stopped(StopCause::StopFlag)
+                        )
+                    ),
+                    "{questions} in {source:?}: {errors:?}"
+                );
+                assert_eq!(show(&parse().unwrap()), whole, "{questions} in {source:?}");
+                questions += 1 + questions / 20;
+            }
+            assert!(questions > 1, "{source:?} never asks");
+            // A search for other readings that stops is not the last word.
+            let document = parse().unwrap();
+            let all = format!("{:?}", parse().unwrap().ambiguities());
+            for questions in [0, 1, 5, 20] {
+                let (found, reached) = stop_after(questions, || document.ambiguities().len());
+                assert!(!reached || found == 0);
+            }
+            assert_eq!(format!("{:?}", document.ambiguities()), all);
+        })+};
+    }
+    // Valid text takes Tree-sitter's own steps, and a mistake the driver.
+    stops!(ties, "a * b; a<b<c> > d; {a(b * c)}", "a * b; a<b ? c; (d");
+    stops!(stacks, "[ a -b c ];", "[ a -b c ]; a ? b; [ a ];");
+    stops!(comments, r#""a" a: /* two */ b: # c"#, "a: /* one */ ) # two\n b:");
+    stops!(
+        forked_comments,
+        r#""a" a: /* two */ b: # c"#,
+        "a: /* one */ ) # two\n b:"
+    );
+    stops!(json, "[1, {\"a\": null}]", "[1, {\"a\" null}, ]");
+}
