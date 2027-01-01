@@ -74,8 +74,8 @@ live at the repository root and under [`docs/`](./docs/).
 |----------|---------|
 | [ROADMAP.md](./ROADMAP.md) | Future plans |
 | [CHANGELOG.md](./CHANGELOG.md) | Version history |
-| [docs/reference/migrating-from-tree-sitter.md](./docs/reference/migrating-from-tree-sitter.md) | Current Tree-sitter → Adze migration guidance |
-| [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md) | Legacy migration notes (written for v0.6.0; superseded by the guide above) |
+| [docs/reference/migrating-from-tree-sitter.md](./docs/reference/migrating-from-tree-sitter.md) | Move code that walks a Tree-sitter tree |
+| [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md) | Rewrite a `grammar.js` in Rust, rule by rule |
 | [docs/status/](./docs/status/) | Support tiers, proof maps, known-red ledger |
 
 ### Repository Operations & Tracking
