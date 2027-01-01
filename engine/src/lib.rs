@@ -25,6 +25,12 @@ pub mod language;
 pub mod language_api;
 pub mod length;
 pub mod node;
+pub mod parser;
 pub mod sexp;
 pub mod subtree;
 pub mod tree;
+pub mod unicode;
+
+mod lexer;
+mod reuse;
+mod stack;

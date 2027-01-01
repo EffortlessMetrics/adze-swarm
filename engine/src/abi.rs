@@ -225,7 +225,7 @@ pub struct TSLexMode {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TSLexerMode {
     pub lex_state: u16,
     pub external_lex_state: u16,

@@ -1004,6 +1004,20 @@ impl Subtree {
         arena.pending = pending;
     }
 
+    /// Free this node, but keep the references to its children.
+    ///
+    /// # Safety
+    ///
+    /// The node has children, the caller has the only reference, and the nodes
+    /// below have other references.
+    pub(crate) unsafe fn free_alone(self, arena: &mut Arena) {
+        if !self.is_inline() {
+            let words = HEADER_WORDS + self.child_count() as usize;
+            // SAFETY: see above. Every node was made with this size.
+            unsafe { arena.free(self.0 as *mut u64, words) };
+        }
+    }
+
     /// `ts_subtree_make_mut`: takes over a reference, and returns the only one
     /// to an equal node.
     pub fn make_mut(self, arena: &mut Arena) -> Self {
