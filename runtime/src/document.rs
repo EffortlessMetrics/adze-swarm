@@ -898,12 +898,46 @@ pub struct SyntaxTree {
     vectors: vector_fields::Bindings,
 }
 
-// Two words per node, replacing the old Option<NodeId> parent table.
-// Incoming edges are one-based so the root's None occupies no extra space.
+/// A place in one of the tables of a tree, in half the space. A tree with more
+/// nodes than this can count would take some 400 GB. Its last places all get
+/// the highest number, which no table reaches.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Short(u32);
+
+impl Short {
+    fn new(place: usize) -> Self {
+        Self(u32::try_from(place).unwrap_or(u32::MAX))
+    }
+
+    fn get(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl std::fmt::Debug for Short {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<NodeId> for Short {
+    fn from(id: NodeId) -> Self {
+        Self::new(id.as_usize())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct NodeLinks {
-    incoming: Option<std::num::NonZeroUsize>,
-    subtree_end: usize,
+    /// One more than the place of the edge from the parent, 0 for the root.
+    incoming: Short,
+    subtree_end: Short,
+}
+
+impl NodeLinks {
+    /// The place of the edge from the parent.
+    fn incoming(self) -> Option<usize> {
+        self.incoming.get().checked_sub(1)
+    }
 }
 
 impl SyntaxTree {
@@ -926,9 +960,9 @@ impl SyntaxTree {
         }
         let mut around = None;
         for (edge_index, edge) in self.edges.iter().enumerate() {
-            let parent = edge.parent_id;
-            let child = edge.child_id;
-            if let Some(field_name) = edge.unresolved_field_name.as_deref() {
+            let parent = edge.parent_id();
+            let child = edge.child_id();
+            if let Some(field_name) = edge.unresolved_field_name.as_ref() {
                 let Some(owner_record) = self.node_record(parent) else {
                     return Err(FieldValidationError::UnknownParent { edge_index, parent });
                 };
@@ -1038,7 +1072,7 @@ impl SyntaxTree {
                 open.pop();
                 continue;
             };
-            let child = edge.child_id;
+            let child = edge.child_id();
             if let Some(field) = edge.field_id {
                 let name = language.field_name_for_id(field.get());
                 if owner.zip(name).is_some_and(|(owner, name)| {
@@ -1266,13 +1300,14 @@ impl NodeRecord {
 /// Direct facts for one selected-tree parent-to-child edge.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EdgeRecord {
-    parent_id: NodeId,
-    child_id: NodeId,
-    child_index: usize,
+    parent_id: Short,
+    child_id: Short,
+    child_index: Short,
     field_id: Option<FieldId>,
     // Preserve names absent from the language table instead of turning them
     // into positional edges. Resolved names remain interned in the language.
-    unresolved_field_name: Option<Box<str>>,
+    // Hardly any edge has one, so it takes one word here.
+    unresolved_field_name: Option<Box<Box<str>>>,
 }
 
 impl EdgeRecord {
@@ -1283,17 +1318,17 @@ impl EdgeRecord {
 
     /// Return the parent node id for this edge.
     pub fn parent_id(&self) -> NodeId {
-        self.parent_id
+        NodeId::new(self.parent_id.get())
     }
 
     /// Return the child node id for this edge.
     pub fn child_id(&self) -> NodeId {
-        self.child_id
+        NodeId::new(self.child_id.get())
     }
 
     /// Return the child index within the parent.
     pub fn child_index(&self) -> usize {
-        self.child_index
+        self.child_index.get()
     }
 
     /// Return the public field id attached to this edge, if any.
@@ -2685,11 +2720,15 @@ impl<'doc> AdzeEdge<'doc> {
 
     /// Return the field name attached to this edge, if any.
     pub fn field_name(&self) -> Option<&'doc str> {
-        self.record.unresolved_field_name.as_deref().or_else(|| {
-            self.record
-                .field_id()
-                .and_then(|field_id| self.document.language().field_name_for_id(field_id.get()))
-        })
+        self.record
+            .unresolved_field_name
+            .as_ref()
+            .map(|name| &***name)
+            .or_else(|| {
+                self.record
+                    .field_id()
+                    .and_then(|field_id| self.document.language().field_name_for_id(field_id.get()))
+            })
     }
 
     /// Return the public field id attached to this edge, if any.
@@ -3713,7 +3752,7 @@ mod tests {
         );
 
         let mut unparented = document.syntax().clone();
-        unparented.links[2].incoming = None;
+        unparented.links[2].incoming = Short(0);
         assert!(
             unparented.validate().is_err(),
             "clearing a non-root parent must fail validation"
@@ -3730,8 +3769,8 @@ mod tests {
         let mut swapped = document.syntax().clone();
         // Both children still have the right parent, but flat offsets no
         // longer encode the preorder that subtree projections depend on.
-        swapped.edges[1].child_id = NodeId::new(3);
-        swapped.edges[2].child_id = NodeId::new(2);
+        swapped.edges[1].child_id = Short(3);
+        swapped.edges[2].child_id = Short(2);
         assert!(swapped.validate().is_err(), "siblings must be in preorder");
     }
 
@@ -4665,7 +4704,7 @@ mod tests {
     #[test]
     fn test_validate_fields_when_field_parent_unknown_fails() {
         let mut document = schema_field_document("value", "value");
-        Arc::make_mut(&mut document.snapshot).syntax.edges[0].parent_id = NodeId::new(999);
+        Arc::make_mut(&mut document.snapshot).syntax.edges[0].parent_id = Short(999);
         assert_eq!(
             document.validate_fields(),
             Err(FieldValidationError::UnknownParent {

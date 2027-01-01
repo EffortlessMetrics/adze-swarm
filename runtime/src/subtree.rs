@@ -73,6 +73,20 @@ impl ChildEdge {
         Self::new(subtree, FIELD_NONE)
     }
 
+    /// The alias as a document shows it.
+    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    pub(crate) fn shown_alias(
+        &self,
+        language: &crate::pure_parser::TSLanguage,
+    ) -> Option<SymbolId> {
+        match self.alias {
+            EdgeAlias::Column(column) => Some(crate::__private::public_symbol_id_for_index(
+                language, column.0,
+            )),
+            _ => self.display_alias(),
+        }
+    }
+
     pub(crate) fn display_alias(&self) -> Option<SymbolId> {
         #[cfg(all(feature = "glr", feature = "pure-rust"))]
         match self.alias {

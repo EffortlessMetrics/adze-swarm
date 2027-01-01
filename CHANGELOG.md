@@ -64,9 +64,10 @@ Changes for the release after 0.10.0.
   `with_ambiguity_limit` nothing changes. A few texts get another tree, the one
   that Tree-sitter has, because it drops the reading with the higher score: a Go
   parameter list with ten or more entries, and some nested C++ templates (#876).
-- Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
-  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
-  The trees, messages and ambiguities are the same (#876).
+- Parsing and `reparse` with an imported grammar take 60 to 80 % less time on
+  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds,
+  and need about half the memory on the way. A document takes a quarter less. Apart
+  from the exceptions above, trees, messages and ambiguities are the same (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
