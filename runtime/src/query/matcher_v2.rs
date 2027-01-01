@@ -4243,6 +4243,8 @@ mod tests {
             ("(a) @x", true),
             ("(r (b) @x) @r", true),
             ("[(a) (b)] @x", true),
+            ("(a)? @x", true),
+            ("(a)* @x", true),
             ("\"a\" @x", true),
             ("(ERROR) @x", true),
             ("((a) @x . (a) @y)", true),
