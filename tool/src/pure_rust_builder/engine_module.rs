@@ -1,32 +1,55 @@
 //! The part of a generated parser that `adze-engine` runs.
 
-use adze_tablegen::tree_sitter_tables::{RustOptions, generate};
+use crate::grammar_js::Origin;
+use adze_tablegen::tree_sitter_tables::{LanguageTables, RustOptions, generate};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 
 /// The name of the module inside the generated one.
 const MODULE: &str = "tree_engine";
+/// Where generated code finds the engine and its link.
+const SUPPORT: &str = "::adze::__private";
 
-/// The engine's language for a `grammar.json` text, as a module to put behind
-/// the generated code. It is text because the tables are long and need no
+/// The engine's language for an imported grammar, as a module to put behind the
+/// generated code. It is text because the tables are long and need no
 /// formatting.
-pub(super) fn write(document: &str) -> Result<String> {
-    let generated = generate(document, None)?;
+pub(super) fn write(origin: &Origin) -> Result<String> {
+    let generated = generate(&origin.document, None)?;
     let mut options = RustOptions::default();
-    options.engine = "::adze::__private::engine".to_string();
+    options.engine = format!("{SUPPORT}::engine");
     let tables = generated.tables.to_rust(&options);
+    let names: String = (names(origin, &generated.tables).iter())
+        .map(|(number, name, named)| format!("({number}, {name:?}, {named}), "))
+        .collect();
     Ok(format!(
         "\n/// The tables of the parser, as Tree-sitter would generate them.\n\
          #[allow(warnings, clippy::all)]\n\
          #[rustfmt::skip]\n\
-         mod {MODULE} {{\n{tables}}}\n"
+         mod {MODULE} {{\n{tables}\n\
+         pub static LINK: {SUPPORT}::EngineLink = {SUPPORT}::EngineLink {{\n    \
+         language: language(),\n    names: &[{names}],\n}};\n}}\n"
     ))
 }
 
-/// A pointer to the language in that module.
+/// The symbols with another name in Adze's tables: their number, that name and
+/// whether its nodes are named.
+fn names(origin: &Origin, tables: &LanguageTables) -> Vec<(usize, String, bool)> {
+    let own = tables.symbol_count as usize;
+    (tables.symbol_names.iter().enumerate().take(own))
+        .filter_map(|(number, rule)| {
+            // TODO(rule names): a symbol with the same alias everywhere.
+            let metadata = tables.symbol_metadata.get(number)?;
+            let pattern = (!metadata.visible).then(|| origin.patterns.get(rule));
+            let name = pattern.flatten()?;
+            Some((number, name.clone(), metadata.named))
+        })
+        .collect()
+}
+
+/// A pointer to what the runtime needs to know of that module.
 pub(super) fn pointer() -> TokenStream {
     let module = quote::format_ident!("{MODULE}");
-    quote::quote!(#module::language())
+    quote::quote!((&raw const #module::LINK))
 }
 
 /// Tell the author that the parser runs on Adze's own tables.

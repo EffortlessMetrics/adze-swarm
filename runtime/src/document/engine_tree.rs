@@ -3,25 +3,51 @@
 //! The engine numbers symbols and fields as Tree-sitter does. Everything that
 //! leaves this module has the document's own numbers.
 
+use super::field_projection::Projection;
+use super::lazy::Syntax;
 use super::{
-    DocumentPoint, EdgeRange, EdgeRecord, FieldId, LanguageMetadata, NodeFlags, NodeId, NodeKind,
-    NodeLinks, NodeRecord, ParseDiagnostic, ParseOutcome, PointRange, SyntaxTree,
+    AdzeDocument, DocumentPoint, DocumentRuntime, DocumentSnapshot, EdgeRange, EdgeRecord, FieldId,
+    LanguageMetadata, NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, ParseDiagnostic,
+    ParseMetadata, ParseOutcome, PointRange, SyntaxTree,
 };
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
 use crate::errors::{ParseError, ParseErrorReason};
-use adze_engine::abi::{SYM_ERROR, TSPoint, TSSymbol};
+use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSLanguage, TSPoint, TSSymbol};
 use adze_engine::language::Lang;
 use adze_engine::view::{self, Found, Node, Shape, Tree};
 use adze_ir::SymbolId;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::{Arc, OnceLock};
 
 /// The public number of Tree-sitter's `ERROR`, which is the same there.
 pub(crate) const ERROR_ID: SymbolId = SymbolId(SYM_ERROR);
 
+/// What a generated parser says about its engine. Generated code makes this.
+#[derive(Debug)]
+pub struct EngineLink {
+    /// The language with Tree-sitter's tables.
+    pub language: *const TSLanguage,
+    /// The symbols that Adze's tables name in another way: the engine's number,
+    /// the name there, and whether a visible node of this name is named.
+    pub names: &'static [(u16, &'static str, bool)],
+}
+
+// SAFETY: the pointer is to a constant.
+unsafe impl Sync for EngineLink {}
+
+impl EngineLink {
+    fn language(&self) -> Lang {
+        // SAFETY: the generator puts a pointer to a constant language here.
+        unsafe { Lang::new(self.language) }
+    }
+}
+
 /// What a document tells about the symbols of an engine language.
 pub(crate) struct EngineSymbols {
+    link: &'static EngineLink,
     /// By the engine's number, with the aliases last.
     symbols: Vec<SymbolFacts>,
     /// By the engine's number, from 1 on.
@@ -32,7 +58,13 @@ pub(crate) struct EngineSymbols {
 
 #[derive(Clone, Copy)]
 struct SymbolFacts {
+    /// The symbol in the grammar.
     id: SymbolId,
+    /// The name that callers see. It is another one if the grammar gives the
+    /// symbol the same alias everywhere.
+    shown: SymbolId,
+    /// Whether that name is an alias.
+    aliased: bool,
     named: bool,
     visible: bool,
     terminal: bool,
@@ -41,65 +73,108 @@ struct SymbolFacts {
 
 const ERROR_FACTS: SymbolFacts = SymbolFacts {
     id: ERROR_ID,
+    shown: ERROR_ID,
+    aliased: false,
     named: true,
     visible: true,
     terminal: false,
     supertype: false,
 };
 
+/// Finds the kinds of a document by their names.
+struct Kinds<'a> {
+    by_name: HashMap<&'a str, Vec<&'a NodeKind>>,
+    next: u32,
+    added: Vec<NodeKind>,
+}
+
+impl Kinds<'_> {
+    /// The kind for one symbol or alias. There is a new one if none fits.
+    fn find(&mut self, wanted: NodeKind, is_alias: bool) -> NodeKind {
+        let looks_same = |kind: &NodeKind| {
+            (kind.is_visible, kind.is_named) == (wanted.is_visible, wanted.is_named)
+        };
+        let known = self.by_name.get(wanted.name()).and_then(|kinds| {
+            (kinds.iter().copied())
+                // An alias can have the name of a hidden rule.
+                .filter(|kind| !is_alias || !kind.is_visible || looks_same(kind))
+                .max_by_key(|kind| {
+                    let as_token = is_alias || kind.is_terminal == wanted.is_terminal;
+                    (looks_same(kind), as_token, Reverse(kind.symbol_id.0))
+                })
+        });
+        let known = known.or_else(|| {
+            (self.added.iter()).find(|kind| kind.name == wanted.name && looks_same(kind))
+        });
+        if let Some(kind) = known {
+            return kind.clone();
+        }
+        let kind = NodeKind {
+            symbol_id: SymbolId(self.next as u16),
+            ..wanted
+        };
+        self.next += 1;
+        self.added.push(kind.clone());
+        kind
+    }
+}
+
 impl EngineSymbols {
     /// Find the kind of each symbol by its name. `kinds` are in the order of
     /// their numbers.
-    pub(crate) fn new(language: Lang, kinds: &[NodeKind], fields: &[String]) -> Self {
+    pub(crate) fn new(link: &'static EngineLink, kinds: &[NodeKind], fields: &[String]) -> Self {
+        let language = link.language();
         let mut by_name: HashMap<&str, Vec<&NodeKind>> = HashMap::new();
         for kind in kinds {
             by_name.entry(kind.name()).or_default().push(kind);
         }
-        let mut next = kinds
-            .last()
-            .map_or(0, |kind| u32::from(kind.symbol_id.0) + 1);
-        let mut added = Vec::new();
+        let mut kinds = Kinds {
+            by_name,
+            next: (kinds.last()).map_or(0, |kind| u32::from(kind.symbol_id.0) + 1),
+            added: Vec::new(),
+        };
         let (own, tokens) = (language.symbol_count(), language.token_count());
+        let mut names = link.names.iter().peekable();
         let symbols = (0..own + language.alias_count())
             .map(|number| {
                 let symbol = number as TSSymbol;
-                let name = view::name_of(language, symbol);
                 let metadata = language.metadata(symbol);
-                let (is_alias, is_token) = (number >= own, number < tokens);
-                let fit = |kind: &&&NodeKind| {
-                    let as_named = kind.is_named() == metadata.named;
-                    let as_token = is_alias || kind.is_terminal() == is_token;
-                    (as_token, as_named, std::cmp::Reverse(kind.symbol_id.0))
+                let kind = |name: &str, visible, named| NodeKind {
+                    symbol_id: SymbolId(0),
+                    name: name.to_owned(),
+                    is_visible: visible,
+                    is_named: visible && named,
+                    is_supertype: metadata.supertype,
+                    is_terminal: number < tokens,
+                    is_extra: false,
                 };
-                let known = by_name
-                    .get(name)
-                    .and_then(|kinds| kinds.iter().max_by_key(fit));
-                let kind = known.map_or_else(
-                    || {
-                        let kind = NodeKind {
-                            symbol_id: SymbolId(next as u16),
-                            name: name.to_owned(),
-                            is_visible: metadata.visible,
-                            is_named: metadata.visible && metadata.named,
-                            is_supertype: metadata.supertype,
-                            is_terminal: is_token,
-                            is_extra: false,
-                        };
-                        next += 1;
-                        added.push(kind.clone());
-                        kind
-                    },
-                    |kind| (**kind).clone(),
+                let shown = kind(
+                    view::name_of(language, symbol),
+                    metadata.visible,
+                    metadata.named,
                 );
+                let rule = (names.next_if(|entry| entry.0 == symbol)).map(|&(_, name, named)| {
+                    let visible = metadata.visible && !name.starts_with('_');
+                    kinds.find(kind(name, visible, named), false)
+                });
+                let is_alias = number >= own || rule.is_some() && metadata.visible;
+                let shown = match &rule {
+                    Some(rule) if !is_alias => rule.clone(),
+                    _ => kinds.find(shown, is_alias),
+                };
+                let rule = rule.unwrap_or_else(|| shown.clone());
                 SymbolFacts {
-                    id: kind.symbol_id,
-                    named: kind.is_named,
-                    visible: kind.is_visible,
-                    terminal: kind.is_terminal,
-                    supertype: kind.is_supertype,
+                    id: rule.symbol_id,
+                    shown: shown.symbol_id,
+                    aliased: is_alias,
+                    named: metadata.visible && metadata.named,
+                    visible: metadata.visible,
+                    terminal: rule.is_terminal,
+                    supertype: rule.is_supertype,
                 }
             })
             .collect();
+        let mut added = kinds.added;
         added.push(NodeKind {
             symbol_id: ERROR_ID,
             name: "ERROR".to_owned(),
@@ -117,6 +192,7 @@ impl EngineSymbols {
             })
             .collect();
         Self {
+            link,
             symbols,
             fields,
             added,
@@ -125,16 +201,10 @@ impl EngineSymbols {
 
     /// What callers see of a node.
     fn shown(&self, node: Node<'_>) -> SymbolFacts {
-        if node.alias() == 0 {
-            return self.facts(node.symbol());
-        }
-        let facts = self.facts(node.alias());
-        // An alias shows a node even under the name of a hidden rule.
-        SymbolFacts {
-            named: facts.named || !facts.visible,
-            visible: true,
-            ..facts
-        }
+        self.facts(match node.alias() {
+            0 => node.symbol(),
+            alias => alias,
+        })
     }
 
     fn facts(&self, symbol: TSSymbol) -> SymbolFacts {
@@ -142,10 +212,85 @@ impl EngineSymbols {
     }
 }
 
+impl AdzeDocument {
+    /// A document for a tree of `adze-engine`.
+    pub(crate) fn from_engine(
+        source: String,
+        tree: EngineTree,
+        runtime: DocumentRuntime<'_>,
+    ) -> Self {
+        let build = || {
+            let mut language = Self::language_metadata(&runtime);
+            language.symbols.extend(tree.symbols.added.iter().cloned());
+            language
+        };
+        let language = match runtime.shared_metadata {
+            Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
+            None => Arc::new(build()),
+        };
+        let metadata = ParseMetadata::new(tree.mistake_count());
+        Self {
+            snapshot: Arc::new(DocumentSnapshot {
+                source,
+                projection: Projection::default(),
+                #[cfg(feature = "ts-compat")]
+                shown: OnceLock::new(),
+                syntax: Syntax::engine(tree),
+                language,
+                diagnostics: OnceLock::new(),
+                #[cfg(feature = "glr")]
+                streaming_rejection: None,
+                ambiguities: Vec::new(),
+                #[cfg(feature = "glr")]
+                later_ambiguities: None,
+            }),
+            metadata,
+            pure_language: runtime.pure_language,
+            parser: None,
+        }
+    }
+
+    /// The document for the text after `edits`, if this one has an engine tree.
+    /// The edits come from the end of the text to its start.
+    pub(super) fn reparse_engine(&self, source: &str, edits: &[TSInputEdit]) -> Option<Self> {
+        let old = self.engine()?;
+        let edited = old.tree.edited(edits);
+        let tree = EngineTree::parse(source, old.symbols, Some(&edited))?;
+        let mut metadata = ParseMetadata::new(tree.mistake_count());
+        metadata.incremental_requested = true;
+        metadata.incremental_used = true;
+        let snapshot = &self.snapshot;
+        let document = Self {
+            snapshot: Arc::new(DocumentSnapshot {
+                source: source.to_owned(),
+                projection: Projection::default(),
+                #[cfg(feature = "ts-compat")]
+                shown: OnceLock::new(),
+                syntax: Syntax::engine(tree),
+                language: snapshot.language.clone(),
+                diagnostics: OnceLock::new(),
+                #[cfg(feature = "glr")]
+                streaming_rejection: None,
+                ambiguities: Vec::new(),
+                #[cfg(feature = "glr")]
+                later_ambiguities: None,
+            }),
+            metadata,
+            pure_language: self.pure_language,
+            parser: self.parser,
+        };
+        #[cfg(feature = "glr")]
+        if let Some(later) = &snapshot.later_ambiguities {
+            return Some(document.with_later_ambiguities(later.search));
+        }
+        Some(document)
+    }
+}
+
 /// An engine tree with the numbers of its document.
 #[derive(Clone)]
 pub(crate) struct EngineTree {
-    pub(super) tree: std::sync::Arc<Tree>,
+    pub(super) tree: Arc<Tree>,
     pub(super) symbols: &'static EngineSymbols,
 }
 
@@ -163,11 +308,18 @@ fn point(point: TSPoint) -> DocumentPoint {
 }
 
 impl EngineTree {
-    pub(crate) fn new(tree: Tree, symbols: &'static EngineSymbols) -> Self {
-        Self {
-            tree: std::sync::Arc::new(tree),
+    /// Parse a text that fits the engine's numbers. `old` is the tree of an
+    /// earlier text with its edits.
+    pub(crate) fn parse(
+        text: &str,
+        symbols: &'static EngineSymbols,
+        old: Option<&Tree>,
+    ) -> Option<Self> {
+        let tree = view::parse(symbols.link.language(), text, old)?;
+        Some(Self {
+            tree: Arc::new(tree),
             symbols,
-        }
+        })
     }
 
     pub(super) fn mistake_count(&self) -> usize {
@@ -200,26 +352,36 @@ impl EngineTree {
     /// What a record of the node says, apart from its edges.
     pub(super) fn record(&self, node: Node<'_>, edges: EdgeRange) -> NodeRecord {
         let shown = self.symbols.shown(node);
+        let own = self.symbols.facts(node.symbol());
         NodeRecord {
-            visible_id: shown.id,
-            grammar_id: self.symbols.facts(node.symbol()).id,
+            visible_id: shown.shown,
+            grammar_id: own.id,
             byte_range: node.start_byte()..node.end_byte(),
-            point_range: PointRange {
-                start: point(node.start_point()),
-                end: point(node.end_point()),
-            },
+            point_range: Self::points(node),
             edge_range: edges,
-            alias_symbol_id: (node.alias() != 0).then_some(shown.id),
-            flags: NodeFlags {
-                named: shown.named,
-                visible: shown.visible,
-                extra: node.is_extra(),
-                terminal: shown.terminal,
-                supertype: shown.supertype,
-                error: node.is_error(),
-                missing: node.is_missing(),
-                has_error: node.has_error(),
-            },
+            alias_symbol_id: shown.aliased.then_some(shown.shown),
+            flags: self.flags(node),
+        }
+    }
+
+    pub(super) fn flags(&self, node: Node<'_>) -> NodeFlags {
+        let shown = self.symbols.shown(node);
+        NodeFlags {
+            named: shown.named,
+            visible: shown.visible,
+            extra: node.is_extra(),
+            terminal: shown.terminal,
+            supertype: shown.supertype,
+            error: node.is_error(),
+            missing: node.is_missing(),
+            has_error: node.has_error(),
+        }
+    }
+
+    pub(super) fn points(node: Node<'_>) -> PointRange {
+        PointRange {
+            start: point(node.start_point()),
+            end: point(node.end_point()),
         }
     }
 

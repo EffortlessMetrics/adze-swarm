@@ -101,7 +101,10 @@ impl Tree {
                 let (parent, height) = (*parent, *height);
                 open.pop();
                 stack.truncate(height);
-                push(language, &mut stack, parent);
+                // No state changes for an extra.
+                if !parent.is_extra() {
+                    push(language, &mut stack, parent);
+                }
                 continue;
             };
             if child.is_error() {
@@ -109,11 +112,9 @@ impl Tree {
             } else if child.is_missing() {
                 found.push(describe(language, &mut stack, child));
                 push(language, &mut stack, child);
-            } else if child.is_extra() {
-                // No state changes for it.
             } else if child.has_error() && !child.is_token() {
                 open.push((child, Level::new(child, 0), stack.len()));
-            } else {
+            } else if !child.is_extra() {
                 push(language, &mut stack, child);
             }
         }

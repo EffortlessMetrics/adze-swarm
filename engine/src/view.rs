@@ -16,6 +16,7 @@ use crate::subtree::{Subtree, flag};
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ptr::{NonNull, null};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, PoisonError, RwLock};
 
 mod mistakes;
@@ -57,6 +58,10 @@ impl Shape {
 /// Lists longer than this are kept once somebody asks for a child by number.
 const LONG: usize = 16;
 
+/// How often searches can go through a whole tree, see
+/// [`Tree::is_searched_through`]. The way to a node in a usual text is shorter.
+const SEARCHES: usize = 64;
+
 /// The name of a symbol, or nothing if the language has no such symbol.
 #[must_use]
 pub fn name_of(language: Lang, symbol: TSSymbol) -> &'static str {
@@ -77,6 +82,8 @@ pub struct Tree {
     tree: TSTree,
     /// The children of nodes with many of them.
     lists: RwLock<HashMap<(usize, Shape), List>>,
+    /// How many nodes searches for a parent have looked at.
+    searched: AtomicUsize,
 }
 
 /// Where the children of one node are.
@@ -129,6 +136,7 @@ impl Tree {
         Self {
             tree,
             lists: RwLock::default(),
+            searched: AtomicUsize::new(0),
         }
     }
 
@@ -159,6 +167,14 @@ impl Tree {
             alias: 0,
             field: 0,
         }
+    }
+
+    /// Whether searches for parents and siblings have looked at far more nodes
+    /// than the tree has. Then another way to them pays.
+    #[must_use]
+    pub fn is_searched_through(&self) -> bool {
+        let nodes = self.tree.root.visible_descendant_count() as usize;
+        self.searched.load(Relaxed) / SEARCHES > nodes + 1024
     }
 
     fn list<'t>(&'t self, node: Node<'t>, shape: Shape) -> List {
@@ -398,12 +414,21 @@ impl<'t> Node<'t> {
         })
     }
 
+    /// The number of a child.
+    #[must_use]
+    pub fn index_of(self, shape: Shape, child: Self) -> Option<usize> {
+        let index = self.children(shape).position(|other| other == child)?;
+        self.tree.searched.fetch_add(index, Relaxed);
+        Some(index)
+    }
+
     /// The way from the root to this node.
     #[must_use]
     pub fn path(self, shape: Shape) -> Cursor<'t> {
         let root = self.tree.root();
         let mut path = vec![Step::new(root, 0, 0)];
         let mut resume = Level::new(root, 0);
+        let mut looked = 0;
         // A node has all nodes below it in its range. Two neighbours can both
         // touch an empty node, so the way can also be behind the second one.
         loop {
@@ -412,11 +437,13 @@ impl<'t> Node<'t> {
             }
             let found = loop {
                 let index = (resume.index, resume.structural);
+                looked += 1;
                 match resume.next() {
                     Some(child) if child.start.bytes > self.start.bytes => break None,
                     Some(child) if child == self => {
                         // The names depend on the shape.
                         path.push(Step::new(child, index.0, index.1));
+                        self.tree.searched.fetch_add(looked, Relaxed);
                         return Cursor { shape, path };
                     }
                     Some(child) if child.end().bytes >= self.end().bytes && !child.is_token() => {
@@ -432,7 +459,9 @@ impl<'t> Node<'t> {
             } else {
                 let Some(step) = path.pop() else { break };
                 let Some(parent) = path.last() else { break };
-                resume = Level::new(parent.node, parent.node.label(shape));
+                let is_root = path.len() == 1;
+                let label = if is_root { 0 } else { parent.node.label(shape) };
+                resume = Level::new(parent.node, label);
                 // Steps lead back only for nodes without text.
                 while resume.next().is_some_and(|child| child != step.node) {}
             }
@@ -633,6 +662,12 @@ impl<'t> Cursor<'t> {
     #[must_use]
     pub fn node(&self) -> Node<'t> {
         self.path[self.path.len() - 1].node
+    }
+
+    /// The node where the cursor started.
+    #[must_use]
+    pub fn start(&self) -> Node<'t> {
+        self.path[0].node
     }
 
     /// Whether this is the node where the cursor started.

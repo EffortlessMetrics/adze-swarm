@@ -9,12 +9,16 @@ mod decoded_language;
 #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
 #[doc(hidden)]
 pub mod engine_observation;
+#[cfg(feature = "pure-rust")]
+pub use crate::document::engine_tree::EngineLink;
 /// The engine that parsers of imported grammars run on.
 #[cfg(feature = "pure-rust")]
 #[doc(hidden)]
 pub use adze_engine as engine;
 #[doc(hidden)]
 pub mod extraction;
+#[cfg(feature = "pure-rust")]
+mod tree_engine;
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
 use crate::document::IndexedSource;
@@ -556,7 +560,7 @@ fn parse_with_decoded_table<T: Extract<T>>(
     legacy_wrapper: bool,
 ) -> Result<T, Vec<crate::errors::ParseError>> {
     match selected(decoded.dispatch) {
-        EngineDispatch::TreeEngine => parse_with_tree_engine(input, lang, decoded),
+        EngineDispatch::TreeEngine => tree_engine::parse(input, lang, decoded),
         EngineDispatch::DeterministicLr => {
             parse_with_pure_parser::<T>(input, || lang, legacy_wrapper)
         }
@@ -837,7 +841,7 @@ fn parse_document_with_decoded_table(
     let dispatch = selected(decoded.dispatch);
     let parse_table = &decoded.table;
     if dispatch == EngineDispatch::TreeEngine {
-        return parse_document_with_tree_engine(input, lang, grammar_name, decoded, field_schema);
+        return tree_engine::parse_document(input, lang, grammar_name, decoded, field_schema);
     }
     #[cfg(not(feature = "glr"))]
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
@@ -1002,120 +1006,6 @@ fn parse_document_with_true_glr_runtime(
         Some(later) => document.with_later_ambiguities(later),
         None => document,
     })
-}
-
-#[cfg(feature = "pure-rust")]
-fn parse_with_tree_engine<T: Extract<T>>(
-    input: &str,
-    lang: &'static crate::pure_parser::TSLanguage,
-    decoded: &'static decoded_language::DecodedLanguage,
-) -> Result<T, Vec<crate::errors::ParseError>> {
-    let schema = crate::document::DocumentFieldSchema::Unavailable;
-    parse_document_with_tree_engine(input, lang, "", decoded, schema)?.ast()
-}
-
-#[cfg(feature = "pure-rust")]
-fn parse_document_with_tree_engine(
-    input: &str,
-    lang: &'static crate::pure_parser::TSLanguage,
-    grammar_name: &str,
-    decoded: &'static decoded_language::DecodedLanguage,
-    field_schema: crate::document::DocumentFieldSchema,
-) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    use crate::errors::{ParseError, ParseErrorReason};
-    let refuse = |message: &str| {
-        vec![ParseError {
-            reason: ParseErrorReason::UnexpectedToken(message.to_owned()),
-            start: 0,
-            end: 0,
-            expected: Vec::new(),
-        }]
-    };
-    let (Some(language), Some(symbols)) = (lang.engine(), &decoded.engine) else {
-        return Err(refuse("the language has no tables for its engine"));
-    };
-    #[cfg(feature = "glr")]
-    if let Some(refused) = beyond_ambiguity_limit(input, lang, grammar_name, field_schema, decoded)
-    {
-        return Ok(refused);
-    }
-    let tree = adze_engine::view::parse(language, input, None)
-        .ok_or_else(|| refuse("the text is longer than 4 GiB"))?;
-    let document = crate::document::AdzeDocument::from_engine(
-        input.to_owned(),
-        crate::document::EngineTree::new(tree, symbols),
-        crate::document::DocumentRuntime {
-            language_name: grammar_name,
-            grammar: &decoded.table.grammar,
-            parse_table: &decoded.table,
-            field_schema,
-            pure_language: Some(lang),
-            shared_metadata: Some(&decoded.metadata),
-        },
-    );
-    #[cfg(feature = "glr")]
-    let document = document.with_later_ambiguities(LaterAmbiguities {
-        language: lang,
-        decoded,
-        selected: None,
-    });
-    Ok(document)
-}
-
-/// The engine follows few readings at a time and has no use for a limit. But a
-/// caller who sets one wants text with more readings refused, so count them.
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn beyond_ambiguity_limit(
-    input: &str,
-    lang: &'static crate::pure_parser::TSLanguage,
-    grammar_name: &str,
-    field_schema: crate::document::DocumentFieldSchema,
-    decoded: &'static decoded_language::DecodedLanguage,
-) -> Option<crate::document::AdzeDocument> {
-    use crate::errors::ParseErrorReason;
-    if crate::ambiguity_budget::ambiguity_limit() == usize::MAX {
-        return None;
-    }
-    let (dispatch, execution) = decoded.ambiguity_search()?;
-    let failures = crate::glr_streaming_runtime::parse_dispatched_glr(
-        input,
-        lang,
-        execution,
-        dispatch,
-        crate::glr_streaming_runtime::Ambiguities::Skip,
-    )
-    .err()?;
-    let Some(ParseErrorReason::GlrStackLimit { limit }) =
-        failures.last().map(|failure| &failure.error.reason)
-    else {
-        return None;
-    };
-    let limit = crate::document::StreamingRejection::StackLimit(*limit);
-    let indexed = IndexedSource::new(input);
-    let diagnostics = failures
-        .into_iter()
-        .map(|failure| {
-            let message = failure.error.to_string();
-            streaming_diagnostic(&indexed, failure, message)
-        })
-        .collect();
-    let tables = GlrTables {
-        grammar: &decoded.table.grammar,
-        parse_table: &decoded.table,
-        execution,
-        shared_metadata: Some(&decoded.metadata),
-    };
-    Some(
-        glr_failure_document(
-            &indexed,
-            lang,
-            grammar_name,
-            field_schema,
-            tables,
-            diagnostics,
-        )
-        .with_streaming_rejection(limit),
-    )
 }
 
 /// How to find the other readings of a document whose parse followed only

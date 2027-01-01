@@ -31,6 +31,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+use crate::document::engine_tree::EngineLink;
 use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
@@ -241,21 +242,21 @@ const COUNTED: u8 = 8;
 #[cfg(feature = "glr")]
 const FOLLOWED: u8 = 16;
 
-/// Bit of [`TSRule::_pad`] in a parser that `adze-engine` runs. The engine's
-/// language comes behind the last name in `symbol_names`.
+/// Bit of [`TSRule::_pad`] in a parser that `adze-engine` runs. The pointer
+/// behind the last name in `symbol_names` leads to an [`EngineLink`].
 const ENGINE: u8 = 32;
 
 impl TSLanguage {
     /// The language for `adze-engine`, if that runs this parser.
-    pub(crate) fn engine(&self) -> Option<adze_engine::language::Lang> {
+    pub(crate) fn engine(&self) -> Option<&'static EngineLink> {
         if !self.is_imported() || !self.has_rule_bit(0, ENGINE) {
             return None;
         }
         // SAFETY: the bit says that the generator put a pointer there, and that
-        // it leads to a constant language.
+        // it leads to a constant.
         unsafe {
-            let language = *self.symbol_names.add(self.symbol_count as usize);
-            Some(adze_engine::language::Lang::new(language.cast()))
+            let link = *self.symbol_names.add(self.symbol_count as usize);
+            Some(&*link.cast::<EngineLink>())
         }
     }
 

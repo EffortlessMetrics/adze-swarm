@@ -28,7 +28,7 @@ pub(super) struct BuildPipeline {
     /// Precedence of each step, when the grammar declares it.
     steps: Option<StepPrecedences>,
     /// The `grammar.json` text of an imported grammar.
-    document: Option<String>,
+    origin: Option<crate::grammar_js::Origin>,
     /// Tokens that Tree-sitter and Adze would tell apart in different ways.
     interrupted: Vec<(SymbolId, SymbolId)>,
     openings: Vec<(SymbolId, SymbolId)>,
@@ -142,7 +142,7 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             steps: None,
-            document: None,
+            origin: None,
             interrupted: Vec::new(),
             openings: Vec::new(),
             nullable: Vec::new(),
@@ -166,7 +166,7 @@ impl BuildPipeline {
     ) -> Result<Self> {
         let mut pipeline = Self::new(flat.grammar, options)?;
         pipeline.steps = Some(flat.steps);
-        pipeline.document = Some(flat.document);
+        pipeline.origin = Some(flat.origin);
         pipeline.interrupted = flat.interrupted;
         pipeline.openings = flat.openings;
         pipeline.nullable = flat.nullable;
@@ -370,11 +370,11 @@ impl BuildPipeline {
     /// grammar that Tree-sitter would not accept runs on Adze's own tables, and
     /// so does one whose scanner is not in C.
     fn engine_module(&self) -> Option<String> {
-        let document = self.document.as_deref()?;
+        let origin = self.origin.as_ref()?;
         if !self.grammar.externals.is_empty() && self.c_scanner.is_none() {
             return None;
         }
-        match super::engine_module::write(document) {
+        match super::engine_module::write(origin) {
             Ok(module) => Some(module),
             Err(error) => {
                 super::engine_module::warn(&self.grammar_name, &error);
