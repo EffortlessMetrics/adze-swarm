@@ -188,35 +188,37 @@ static PARSE_ACTIONS: [TSParseActionEntry; 96] = [
     list(1, true),
     shift(13),
 ];
+#[allow(clippy::manual_c_str_literals, reason = "edition 2018 has no others")]
 static SYMBOL_NAMES: Shared<[*const c_char; 25]> = Shared([
-    c"end".as_ptr(),
-    c"{".as_ptr(),
-    c",".as_ptr(),
-    c"}".as_ptr(),
-    c":".as_ptr(),
-    c"[".as_ptr(),
-    c"]".as_ptr(),
-    c"\"".as_ptr(),
-    c"string_content".as_ptr(),
-    c"escape_sequence".as_ptr(),
-    c"number".as_ptr(),
-    c"true".as_ptr(),
-    c"false".as_ptr(),
-    c"null".as_ptr(),
-    c"comment".as_ptr(),
-    c"document".as_ptr(),
-    c"_value".as_ptr(),
-    c"object".as_ptr(),
-    c"pair".as_ptr(),
-    c"array".as_ptr(),
-    c"string".as_ptr(),
-    c"_string_content".as_ptr(),
-    c"document_repeat1".as_ptr(),
-    c"object_repeat1".as_ptr(),
-    c"array_repeat1".as_ptr(),
+    b"end\0".as_ptr().cast(),
+    b"{\0".as_ptr().cast(),
+    b",\0".as_ptr().cast(),
+    b"}\0".as_ptr().cast(),
+    b":\0".as_ptr().cast(),
+    b"[\0".as_ptr().cast(),
+    b"]\0".as_ptr().cast(),
+    b"\"\0".as_ptr().cast(),
+    b"string_content\0".as_ptr().cast(),
+    b"escape_sequence\0".as_ptr().cast(),
+    b"number\0".as_ptr().cast(),
+    b"true\0".as_ptr().cast(),
+    b"false\0".as_ptr().cast(),
+    b"null\0".as_ptr().cast(),
+    b"comment\0".as_ptr().cast(),
+    b"document\0".as_ptr().cast(),
+    b"_value\0".as_ptr().cast(),
+    b"object\0".as_ptr().cast(),
+    b"pair\0".as_ptr().cast(),
+    b"array\0".as_ptr().cast(),
+    b"string\0".as_ptr().cast(),
+    b"_string_content\0".as_ptr().cast(),
+    b"document_repeat1\0".as_ptr().cast(),
+    b"object_repeat1\0".as_ptr().cast(),
+    b"array_repeat1\0".as_ptr().cast(),
 ]);
+#[allow(clippy::manual_c_str_literals, reason = "edition 2018 has no others")]
 static FIELD_NAMES: Shared<[*const c_char; 3]> =
-    Shared([null(), c"key".as_ptr(), c"value".as_ptr()]);
+    Shared([null(), b"key\0".as_ptr().cast(), b"value\0".as_ptr().cast()]);
 static FIELD_MAP_SLICES: [TSMapSlice; 2] = [
     TSMapSlice {
         index: 0,
@@ -2238,6 +2240,7 @@ unsafe extern "C" fn lex(lexer: *mut TSLexer, state: TSStateId) -> bool {
 }
 
 /// The language with the tables of its lexers.
+#[allow(clippy::manual_c_str_literals, reason = "edition 2018 has no others")]
 pub static LANGUAGE: Shared<GeneratedLanguage> = Shared(GeneratedLanguage {
     language: TSLanguage {
         abi_version: 15,
@@ -2282,7 +2285,7 @@ pub static LANGUAGE: Shared<GeneratedLanguage> = Shared(GeneratedLanguage {
             serialize: None,
             deserialize: None,
         },
-        name: c"json".as_ptr(),
+        name: b"json\0".as_ptr().cast(),
         metadata: TSLanguageMetadata {
             major_version: 0,
             minor_version: 0,

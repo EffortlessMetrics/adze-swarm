@@ -1,9 +1,9 @@
 //! Languages for the engine crate, against the published C parser.
 //!
 //! `engine_language/json.rs` is the output for `tests/grammars/json/grammar.js`,
-//! a copy of the grammar of the `tree-sitter-json` crate. After a change to the
-//! generator, write it again with `ADZE_UPDATE_ENGINE_LANGUAGE=1` and run `rustfmt`
-//! on it.
+//! a copy of the grammar of the `tree-sitter-json` crate. The files beside it are
+//! for grammars of the import test. After a change to the generator, write them
+//! again with `ADZE_UPDATE_ENGINE_LANGUAGE=1` and run `rustfmt` on them.
 #![cfg(feature = "build_parsers")]
 
 use adze_engine::abi::{LexFn, TSLanguage, TSLexMode, TSLexer, TSLexerMode};
@@ -31,24 +31,41 @@ unsafe fn slice<T>(data: *const T, length: usize) -> &'static [T] {
 
 #[test]
 fn the_checked_in_language_is_current() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let json = include_str!("../../tests/grammars/json/grammar.js");
+    is_current(json, "json", &[]);
+    // `engine/parity` reads these with Tree-sitter 0.27.3.
+    let blocks = include_str!("fixtures/upstream_grammar_import/blocks.js");
+    let unnecessary = "unnecessary conflicts:\n  `name`, `callee`";
+    is_current(blocks, "blocks", &[unnecessary]);
+    // The import test makes the same change in its build script.
+    let forked = blocks
+        .replace("name: 'blocks'", "name: 'forked_blocks'")
+        .replace(
+            "choice($.name, $.call)",
+            "choice($.name, $.call, seq($.name, '(', '!', ')'))",
+        );
+    is_current(&forked, "forked_blocks", &[]);
+}
+
+fn is_current(grammar: &str, name: &str, warnings: &[&str]) {
     let directory = tempfile::tempdir().unwrap();
-    let language = build_engine_language(
-        &root.join("../tests/grammars/json/grammar.js"),
-        directory.path(),
-        &RustOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(language.warnings, Vec::<String>::new());
+    let path = directory.path().join("grammar.js");
+    std::fs::write(&path, grammar).unwrap();
+    let options = RustOptions::default();
+    let language = build_engine_language(&path, directory.path(), &options).unwrap();
+    assert_eq!(language.warnings, warnings);
     let source = std::fs::read_to_string(&language.path).unwrap();
-    let expected = root.join("tests/engine_language/json.rs");
+    // The generated module also has to compile in crates of edition 2018.
+    assert!(!source.contains("c\""), "{name} has a C string literal");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected = root.join(format!("tests/engine_language/{name}.rs"));
     if std::env::var_os("ADZE_UPDATE_ENGINE_LANGUAGE").is_some() {
         std::fs::write(&expected, &source).unwrap();
     }
     // Do not print both files.
     assert!(
         without_layout(&source) == without_layout(&std::fs::read_to_string(expected).unwrap()),
-        "the output changed: run this test with ADZE_UPDATE_ENGINE_LANGUAGE=1"
+        "the output for {name} changed: run this test with ADZE_UPDATE_ENGINE_LANGUAGE=1"
     );
 }
 

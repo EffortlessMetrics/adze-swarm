@@ -312,7 +312,7 @@ impl LanguageTables {
         ];
         writeln!(
             out,
-            "/// The language with the tables of its lexers.\n\
+            "/// The language with the tables of its lexers.\n{ALLOW_BYTE_STRINGS}\
              pub static LANGUAGE: Shared<GeneratedLanguage> = Shared(GeneratedLanguage {{\n    \
              language: TSLanguage {{"
         )?;
@@ -360,7 +360,7 @@ impl LanguageTables {
         writeln!(
             out,
             "        }},\n        \
-             name: c\"{}\".as_ptr(),\n        \
+             name: {},\n        \
              metadata: TSLanguageMetadata {{\n            \
              major_version: {major},\n            \
              minor_version: {minor},\n            \
@@ -452,21 +452,27 @@ fn names(out: &mut String, name: &str, names: &[String], has_null: bool) -> fmt:
     let length = names.len() + usize::from(has_null);
     writeln!(
         out,
-        "static {name}: Shared<[*const c_char; {length}]> = Shared(["
+        "{ALLOW_BYTE_STRINGS}static {name}: Shared<[*const c_char; {length}]> = Shared(["
     )?;
     if has_null {
         writeln!(out, "    null(),")?;
     }
     for text in names {
-        writeln!(out, "    c\"{}\".as_ptr(),", c_text(text))?;
+        writeln!(out, "    {},", c_text(text))?;
     }
     writeln!(out, "]);")
 }
 
-/// A name for a C string literal. C ends the string at a NUL.
+/// For what [`c_text`] writes.
+const ALLOW_BYTE_STRINGS: &str = "\
+#[allow(clippy::manual_c_str_literals, reason = \"edition 2018 has no others\")]
+";
+
+/// A pointer to a name for C, which ends it at a NUL. Crates of edition 2018
+/// know no literals for such strings.
 fn c_text(text: &str) -> impl Display {
-    let end = text.split('\0').next().unwrap_or_default();
-    end.escape_default().collect::<String>()
+    let bytes = text.split('\0').next().unwrap_or_default().as_bytes();
+    format!("b\"{}\\0\".as_ptr().cast()", bytes.escape_ascii())
 }
 
 fn slices(slices: &[MapSlice]) -> impl Iterator<Item = String> {
