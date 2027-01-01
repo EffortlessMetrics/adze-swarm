@@ -221,19 +221,26 @@ mod tests {
             // heading must show CR and LF visibly, on a single line.
             let rendered = diagnostic.display_with_source(case.source).to_string();
             let heading = rendered.lines().next().expect("diagnostic heading");
-            // Input that cannot be repaired has its location in the message,
-            // which the heading replaces with the line and column.
+            // Input that cannot be repaired keeps its sentence and its location
+            // in the message. The heading gives the line and column instead.
             let location = format!(
                 " at bytes {}..{}",
                 diagnostic.start_byte, diagnostic.end_byte
             );
             let message = diagnostic.message.trim_end_matches(&location);
-            let mut visible = message.replace('\r', r"\r").replace('\n', r"\n");
-            // A bare `:` would read as part of the sentence, so the heading
-            // renders this list from the structured names.
-            if diagnostic.expected == [":"] {
-                visible = r#"unexpected end of input, expected one of: ":" at "#.to_owned();
-            }
+            let found = diagnostic.found.as_deref().unwrap_or_default();
+            let visible = match message.strip_prefix(found) {
+                // A bare `:` would read as part of the sentence, so the heading
+                // quotes it.
+                _ if diagnostic.expected == [":"] => {
+                    r#"unexpected end of input, expected one of: ":" at "#.to_owned()
+                }
+                Some(rest) if found == "end of input" => {
+                    format!("unexpected end of input{}", rest.replacen(';', ",", 1))
+                }
+                Some(rest) => format!("unexpected token {found:?}{}", rest.replacen(';', ",", 1)),
+                None => message.to_owned(),
+            };
             assert!(
                 !visible.is_empty() && heading.starts_with(&visible),
                 "{} expected {visible:?} in the heading, got {rendered:?}",
@@ -254,7 +261,8 @@ mod tests {
 
             let rendered = first.display_with_source(source).to_string();
             let (heading, excerpt) = rendered.split_once('\n').expect("source excerpt");
-            assert!(heading.starts_with(visible), "{rendered:?}");
+            let found = format!("unexpected token \"{visible}\", expected");
+            assert!(heading.starts_with(&found), "{rendered:?}");
             assert!(heading.contains(&format!("bytes 5..{end}")), "{rendered:?}");
             assert_eq!(excerpt, "if 1:\n     ^");
         }
