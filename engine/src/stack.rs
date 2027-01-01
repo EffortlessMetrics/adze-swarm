@@ -235,6 +235,11 @@ pub(crate) struct Stack {
     /// The stack of the only version, or the common bottom of all versions.
     pub(crate) flat: List<Entry>,
     spare_entries: Vec<Entry>,
+    /// The top of the only version where the whole stack cannot be flat. The first
+    /// entry has the place of the node below.
+    segment: List<Entry>,
+    /// Whether a part from below the segment went into it since the last token.
+    did_extend: bool,
     /// The smallest length that `flat` had since its sums were computed.
     pub(crate) lowest: usize,
     /// The sums for the first entries. The rest is not computed yet.
@@ -304,6 +309,8 @@ impl Stack {
             spare_slices: Vec::new(),
             flat: List::new(base),
             spare_entries: Vec::new(),
+            segment: List::new(base),
+            did_extend: false,
             lowest: 1,
             sums: List::new(Sums::default()),
             flat_nodes: List::new(NONE),
@@ -312,6 +319,7 @@ impl Stack {
             barrier: usize::MAX,
         };
         stack.flat.push(base);
+        stack.segment.push(base);
         stack.sums.push(Sums::default());
         stack.flat_nodes.push(NONE);
         stack.push_base_head();
@@ -494,6 +502,93 @@ impl Stack {
         let top = FLAT | (self.flat.len() as u32 - 1);
         self.heads.at_mut(0).node = top;
         self.index(top, arena);
+    }
+
+    /// The entries on which a flat run works.
+    #[inline(always)]
+    pub(crate) fn entries<const IS_SEGMENT: bool>(&mut self) -> &mut List<Entry> {
+        if IS_SEGMENT {
+            &mut self.segment
+        } else {
+            &mut self.flat
+        }
+    }
+
+    /// Put the next subtrees of the only version into a segment above its node.
+    /// The version must not be used until [`Self::end_segment`].
+    pub(crate) fn begin_segment(&mut self, arena: &mut Arena) {
+        let node = self.heads.at(0).node;
+        self.index(node, arena);
+        self.set_segment_base(node);
+    }
+
+    fn set_segment_base(&mut self, node: u32) {
+        let (end, state) = self.place(node);
+        let base = self.segment.at_mut(0);
+        (base.end, base.state) = (end, state);
+    }
+
+    /// Whether a reduction can take so many subtrees from the segment. If it is
+    /// too short, entries from below go into it, as long as there is only one way
+    /// down.
+    #[inline]
+    pub(crate) fn has_in_segment(&mut self, count: u8, arena: &mut Arena) -> bool {
+        let mut left = u32::from(count);
+        for entry in self.segment.iter().skip(1).rev() {
+            if left == 0 {
+                return true;
+            }
+            left -= u32::from(!entry.is_extra);
+        }
+        left == 0 || self.extend_segment(left, arena)
+    }
+
+    fn extend_segment(&mut self, count: u32, arena: &mut Arena) -> bool {
+        let mut entries = std::mem::take(&mut self.spare_entries);
+        let below = self.linear_entries(0, count, &mut entries, arena);
+        if let Some(below) = below {
+            self.take_entries(0, &entries, arena);
+            self.index(below, arena);
+            self.heads.at_mut(0).node = below;
+            self.set_segment_base(below);
+            self.did_extend = true;
+            self.segment.splice(1..1, entries.drain(..));
+        }
+        self.spare_entries = entries;
+        below.is_some()
+    }
+
+    /// Call this after each token. A merge can have changed the sums of a node
+    /// below, so what stands on it now can have fewer nodes than before. C
+    /// notices that after each token.
+    #[inline]
+    pub(crate) fn note_segment(&mut self) {
+        if std::mem::take(&mut self.did_extend) {
+            self.count_segment();
+        }
+    }
+
+    fn count_segment(&mut self) {
+        let head = self.heads.at(0);
+        if head.node_count_at_last_error > 0 {
+            let trees = self.segment.iter().skip(1).map(|entry| entry.tree);
+            let below = self.nodes.at(self.known_index(head.node)).node_count;
+            let count = trees.fold(below, |sum, tree| sum.wrapping_add(node_count(tree)));
+            let head = self.heads.at_mut(0);
+            head.node_count_at_last_error = head.node_count_at_last_error.min(count);
+        }
+    }
+
+    /// Make nodes of the segment.
+    pub(crate) fn end_segment(&mut self) {
+        let mut node = self.heads.at(0).node;
+        for index in 1..self.segment.len() {
+            let entry = *self.segment.at(index);
+            node = self.new_node(node, entry.tree, entry.end, false, entry.state);
+            self.nodes.at_mut(node as usize).first.is_rival = entry.is_rival;
+        }
+        self.heads.at_mut(0).node = node;
+        self.segment.truncate(1);
     }
 
     /// An empty vector, with memory if possible.
@@ -1409,8 +1504,8 @@ impl Stack {
             return self.has_flat_advanced(last_count);
         }
         let mut index = self.index(number, arena);
-        if self.nodes.at(index).error_cost == 0 {
-            return true;
+        if let Some(has_advanced) = self.has_segment_advanced(index, last_count) {
+            return has_advanced;
         }
         loop {
             let node = self.nodes.at(index);
@@ -1426,6 +1521,29 @@ impl Stack {
             }
             index = self.index(node.first.node, arena);
         }
+    }
+
+    /// The same for the segment above the node, which can be empty. None if what
+    /// is below decides.
+    fn has_segment_advanced(&self, index: usize, last_count: u32) -> Option<bool> {
+        let below = self.nodes.at(index);
+        let trees = || self.segment.iter().skip(1).map(|entry| entry.tree);
+        let costs = trees().map(Subtree::error_cost);
+        if costs.fold(below.error_cost, u32::wrapping_add) == 0 {
+            return Some(true);
+        }
+        let counts = trees().map(node_count);
+        let mut count = counts.fold(below.node_count, u32::wrapping_add);
+        for tree in trees().rev() {
+            if tree.total_bytes() > 0 {
+                return Some(true);
+            }
+            if count <= last_count || tree.error_cost() != 0 {
+                return Some(false);
+            }
+            count = count.wrapping_sub(node_count(tree));
+        }
+        None
     }
 
     /// The same while the stack is flat.
@@ -1645,6 +1763,55 @@ mod tests {
         assert_eq!(slices.len(), 1);
         assert_eq!(slices[0].subtrees.len(), 1000);
         assert!(stack.nodes.len() < 10);
+    }
+
+    /// Two ways lead to the top, and nodes stand on it. A segment above them
+    /// takes what it needs, but nothing that has two ways down.
+    #[test]
+    fn a_segment_ends_where_there_are_two_ways_down() {
+        let arena = &mut Arena::default();
+        let mut stack = two_versions(arena);
+        for version in [0, 1] {
+            let tree = leaf(arena, 3 + version as u16);
+            stack.push(version, tree, false, 7);
+        }
+        assert!(stack.merge(0, 1, arena));
+        for state in [8, 9] {
+            let tree = leaf(arena, 3);
+            stack.push(0, tree, false, state);
+        }
+        let count = stack.node_count_since_error(0);
+        assert!(!stack.flatten(arena));
+
+        stack.begin_segment(arena);
+        assert!(stack.has_in_segment(1, arena));
+        let states: Vec<_> = stack.segment.iter().map(|entry| entry.state).collect();
+        assert_eq!(states, [8, 9]);
+        let tree = leaf(arena, 5);
+        stack.segment.push(Entry {
+            tree,
+            end: Length::new(5, 0, 5),
+            state: 10,
+            is_extra: false,
+            is_pending: false,
+            is_rival: true,
+        });
+        assert!(stack.has_in_segment(3, arena));
+        assert!(!stack.has_in_segment(4, arena));
+        assert!(stack.has_advanced_since_error(0, arena));
+        stack.end_segment();
+
+        assert_eq!(stack.segment.len(), 1);
+        assert_eq!((stack.state(0), stack.position(0).bytes), (10, 5));
+        assert_eq!(stack.node_count_since_error(0), count + 1);
+        let slices = stack.pop_count(0, 4, arena);
+        assert_eq!(slices.len(), 2);
+        for slice in &slices {
+            for tree in &slice.subtrees {
+                tree.release(arena);
+            }
+        }
+        stack.clear(arena);
     }
 
     /// A reduction whose result goes into another version leaves a halted
