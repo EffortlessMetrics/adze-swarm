@@ -34,7 +34,7 @@ cargo run --locked -p adze-cli -- test ../my-grammar
 This page describes the checkout, which may be newer than the release. To use the
 release, run `cargo install adze-cli --version 0.10.0 --locked`. The
 [crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
-covers Linux.
+covers Linux x86_64. Windows and macOS were not tested.
 
 ## Global Options
 

@@ -24,6 +24,7 @@ use crate::pure_rust_builder::ScannerBuild;
 use c_backend::prepare_c;
 #[cfg(feature = "build_parsers")]
 use pure_rust::run_pure_rust_builder;
+pub(crate) use pure_rust::uses_glr;
 #[cfg(feature = "build_parsers")]
 pub(crate) use sysroot::write_wasm_sysroot_if_needed;
 
