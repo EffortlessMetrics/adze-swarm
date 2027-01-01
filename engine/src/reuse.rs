@@ -63,17 +63,6 @@ impl ReusableNode {
         }
     }
 
-    /// The node that [`Self::advance`] would go to.
-    pub(crate) fn next(&self) -> Subtree {
-        for pair in self.stack.windows(2).rev() {
-            let index = pair[1].child_index as usize + 1;
-            if let Some(&tree) = pair[0].tree.children().get(index) {
-                return tree;
-            }
-        }
-        Subtree::NULL
-    }
-
     /// `reusable_node_descend`.
     pub(crate) fn descend(&mut self) -> bool {
         let Some(last) = self.stack.last() else {
