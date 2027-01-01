@@ -100,6 +100,8 @@ impl ParseOutcome {
 /// `AdzeDocument` owns the source text and the parser's selected concrete
 /// syntax tree. Additional views should project from this document instead of
 /// reparsing or constructing a separate parse truth.
+///
+/// Threads can share a document or move it. A clone shares the content.
 #[derive(Clone, Debug)]
 pub struct AdzeDocument {
     snapshot: Arc<DocumentSnapshot>,

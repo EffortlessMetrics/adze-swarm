@@ -14,6 +14,10 @@ Changes for the release after 0.10.0.
   unchanged, and a limit set inside another one can only lower it.
   `Driver::lower_shared_link_limit` in `adze-glr-core` does the same for direct
   users of the driver (#879).
+- `ts_compat::Parser` can move to another thread, as Tree-sitter's parser can.
+  `adze::parser_v4::Parser` can too. The new section [Parsing from several
+  threads](./docs/reference/api.md#parsing-from-several-threads) says which
+  values threads can share and what a scanner must do (#879).
 - `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
   a leaf with the same pattern makes the parser refuse valid input. The warning
   names both leaves and the optional part, and shows how to write the two forms
