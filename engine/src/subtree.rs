@@ -174,7 +174,7 @@ impl ScannerState {
             data.as_mut_ptr()
         } else {
             let block = arena.alloc(bytes.len().div_ceil(8));
-            data[0] = block as u64;
+            data = [block as u64, 0];
             block
         };
         // SAFETY: the target has room for the bytes and is not part of them.
@@ -194,7 +194,8 @@ impl ScannerState {
         let start = if length <= SHORT_STATE {
             self.data.as_ptr().cast::<u8>()
         } else {
-            self.data[0] as *const u8
+            let [block, _] = self.data;
+            block as *const u8
         };
         // SAFETY: `new` put `length` bytes there.
         unsafe { std::slice::from_raw_parts(start, length) }
@@ -205,7 +206,7 @@ impl ScannerState {
     fn repeat_depth(&self) -> u32 {
         let mut depth = [0; 4];
         if let 17..=24 = self.length {
-            for (target, byte) in depth.iter_mut().zip(&self.bytes()[16..]) {
+            for (target, byte) in depth.iter_mut().zip(self.bytes().iter().skip(16)) {
                 *target = *byte;
             }
         }
@@ -218,8 +219,9 @@ impl ScannerState {
     pub unsafe fn free(self, arena: &mut Arena) {
         let length = self.length as usize;
         if length > SHORT_STATE {
+            let [block, _] = self.data;
             // SAFETY: `new` made a block of this size.
-            unsafe { arena.free(self.data[0] as *mut u64, length.div_ceil(8)) };
+            unsafe { arena.free(block as *mut u64, length.div_ceil(8)) };
         }
     }
 }
@@ -381,7 +383,10 @@ impl Subtree {
                     break;
                 }
                 header.detail.parent.first_leaf_state = state;
-                place = &raw mut tree.children_mut()[0];
+                let Some(first) = tree.children_mut().first_mut() else {
+                    break;
+                };
+                place = first;
             }
         }
         self
@@ -744,8 +749,11 @@ impl Subtree {
     #[must_use]
     pub fn scanner_state_eq(self, other: Self) -> bool {
         self == other || {
-            let bytes = |tree: Self| tree.scanner_state().map_or(&[][..], ScannerState::bytes);
-            is_same_state(bytes(self), bytes(other))
+            let bytes = |tree: Self| tree.scanner_state().map(ScannerState::bytes);
+            is_same_state(
+                bytes(self).unwrap_or_default(),
+                bytes(other).unwrap_or_default(),
+            )
         }
     }
 

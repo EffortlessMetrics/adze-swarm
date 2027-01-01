@@ -10,7 +10,7 @@ use crate::length::Length;
 use crate::lexer::Lexer;
 use crate::memo::{self, Memo, Probe};
 use crate::reuse::ReusableNode;
-use crate::stack::{ERROR_STATE, Entry, Stack, Version};
+use crate::stack::{ERROR_STATE, Entry, Slice, Stack, Version};
 use crate::subtree::*;
 use crate::tables::Tables;
 use std::ffi::{CStr, c_char, c_void};
@@ -573,7 +573,7 @@ impl TSParser {
     fn check_scanner(&mut self, language: &Tables, token: Subtree) {
         let length = self.serialize_scanner(language);
         let saved = token.scanner_state().map(ScannerState::bytes);
-        if saved == Some(&self.scanner_buffer[..length]) {
+        if saved.is_some() && saved == self.scanner_buffer.get(..length) {
             return;
         }
         // Not each scanner saves the same again. What does a new one do?
@@ -711,8 +711,8 @@ impl TSParser {
                 if found {
                     let length = self.serialize_scanner(language);
                     let old = external_token.scanner_state().map(ScannerState::bytes);
-                    let changed =
-                        !is_same_state(old.unwrap_or_default(), &self.scanner_buffer[..length]);
+                    let new = self.scanner_buffer.get(..length);
+                    let changed = !is_same_state(old.unwrap_or_default(), new.unwrap_or_default());
                     // An empty token that changes nothing would come again and
                     // again.
                     if self.lexer.token_end().bytes <= position.bytes && !changed {
@@ -986,7 +986,8 @@ impl TSParser {
         let arena = self.lexer.hold.get();
         let result = Subtree::new_leaf(arena, leaf, language.metadata(symbol));
         if let Some((length, changed)) = external {
-            let scanner = ScannerState::new(arena, &self.scanner_buffer[..length]);
+            let bytes = self.scanner_buffer.get(..length);
+            let scanner = ScannerState::new(arena, bytes.unwrap_or_default());
             // SAFETY: a token of the scanner is never inline. This one is new.
             unsafe {
                 result.header_mut().detail = Detail { scanner };
@@ -1193,7 +1194,7 @@ impl TSParser {
             return false;
         };
         // A stretch of a repetition joins the one before it.
-        if self.edge[0].is_join
+        if (self.edge.first()).is_some_and(|node| node.is_join)
             && is_stretch(language, before, node.symbol())
             && let Some(other) = (self.stack).linear_entries(version, 2, &mut self.entries, arena)
         {
@@ -1202,11 +1203,11 @@ impl TSParser {
         self.stack.take_entries(version, &self.entries, arena);
         let mut parts = std::mem::take(&mut self.parts);
         let index = (self.entries.iter().rposition(|entry| !entry.is_extra)).unwrap_or(0);
-        parts.extend_from_slice(&self.entries[..index]);
-        for level in &self.edge[..=last] {
+        parts.extend(self.entries.iter().take(index));
+        for (number, level) in self.edge.iter().take(last + 1).enumerate() {
             let children = level.tree.children();
-            let end = children.len() - usize::from(!std::ptr::eq(level, &self.edge[last]));
-            for (place, &child) in children[..end].iter().enumerate() {
+            let end = children.len() - usize::from(number != last);
+            for (place, &child) in children.iter().take(end).enumerate() {
                 child.retain(arena);
                 let (position, state) = (parts.last())
                     .map_or_else(|| self.stack.place(below), |part| (part.end, part.state));
@@ -1231,12 +1232,16 @@ impl TSParser {
                 if place > 0 || !level.is_join {
                     continue;
                 }
-                let first = (parts[..parts.len() - 1].iter()).rposition(|part| !part.is_extra);
-                if let Some(first) = first {
-                    let start = (parts[..first].last())
+                let first = (parts.split_last())
+                    .and_then(|(_, others)| others.iter().rposition(|part| !part.is_extra));
+                if let Some(first) = first
+                    && let Some((others, stretch)) = parts.split_at_checked(first)
+                    && let Some(left) = stretch.first()
+                {
+                    let start = (others.last())
                         .map_or_else(|| self.stack.place(below), |part| (part.end, part.state));
                     let symbol = level.tree.symbol();
-                    if !is_stretch(language, (parts[first].tree.symbol(), start.1), symbol) {
+                    if !is_stretch(language, (left.tree.symbol(), start.1), symbol) {
                         continue;
                     }
                     let action = ReduceAction {
@@ -1247,15 +1252,8 @@ impl TSParser {
                         production_id: level.tree.production_id(),
                     };
                     let repetition = Fragile::Repetition;
-                    let joined = new_parent(
-                        language,
-                        arena,
-                        action,
-                        &parts[first..],
-                        start,
-                        repetition,
-                        false,
-                    );
+                    let joined =
+                        new_parent(language, arena, action, stretch, start, repetition, false);
                     parts.truncate(first);
                     parts.push(joined);
                 }
@@ -1267,11 +1265,7 @@ impl TSParser {
             symbol_name(language, node.symbol())
         );
         let state = parts.last().map_or(state, |part| part.state);
-        parts.extend(
-            self.entries[index + 1..]
-                .iter()
-                .map(|&extra| Entry { state, ..extra }),
-        );
+        parts.extend((self.entries.iter().skip(index + 1)).map(|&extra| Entry { state, ..extra }));
         let arena = self.lexer.hold.get();
         node.release(arena);
         self.stack.put_node(version, below, &parts, version, arena);
@@ -1575,7 +1569,7 @@ impl TSParser {
             language,
             arena,
             action,
-            &entries[..end],
+            entries.get(..end).unwrap_or_default(),
             self.stack.place(below),
             fragile,
             lookahead.is_null(),
@@ -1583,15 +1577,14 @@ impl TSParser {
         let next_state = parent.state;
         // Extras on top stay on the stack.
         let first = end.saturating_sub(1);
-        if end == 0 {
-            entries.insert(0, parent);
-        } else {
-            entries[first] = parent;
+        match entries.get_mut(first) {
+            Some(last) if end > 0 => *last = parent,
+            _ => entries.insert(0, parent),
         }
-        for extra in &mut entries[first + 1..] {
+        for extra in entries.iter_mut().skip(first + 1) {
             extra.state = next_state;
         }
-        let entries = &entries[first..];
+        let entries = entries.get(first..).unwrap_or_default();
         if !(self.stack).put_node(new_version, below, entries, version, arena) {
             return Reduced::Done(new_version, next_state);
         }
@@ -1616,31 +1609,29 @@ impl TSParser {
         let mut removed_version_count = 0;
         let halted_version_count = self.stack.halted_version_count();
         let mut index = 0;
-        while index < slice_count {
+        while let Some(slice) = slices.get_mut(index) {
             let arena = self.lexer.hold.get();
-            let original_version = slices[index].version;
+            let original_version = slice.version;
             let slice_version = original_version - removed_version_count;
-            let is_same_version = |slices: &[crate::stack::Slice], index: usize| {
-                (slices.get(index)).is_some_and(|slice| slice.version == original_version)
-            };
+            let is_same = |slice: &&mut Slice| slice.version == original_version;
             let limit = MAX_VERSION_COUNT + MAX_VERSION_COUNT_OVERFLOW + halted_version_count;
             if slice_version > limit {
                 self.stack.remove_version(slice_version, arena);
-                release_all(&mut slices[index].subtrees, arena);
+                release_all(&mut slice.subtrees, arena);
                 removed_version_count += 1;
                 index += 1;
                 while index < slice_count {
                     log!(self, "aborting reduce with too many versions");
-                    if !is_same_version(&slices, index) {
+                    let Some(slice) = slices.get_mut(index).filter(is_same) else {
                         break;
-                    }
-                    release_all(&mut slices[index].subtrees, self.lexer.hold.get());
+                    };
+                    release_all(&mut slice.subtrees, self.lexer.hold.get());
                     index += 1;
                 }
                 continue;
             }
             // Extras on top stay on the stack.
-            let children = &mut slices[index].subtrees;
+            let children = &mut slice.subtrees;
             remove_trailing_extras(children, &mut self.trailing_extras);
             let (symbol, production) = (action.symbol, action.production_id);
             let mut parent =
@@ -1651,8 +1642,8 @@ impl TSParser {
                     .is_some_and(|child| child.child_count() == 0 || child.is_rival());
             index += 1;
             // Several ways can lead to the same node. Keep the best one.
-            while is_same_version(&slices, index) {
-                let children = &mut slices[index].subtrees;
+            while let Some(slice) = slices.get_mut(index).filter(is_same) {
+                let children = &mut slice.subtrees;
                 index += 1;
                 remove_trailing_extras(children, &mut self.trailing_extras2);
                 let is_better = self.select_children(language, parent, children);
@@ -1713,12 +1704,12 @@ impl TSParser {
         let mut slices = self.stack.pop_all(version, self.lexer.hold.get());
         for slice in &mut slices {
             let trees = &mut slice.subtrees;
-            let Some(index) = trees.iter().rposition(|tree| !tree.is_extra()) else {
+            let last = (trees.iter().copied().enumerate()).rfind(|(_, tree)| !tree.is_extra());
+            let Some((index, tree)) = last else {
                 release_all(trees, self.lexer.hold.get());
                 continue;
             };
             let arena = self.lexer.hold.get();
-            let tree = trees[index];
             for child in tree.children() {
                 child.retain(arena);
             }
@@ -2691,8 +2682,7 @@ impl TSParser {
             && self.lexer.logger.log.is_none();
         log!(self, "parse_after_edit");
         if self.lexer.logger.log.is_some() {
-            for index in 0..self.included_range_differences.len() {
-                let range = self.included_range_differences[index];
+            for range in self.included_range_differences.clone() {
                 let (start, end) = (range.start_byte, range.end_byte);
                 log!(self, "different_included_range {start} - {end}");
             }
@@ -2808,21 +2798,24 @@ fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
         tree.child_count() >= 2
             && tree.has_one_reference()
             && tree.symbol() == symbol
-            && (!only_lists || tree.children()[0].symbol() == symbol)
+            && (!only_lists
+                || (tree.children().first()).is_some_and(|child| child.symbol() == symbol))
     };
     let mut tree = tree;
     for _ in 0..count {
         if !can_change(tree) {
             break;
         }
-        let child = tree.children()[0];
-        if !can_change(child) {
+        let first_child = |tree: Subtree| {
+            let child = tree.children().first().copied();
+            child.filter(|child| can_change(*child))
+        };
+        let Some(child) = first_child(tree) else {
             break;
-        }
-        let grandchild = child.children()[0];
-        if !can_change(grandchild) {
+        };
+        let Some(grandchild) = first_child(child) else {
             break;
-        }
+        };
         // `child` begins after the first part of `grandchild` then.
         let state = match grandchild.children().last() {
             _ if !child.is_list() || !grandchild.is_list() => STATE_NONE,
@@ -2834,9 +2827,12 @@ fn compress(tree: Subtree, count: u32, language: &Tables, only_lists: bool) {
         // SAFETY: each of the nodes has one reference, from the node above it,
         // and the caller has the lock. The borrows do not overlap.
         unsafe {
-            tree.children_mut()[0] = grandchild;
-            if let Some(last) = grandchild.children_mut().last_mut() {
-                child.children_mut()[0] = *last;
+            if let Some(first) = tree.children_mut().first_mut()
+                && let Some(middle) = child.children_mut().first_mut()
+                && let Some(last) = grandchild.children_mut().last_mut()
+            {
+                *first = grandchild;
+                *middle = *last;
                 *last = child;
             }
         }

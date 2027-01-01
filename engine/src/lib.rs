@@ -34,6 +34,7 @@ mod arena;
 mod flat;
 mod length;
 mod lexer;
+mod list;
 mod memo;
 mod reuse;
 mod sexp;

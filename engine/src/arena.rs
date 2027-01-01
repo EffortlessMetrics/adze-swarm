@@ -127,13 +127,13 @@ impl Arena {
     #[inline]
     pub fn alloc(&mut self, words: usize) -> *mut u64 {
         debug_assert!(words > 0);
-        if words <= SMALL_WORDS {
-            let block = self.free[words];
-            if !block.is_null() {
-                // SAFETY: a block in this list holds a pointer to the next one.
-                self.free[words] = unsafe { block.cast::<*mut u64>().read() };
-                return block;
-            }
+        if let Some(list) = self.free.get_mut(words)
+            && !list.is_null()
+        {
+            let block = *list;
+            // SAFETY: a block in this list holds a pointer to the next one.
+            *list = unsafe { block.cast::<*mut u64>().read() };
+            return block;
         }
         let left = (self.end as usize - self.next as usize) / size_of::<u64>();
         if words <= left {
@@ -196,10 +196,10 @@ impl Arena {
             unsafe { block.write_bytes(0xee, words) };
             return;
         }
-        if words <= SMALL_WORDS {
+        if let Some(list) = self.free.get_mut(words) {
             // SAFETY: the block has at least one word, and nobody uses it.
-            unsafe { block.cast::<*mut u64>().write(self.free[words]) };
-            self.free[words] = block;
+            unsafe { block.cast::<*mut u64>().write(*list) };
+            *list = block;
         } else if let Some(block) = NonNull::new(block) {
             self.free_large.push((words, block));
         }
