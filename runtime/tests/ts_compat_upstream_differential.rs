@@ -7,6 +7,7 @@
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze::ts_compat::{Language, Node, Parser, Tree};
 use adze_example::json_like::grammar;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tree_sitter_runtime_standard as upstream;
 
@@ -61,12 +62,20 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
     assert_eq!(node.child_count(), shown.len());
     let mut cursor = node.walk();
     assert_eq!(cursor.goto_first_child(), node.child_count() != 0);
+    let mut reused = node.walk();
+    let children: Vec<_> = node.children(&mut reused).collect();
+    assert_eq!(children.len(), shown.len());
+    let named_children: Vec<_> = node.named_children(&mut reused).collect();
     let mut named = 0;
     let mut size = 1;
     for (i, &(child, edge)) in shown.iter().enumerate() {
         let shown_child = node.child(i).unwrap();
         let sibling = |index: Option<usize>| Some(shown.get(index?)?.0);
         assert_eq!(shown_child.field_name(), edge.field_name());
+        assert_eq!(children[i], shown_child);
+        assert_ne!(shown_child.id(), node.id());
+        assert_eq!(node.child_with_descendant(shown_child), Some(shown_child));
+        assert_eq!(shown_child.child_with_descendant(node), None);
         same_node(Some(native), shown_child.parent());
         same_node(sibling(Some(i + 1)), shown_child.next_sibling());
         same_node(sibling(i.checked_sub(1)), shown_child.prev_sibling());
@@ -89,15 +98,36 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
                 .map(|(child, _)| *child);
             same_node(first, node.child_by_field_name(field));
             same_node(first, node.child_by_field_id(id.get()));
+            let expected: Vec<_> = (0..shown.len())
+                .filter(|&at| shown[at].1.field_name() == Some(field))
+                .map(|at| children[at])
+                .collect();
+            let by_name = node.children_by_field_name(field, &mut reused);
+            assert_eq!(by_name.collect::<Vec<_>>(), expected);
+            let by_id = node.children_by_field_id(id, &mut reused);
+            assert_eq!(by_id.collect::<Vec<_>>(), expected);
         }
         if child.is_named() {
             same_node(Some(child), node.named_child(named));
+            assert_eq!(named_children[named], shown_child);
+            assert_eq!(
+                node.field_name_for_named_child(named as u32),
+                edge.field_name()
+            );
             named += 1;
         }
         size += assert_subtree(child, shown_child, text);
         assert_eq!(cursor.goto_next_sibling(), i + 1 < node.child_count());
     }
     assert_eq!(node.named_child_count(), named);
+    assert_eq!(named_children.len(), named);
+    assert_eq!(node.field_name_for_named_child(named as u32), None);
+    assert_eq!(node.child_with_descendant(node), None);
+    assert_eq!(
+        node.children_by_field_name("no such field", &mut reused)
+            .count(),
+        0
+    );
     assert!(node.named_child(named).is_none());
     assert!(node.child(shown.len()).is_none());
     assert_eq!(cursor.goto_parent(), !shown.is_empty());
@@ -131,6 +161,55 @@ fn compare_paths(
         assert_subtree(document.tree().root(), root, source);
     }
     fresh
+}
+
+#[test]
+// The hash and the equality use the node's number only, which cannot change.
+#[allow(clippy::mutable_key_type)]
+fn nodes_are_keys_that_belong_to_one_document() {
+    let source = r#"{"a": 1, "b": {"a": 1}}"#;
+    let mut parser = Parser::new();
+    parser.set_language(json_language()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let twin = parser.parse(source, None).unwrap();
+    let copy = tree.clone();
+
+    let mut parents = HashMap::new();
+    let mut ids = HashSet::new();
+    let mut stack = vec![tree.root_node()];
+    let mut cursor = tree.walk();
+    while let Some(node) = stack.pop() {
+        assert!(ids.insert(node.id()));
+        for child in node.children(&mut cursor) {
+            assert_eq!(parents.insert(child, node), None);
+            stack.push(child);
+        }
+    }
+    assert_eq!(ids.len(), tree.root_node().descendant_count());
+    assert!(parents.iter().all(|(node, up)| node.parent() == Some(*up)));
+
+    // A clone has the same nodes. Another parse of the same text does not.
+    assert_eq!(copy.root_node(), tree.root_node());
+    assert!(!ids.contains(&twin.root_node().id()));
+    let first = |tree| Tree::root_node(tree).child(0).unwrap();
+    assert_eq!(first(&copy), first(&tree));
+    assert_ne!(first(&twin), first(&tree));
+    let of_twin = first(&twin);
+    assert_eq!(tree.root_node().child_with_descendant(of_twin), None);
+}
+
+#[test]
+fn debug_output_names_the_kind_and_the_place() {
+    let root_debug = |source: &str| {
+        let mut parser = Parser::new();
+        parser.set_language(json_language()).unwrap();
+        format!("{:?}", parser.parse(source, None).unwrap().root_node())
+    };
+    let upstream = format!("{:?}", parse_upstream("{}").root_node());
+    assert_eq!(upstream, "{Node document (0, 0) - (0, 2)}");
+    let ours = root_debug("{}");
+    assert!(ours.starts_with("{Node "), "{ours}");
+    assert!(ours.ends_with(" (0, 0) - (0, 2)}"), "{ours}");
 }
 
 // Positions are byte columns on both sides (including after non-ASCII keys).

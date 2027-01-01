@@ -21,8 +21,16 @@ Changes for the release after 0.10.0.
   [Equal patterns after an optional part](./docs/reference/diagnostics-and-recovery.md#equal-patterns-after-an-optional-part)
   (#876).
 
+- `adze::ts_compat` has the node methods that programs for the Tree-sitter Rust
+  binding use most and that were missing: `Node::children`, `named_children`,
+  `children_by_field_name`, `children_by_field_id`, `child_with_descendant`,
+  `field_name_for_named_child` and `id`, and `Tree::walk`. Nodes can be compared
+  and used as keys, and the names they return live as long as the tree (#878).
+
 ### Changed
 
+- `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
+  It used to write the whole document (#878).
 - The crates of this release do not build together with those of 0.10.0. Update
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
