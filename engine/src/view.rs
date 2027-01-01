@@ -18,11 +18,14 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ptr::{NonNull, null};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 mod mistakes;
+mod search;
 
+pub use crate::query::Passing;
 pub use mistakes::{Found, Mistake};
+pub use search::{Limits, Numbers, Query};
 
 /// The nodes that a caller sees. The children of the others take their place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -83,6 +86,8 @@ pub struct Tree {
     tree: TSTree,
     /// The children of nodes with many of them.
     lists: RwLock<HashMap<(usize, Shape), List>>,
+    /// All nodes in the order of the text, parents first, for each shape.
+    orders: [OnceLock<Vec<Place>>; 3],
     /// How many nodes searches for a parent have looked at.
     searched: AtomicUsize,
 }
@@ -97,6 +102,29 @@ struct Place {
     start: Length,
     alias: TSSymbol,
     field: TSFieldId,
+}
+
+impl Place {
+    fn of(node: Node<'_>) -> Self {
+        Self {
+            place: NonNull::from(node.place),
+            start: node.start,
+            alias: node.alias,
+            field: node.field,
+        }
+    }
+
+    /// The node. This place has to come from the same tree.
+    fn node(self, tree: &Tree) -> Node<'_> {
+        Node {
+            tree,
+            // SAFETY: the place is in the tree, which outlives the node.
+            place: unsafe { self.place.as_ref() },
+            start: self.start,
+            alias: self.alias,
+            field: self.field,
+        }
+    }
 }
 
 // SAFETY: the nodes below a tree never change, and the lock of their arena
@@ -157,6 +185,7 @@ impl Tree {
         Self {
             tree,
             lists: RwLock::default(),
+            orders: Default::default(),
             searched: AtomicUsize::new(0),
         }
     }
@@ -190,12 +219,95 @@ impl Tree {
         }
     }
 
+    /// A place that is not behind this byte but close to it, with its row and
+    /// column: the start or end of the nearest token.
+    #[must_use]
+    pub fn point_before(&self, byte: usize) -> (usize, TSPoint) {
+        let mut found = Length::ZERO;
+        let mut inside = Some(self.root());
+        while let Some(node) = inside.take() {
+            for place in [node.start, node.end()] {
+                if place.bytes as usize <= byte {
+                    found = place;
+                }
+            }
+            if node.end_byte() > byte {
+                let mut level = Level::new(node, 0);
+                while let Some((child, _)) = level.advance() {
+                    if child.start_byte() > byte {
+                        break;
+                    }
+                    inside = Some(child);
+                }
+            }
+        }
+        (found.bytes as usize, found.extent)
+    }
+
     /// Whether searches for parents and siblings have looked at far more nodes
     /// than the tree has. Then another way to them pays.
     #[must_use]
     pub fn is_searched_through(&self) -> bool {
         let nodes = self.tree.root.visible_descendant_count() as usize;
         self.searched.load(Relaxed) / SEARCHES > nodes + 1024
+    }
+
+    /// All nodes in the order of the text, parents first. The first use lists
+    /// them.
+    fn order(&self, shape: Shape) -> &[Place] {
+        let [raw, rules, visible] = &self.orders;
+        let order = match shape {
+            Shape::Raw => raw,
+            Shape::Rules => rules,
+            Shape::Visible => visible,
+        };
+        order.get_or_init(|| {
+            let root = self.root();
+            let mut order = vec![Place::of(root)];
+            let mut outer = Vec::new();
+            let mut level = Level::new(root, 0);
+            loop {
+                let Some((mut node, structural)) = level.advance() else {
+                    let Some(next) = outer.pop() else { break };
+                    level = next;
+                    continue;
+                };
+                let opens = shape.opens(*node.place, node.alias);
+                if !opens && shape.drops(*node.place) {
+                    continue;
+                }
+                node.field = level.field(node, structural);
+                if !opens {
+                    order.push(Place::of(node));
+                }
+                if !node.is_token() {
+                    let inner = Level::new(node, if opens { node.field } else { 0 });
+                    outer.push(std::mem::replace(&mut level, inner));
+                }
+            }
+            order.shrink_to_fit();
+            order
+        })
+    }
+
+    /// The node with this number in the order of the text, parents first.
+    #[must_use]
+    pub fn node_at(&self, shape: Shape, number: usize) -> Option<Node<'_>> {
+        let place = self.order(shape).get(number)?;
+        Some(place.node(self))
+    }
+
+    /// The number of a node for [`Self::node_at`]. None if the shape leaves it
+    /// out.
+    #[must_use]
+    pub fn number_of(&self, shape: Shape, node: Node<'_>) -> Option<usize> {
+        let order = self.order(shape);
+        let first = order.partition_point(|place| place.start.bytes < node.start.bytes);
+        let here = order.get(first..)?.iter();
+        let index = here
+            .take_while(|place| place.start.bytes == node.start.bytes)
+            .position(|place| place.place.as_ptr().addr() == node.id())?;
+        Some(first + index)
     }
 
     fn list<'t>(&'t self, node: Node<'t>, shape: Shape) -> List {
@@ -205,15 +317,7 @@ impl Tree {
             return list.clone();
         }
         drop(known);
-        let list: List = node
-            .children(shape)
-            .map(|child| Place {
-                place: NonNull::from(child.place),
-                start: child.start,
-                alias: child.alias,
-                field: child.field,
-            })
-            .collect();
+        let list: List = node.children(shape).map(Place::of).collect();
         let mut lists = self.lists.write().unwrap_or_else(PoisonError::into_inner);
         lists.entry(key).or_insert(list).clone()
     }
@@ -401,21 +505,22 @@ impl<'t> Node<'t> {
 
     /// Whether the children are not the ones that the parser gave the node.
     fn is_reshaped(self, shape: Shape) -> bool {
-        (Level::new(self, 0))
-            .any(|child| shape.drops(*child.place) || shape.opens(*child.place, child.alias))
+        let mut level = Level::new(self, 0);
+        std::iter::from_fn(|| level.advance())
+            .any(|(child, _)| shape.drops(*child.place) || shape.opens(*child.place, child.alias))
     }
 
     /// How many children there are.
     #[must_use]
     pub fn child_count(self, shape: Shape) -> usize {
-        if !self.is_reshaped(shape) {
-            return self.place.child_count() as usize;
+        if let Err(left) = self.children(shape).skip_to(LONG) {
+            return LONG - left;
         }
-        let few = self.children(shape).take(LONG + 1).count();
-        if few <= LONG {
-            return few;
+        if self.is_reshaped(shape) {
+            self.tree.list(self, shape).len()
+        } else {
+            self.place.child_count() as usize
         }
-        self.tree.list(self, shape).len()
     }
 
     /// A child by its number.
@@ -425,14 +530,7 @@ impl<'t> Node<'t> {
             return self.children(shape).nth(index);
         }
         let list = self.tree.list(self, shape);
-        list.get(index).map(|child| Self {
-            tree: self.tree,
-            // SAFETY: the list has places in this tree, which outlives 't.
-            place: unsafe { child.place.as_ref() },
-            start: child.start,
-            alias: child.alias,
-            field: child.field,
-        })
+        list.get(index).map(|child| child.node(self.tree))
     }
 
     /// The number of a child.
@@ -446,7 +544,13 @@ impl<'t> Node<'t> {
     /// The way from the root to this node.
     #[must_use]
     pub fn path(self, shape: Shape) -> Cursor<'t> {
-        let root = self.tree.root();
+        self.path_in(shape, self.tree.root())
+    }
+
+    /// The way from another node of this tree to this one. It is empty if this
+    /// node is not below the other one.
+    #[must_use]
+    pub fn path_in(self, shape: Shape, root: Self) -> Cursor<'t> {
         let mut path = Vec::new();
         let mut resume = Level::new(root, 0);
         let mut looked = 0;
@@ -457,13 +561,12 @@ impl<'t> Node<'t> {
                 break;
             }
             let found = loop {
-                let index = (resume.index, resume.structural);
                 looked += 1;
                 match resume.next() {
                     Some(child) if child.start.bytes > self.start.bytes => break None,
                     Some(child) if child == self => {
                         // The names depend on the shape.
-                        path.push(Step::new(child, index.0, index.1));
+                        path.push(Step::new(child, resume, shape));
                         self.tree.searched.fetch_add(looked, Relaxed);
                         return Cursor {
                             shape,
@@ -472,7 +575,7 @@ impl<'t> Node<'t> {
                         };
                     }
                     Some(child) if child.end().bytes >= self.end().bytes && !child.is_token() => {
-                        break Some(Step::new(child, index.0, index.1));
+                        break Some(Step::new(child, resume.clone(), shape));
                     }
                     Some(_) => {}
                     None => break None,
@@ -482,14 +585,9 @@ impl<'t> Node<'t> {
                 resume = Level::new(step.node, step.node.label(shape));
                 path.push(step);
             } else {
-                let Some(step) = path.pop() else { break };
-                let (parent, label) = match path.last() {
-                    Some(parent) => (parent.node, parent.node.label(shape)),
-                    None => (root, 0),
-                };
-                resume = Level::new(parent, label);
                 // Steps lead back only for nodes without text.
-                while resume.next().is_some_and(|child| child != step.node) {}
+                let Some(step) = path.pop() else { break };
+                resume = step.rest;
             }
         }
         path.clear();
@@ -568,6 +666,12 @@ struct Level<'t> {
     structural: u32,
 }
 
+impl std::fmt::Debug for Level<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Level({} of {})", self.index, self.list.len())
+    }
+}
+
 impl<'t> Level<'t> {
     #[inline]
     fn new(parent: Node<'t>, outer: TSFieldId) -> Self {
@@ -591,11 +695,10 @@ impl<'t> Level<'t> {
     }
 }
 
-impl<'t> Iterator for Level<'t> {
-    type Item = Node<'t>;
-
+impl<'t> Level<'t> {
+    /// The next node without its field, and its number without extras.
     #[inline]
-    fn next(&mut self) -> Option<Node<'t>> {
+    fn advance(&mut self) -> Option<(Node<'t>, u32)> {
         let place = self.list.get(self.index as usize)?;
         let start = if self.index == 0 {
             self.position
@@ -609,21 +712,53 @@ impl<'t> Iterator for Level<'t> {
             alias: 0,
             field: 0,
         };
+        let structural = self.structural;
         if !place.is_extra() {
             if !self.aliases.is_null() {
                 // SAFETY: a sequence has a place for each child that is no
                 // extra.
-                node.alias = unsafe { *self.aliases.add(self.structural as usize) };
+                node.alias = unsafe { *self.aliases.add(structural as usize) };
             }
-            let own = self
-                .fields
-                .iter()
-                .find(|entry| !entry.inherited && u32::from(entry.child_index) == self.structural);
-            node.field = own.map_or(self.outer, |entry| entry.field_id);
             self.structural += 1;
         }
         self.index += 1;
         self.position = start.plus(place.size());
+        Some((node, structural))
+    }
+
+    /// The field of a node that [`Self::advance`] gave.
+    #[inline]
+    fn field(&self, node: Node<'t>, structural: u32) -> TSFieldId {
+        if node.is_extra() {
+            return 0;
+        }
+        let own = (self.fields.iter())
+            .find(|entry| !entry.inherited && u32::from(entry.child_index) == structural);
+        own.map_or(self.outer, |entry| entry.field_id)
+    }
+
+    /// Whether the node behind or before the last one has no text.
+    #[inline]
+    fn is_empty_beside(&self, back: bool) -> bool {
+        let index = self.index as usize;
+        let index = if back { index.wrapping_sub(2) } else { index };
+        (self.list.get(index)).is_some_and(|place| place.size().bytes == 0)
+    }
+
+    /// Whether there are no more nodes.
+    #[inline]
+    fn is_done(&self) -> bool {
+        self.index as usize >= self.list.len()
+    }
+}
+
+impl<'t> Iterator for Level<'t> {
+    type Item = Node<'t>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Node<'t>> {
+        let (mut node, structural) = self.advance()?;
+        node.field = self.field(node, structural);
         Some(node)
     }
 }
@@ -642,37 +777,55 @@ impl<'t> Iterator for Children<'t> {
 
     #[inline]
     fn next(&mut self) -> Option<Node<'t>> {
+        self.nth(0)
+    }
+
+    #[inline]
+    fn nth(&mut self, count: usize) -> Option<Node<'t>> {
+        self.skip_to(count).ok()
+    }
+}
+
+impl<'t> Children<'t> {
+    /// The child behind the next `count`, or how many of these are missing.
+    #[inline]
+    fn skip_to(&mut self, mut count: usize) -> Result<Node<'t>, usize> {
         loop {
-            if let Some(node) = self.level.next() {
-                if self.shape.drops(*node.place) {
-                    continue;
-                }
-                if !self.shape.opens(*node.place, node.alias) {
-                    return Some(node);
-                }
-                let inner = Level::new(node, node.field);
+            let Some((mut node, structural)) = self.level.advance() else {
+                self.level = self.outer.pop().ok_or(count)?;
+                continue;
+            };
+            if self.shape.opens(*node.place, node.alias) {
+                let field = self.level.field(node, structural);
+                let inner = Level::new(node, field);
                 self.outer.push(std::mem::replace(&mut self.level, inner));
-            } else {
-                self.level = self.outer.pop()?;
+            } else if count > 0 {
+                count -= usize::from(!self.shape.drops(*node.place));
+            } else if !self.shape.drops(*node.place) {
+                node.field = self.level.field(node, structural);
+                return Ok(node);
             }
         }
     }
 }
 
 /// A node on the way from the start of a cursor to the current one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Step<'t> {
     node: Node<'t>,
-    index: u32,
-    structural: u32,
+    /// The nodes behind it in the same list.
+    rest: Level<'t>,
+    /// Whether its children stand in its place.
+    opens: bool,
 }
 
 impl<'t> Step<'t> {
-    fn new(node: Node<'t>, index: u32, structural: u32) -> Self {
+    #[inline]
+    fn new(node: Node<'t>, rest: Level<'t>, shape: Shape) -> Self {
         Self {
             node,
-            index,
-            structural,
+            rest,
+            opens: shape.opens(*node.place, node.alias),
         }
     }
 }
@@ -706,6 +859,13 @@ impl<'t> Cursor<'t> {
             .map_or(self.start, |step| step.node)
     }
 
+    /// The child of the start that is the current node or has it inside.
+    #[must_use]
+    pub fn first_shown(&self) -> Option<Node<'t>> {
+        let height = (1..=self.path.len()).find(|height| !self.opens(*height))?;
+        Some(self.at(height))
+    }
+
     /// Whether this is the node where the cursor started.
     #[must_use]
     pub fn is_at_start(&self) -> bool {
@@ -720,25 +880,23 @@ impl<'t> Cursor<'t> {
 
     /// The children of the step at this height. The start of the cursor never
     /// passes its field on, because it is the parent of what it shows.
+    #[inline]
     fn level(&self, height: usize) -> Level<'t> {
-        let node = self.at(height);
-        let outer = if height == 0 {
-            0
-        } else {
-            node.label(self.shape)
-        };
-        Level::new(node, outer)
-    }
-
-    /// Whether the children of the step at this height stand in its place.
-    fn opens(&self, height: usize) -> bool {
-        height > 0 && {
-            let node = self.at(height);
-            self.shape.opens(*node.place, node.alias)
+        match height.checked_sub(1).and_then(|index| self.path.get(index)) {
+            Some(step) => Level::new(step.node, if step.opens { step.node.field } else { 0 }),
+            None => Level::new(self.start, 0),
         }
     }
 
+    /// Whether the children of the step at this height stand in its place.
+    #[inline]
+    fn opens(&self, height: usize) -> bool {
+        (height.checked_sub(1).and_then(|index| self.path.get(index)))
+            .is_some_and(|step| step.opens)
+    }
+
     /// The height of the shown node around the current one.
+    #[inline]
     fn parent_height(&self) -> Option<usize> {
         let mut height = self.path.len().checked_sub(1)?;
         while self.opens(height) {
@@ -748,59 +906,68 @@ impl<'t> Cursor<'t> {
     }
 
     /// Go to the first or last child, whether shown or not.
+    #[inline]
     fn enter(&mut self, last: bool) -> bool {
-        let mut level = self.level(self.path.len());
-        let mut step = None;
-        loop {
-            let (index, structural) = (level.index, level.structural);
-            let Some(node) = level.next() else { break };
-            step = Some(Step::new(node, index, structural));
-            if !last {
-                break;
-            }
+        if self.node().is_token() {
+            return false;
         }
-        self.path.extend(step);
-        step.is_some()
+        let mut level = self.level(self.path.len());
+        let mut found = level.next();
+        while last && !level.is_done() {
+            found = level.next();
+        }
+        self.path
+            .extend(found.map(|node| Step::new(node, level, self.shape)));
+        found.is_some()
     }
 
     /// Go to the node beside the current one, whether shown or not. It can be
     /// in another list, but is also below the step at the height `base`.
+    /// Without such a node the cursor stays where it is.
+    #[inline]
     fn pass(&mut self, base: usize, back: bool) -> bool {
-        while self.path.len() > base
-            && let Some(step) = self.path.pop()
-        {
-            let mut level = self.level(self.path.len());
-            let mut beside = None;
+        let inside = self.path.get(base..).unwrap_or_default();
+        let has_more = |step: &Step<'_>| {
             if back {
-                while level.index < step.index {
-                    let (index, structural) = (level.index, level.structural);
-                    let Some(node) = level.next() else { break };
-                    beside = Some(Step::new(node, index, structural));
-                }
+                step.rest.index > 1
             } else {
-                level.index = step.index + 1;
-                level.structural = step.structural + u32::from(!step.node.is_extra());
-                level.position = step.node.end();
-                let (index, structural) = (level.index, level.structural);
-                beside = (level.next()).map(|node| Step::new(node, index, structural));
+                !step.rest.is_done()
             }
-            if let Some(beside) = beside {
-                self.path.push(beside);
-                return true;
+        };
+        let Some(index) = inside.iter().rposition(has_more) else {
+            return false;
+        };
+        let height = base + index;
+        self.path.truncate(height + 1);
+        let mut before = back.then(|| self.level(height));
+        let Some(step) = self.path.last_mut() else {
+            return false;
+        };
+        let found = if let Some(level) = &mut before {
+            let wanted = step.rest.index - 1;
+            let mut found = level.next();
+            while level.index < wanted {
+                found = level.next();
             }
-        }
-        false
+            step.rest = level.clone();
+            found
+        } else {
+            step.rest.next()
+        };
+        let Some(node) = found else { return false };
+        step.node = node;
+        step.opens = self.shape.opens(*node.place, node.alias);
+        true
     }
 
     /// Go on to the next node that the shape shows, if this is not one.
+    #[inline]
     fn settle(&mut self, base: usize, back: bool) -> bool {
         loop {
-            let found = if self.shape.drops(*self.node().place) {
-                self.pass(base, back)
-            } else if self.opens(self.path.len()) {
-                self.enter(back)
-            } else {
-                return true;
+            let found = match self.path.last() {
+                Some(step) if step.opens => self.enter(back),
+                Some(step) if self.shape.drops(*step.node.place) => self.pass(base, back),
+                _ => return true,
             };
             if !found {
                 return false;
@@ -808,6 +975,7 @@ impl<'t> Cursor<'t> {
         }
     }
 
+    #[inline]
     fn goto_child(&mut self, last: bool) -> bool {
         let base = self.path.len();
         let found = self.enter(last) && self.settle(base, last);
@@ -817,13 +985,21 @@ impl<'t> Cursor<'t> {
         found
     }
 
+    #[inline]
     fn goto_sibling(&mut self, back: bool) -> bool {
         let Some(base) = self.parent_height() else {
             return false;
         };
-        let here: Vec<_> = self.path.iter().skip(base).copied().collect();
+        let inside = self.path.get(base..).unwrap_or_default();
+        // Only nodes without text can turn out to show nothing.
+        let can_fail = |step: &Step<'_>| step.rest.is_empty_beside(back);
+        let here = if inside.iter().any(can_fail) {
+            inside.to_vec()
+        } else {
+            Vec::new()
+        };
         let found = self.pass(base, back) && self.settle(base, back);
-        if !found {
+        if !found && !here.is_empty() {
             self.path.truncate(base);
             self.path.extend(here);
         }

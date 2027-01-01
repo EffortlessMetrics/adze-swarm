@@ -258,6 +258,8 @@ fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> M
         end: wrong.map_or(text_end, Node::end_byte),
         found: match wrong {
             None => Found::End,
+            // A token without text that a scanner gives behind the last byte.
+            Some(token) if token.start_byte() >= text_end => Found::End,
             Some(token) if token.is_error() => Found::Text,
             Some(token) => Found::Token(token.symbol()),
         },

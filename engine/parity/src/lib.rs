@@ -10,6 +10,9 @@ pub use texts::{Change, Random, document};
 pub mod c {
     use tree_sitter::ffi::*;
 
+    /// C has no other way.
+    unsafe fn exact_reuse(_parser: *mut TSParser) {}
+
     include!("calls.rs");
 }
 
@@ -22,6 +25,12 @@ pub mod engine {
     use adze_engine::parser::*;
     use adze_engine::query::*;
     use adze_engine::tree::*;
+
+    /// Take C's own steps after an edit.
+    unsafe fn exact_reuse(parser: *mut TSParser) {
+        // SAFETY: the caller has a valid parser.
+        unsafe { ts_parser_set_exact_reuse(parser, true) }
+    }
 
     include!("calls.rs");
 }
