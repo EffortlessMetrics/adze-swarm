@@ -3,7 +3,7 @@
 Use Rust 1.95.0 or newer. To start with a complete project instead, run
 `cargo install adze-cli --locked` and `adze init calc`. The
 [crates.io install receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
-covers Linux.
+covers Linux x86_64. Windows and macOS were not tested.
 
 ## Add the dependencies
 

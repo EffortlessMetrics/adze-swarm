@@ -1,9 +1,5 @@
 # Frequently Asked Questions
 
-> **Doc status:** for the development checkout, not a published release.
-> If something here disagrees with the repo, treat the repo as truth
-> and log it in [`docs/status/FRICTION_LOG.md`](./docs/status/FRICTION_LOG.md).
-
 Common questions about adze, answered concisely.
 
 **Can't find your question?** Search [public Adze issues](https://github.com/EffortlessMetrics/adze/issues) or follow the [support guide](./SUPPORT.md).

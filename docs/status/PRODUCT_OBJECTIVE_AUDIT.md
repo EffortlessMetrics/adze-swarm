@@ -594,13 +594,11 @@ cargo info --registry crates-io adze-cli
 cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version X.Y.Z --locked
 ```
 
-The root README install block is now explicitly bounded as a release-surface
-dependency shape rather than a crates.io install receipt for every co-release
-crate. On 2026-05-20, `cargo info --registry crates-io adze` reported published
+The root README install block names the published 0.10.0 packages, which have a
+crates.io install receipt from Linux. Before that release, on 2026-05-20, `cargo info --registry crates-io adze` reported published
 `adze` 0.8.0, while `cargo info --registry crates-io adze-tool` reported that
-`adze-tool` could not be found in crates.io. Until the coordinated publish
-receipt exists, the README dependency block must not be treated as proof that
-the current repo can be consumed directly from crates.io.
+`adze-tool` could not be found in crates.io. The receipt does not show that the current
+repo, which may be newer than the release, can be consumed from crates.io.
 
 `just package-local adze-cli` packages and verifies the CLI crate with local
 patches for unpublished co-release crates. It passed on 2026-05-19 from

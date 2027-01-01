@@ -17,7 +17,7 @@ cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
 
 The [crates.io install receipt](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
-covers Linux. To use unreleased changes,
+covers Linux x86_64. Windows and macOS were not tested. To use unreleased changes,
 [work from a checkout](./docs/tutorials/quickstart-10-minutes.md#work-from-a-checkout)
 instead. The rest of this guide applies unchanged.
 

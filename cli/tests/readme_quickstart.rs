@@ -616,7 +616,10 @@ pure-rust = ["adze/pure-rust"]
     }
     let examples: Vec<_> = ["use calc::grammar;", "use adze::{Extract"]
         .iter()
-        .filter_map(|prefix| fenced_block_starting_with(runtime, "rust", prefix))
+        .map(|prefix| {
+            fenced_block_starting_with(runtime, "rust", prefix)
+                .unwrap_or_else(|| panic!("the crate page needs the {prefix} example"))
+        })
         .collect();
     assert_eq!(
         fenced_blocks(runtime, "rust").len(),
