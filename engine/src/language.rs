@@ -165,6 +165,13 @@ impl Lang {
         0
     }
 
+    /// The values for all symbols, if the language has them in one piece.
+    pub(crate) fn full_row(self, state: TSStateId) -> Option<*const u16> {
+        let start = usize::from(state) * self.symbol_count() as usize;
+        (u32::from(state) < self.large_state_count())
+            .then(|| field!(self.parse_table).wrapping_add(start))
+    }
+
     fn small_row(self, index: u32) -> *const u16 {
         let start = at!(field!(self.small_parse_table_map), index as usize);
         field!(self.small_parse_table).wrapping_add(start as usize)

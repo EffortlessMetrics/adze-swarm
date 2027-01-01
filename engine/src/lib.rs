@@ -31,6 +31,8 @@ pub mod subtree;
 pub mod tree;
 pub mod unicode;
 
+mod flat;
 mod lexer;
 mod reuse;
 mod stack;
+mod tables;

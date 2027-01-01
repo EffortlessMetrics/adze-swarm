@@ -8,6 +8,7 @@ use crate::abi::*;
 use crate::arena::Arena;
 use crate::language::Lang;
 use crate::length::Length;
+use crate::stack::Entry;
 
 /// `TS_TREE_STATE_NONE`.
 pub const STATE_NONE: TSStateId = u16::MAX;
@@ -773,6 +774,122 @@ impl Subtree {
         }
     }
 
+    /// [`Self::new_node`] for children that lie on the flat stack, whose
+    /// positions tell most of what the header needs. `start` is the position
+    /// before the first child. `flags` are those of the symbol.
+    pub(crate) fn new_node_on_stack(
+        arena: &mut Arena,
+        symbol: TSSymbol,
+        flags: u16,
+        entries: &[Entry],
+        start: Length,
+        production_id: u16,
+        language: Lang,
+    ) -> Self {
+        let mut parent = Parent::default();
+        let mut flags = flags;
+        let aliases = language.alias_sequence(production_id);
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+            // An empty rule.
+            return Self::new_node(arena, symbol, &[], production_id, language);
+        };
+        let block = arena.alloc(HEADER_WORDS + entries.len());
+        let header = block.cast::<Header>();
+        let padding = first.tree.padding();
+        let content_start = start.plus(padding);
+        let mut error_cost = 0;
+        let mut lookahead_end = 0;
+        let mut structural_index = 0;
+        let mut row = content_start.extent.row;
+        for (index, entry) in entries.iter().enumerate() {
+            let child = entry.tree;
+            // SAFETY: the block has room for all children.
+            unsafe { block.add(HEADER_WORDS + index).write(child.0) };
+            let is_alias = !entry.is_extra && !aliases.is_null() && {
+                // SAFETY: a sequence has a place for each child that is no
+                // extra.
+                let alias = unsafe { aliases.add(structural_index).read() };
+                let is_alias = alias != 0 && child.symbol() != 0;
+                if is_alias {
+                    parent.visible_descendant_count += 1;
+                    parent.visible_child_count += 1;
+                    parent.named_child_count += u32::from(language.metadata(alias).named);
+                }
+                is_alias
+            };
+            structural_index += usize::from(!entry.is_extra);
+            let child_flags;
+            let lookahead_bytes;
+            if child.is_inline() {
+                child_flags = child.inline_flags();
+                lookahead_bytes = (child.0 >> 44) as u32 & 0xf;
+                let is_visible = child_flags & VISIBLE != 0 && !is_alias;
+                let is_named = is_visible && child_flags & NAMED != 0;
+                parent.visible_descendant_count += u32::from(is_visible);
+                parent.visible_child_count += u32::from(is_visible);
+                parent.named_child_count += u32::from(is_named);
+            } else {
+                let header = child.header();
+                child_flags = header.flags;
+                lookahead_bytes = header.lookahead_bytes;
+                error_cost |= header.error_cost;
+                let is_visible = child_flags & VISIBLE != 0 && !is_alias;
+                parent.visible_descendant_count += u32::from(is_visible);
+                parent.visible_child_count += u32::from(is_visible);
+                parent.named_child_count += u32::from(is_visible && child_flags & NAMED != 0);
+                if header.child_count > 0 {
+                    // SAFETY: a node with children has this part.
+                    let below = unsafe { &header.detail.parent };
+                    parent.visible_descendant_count += below.visible_descendant_count;
+                    parent.dynamic_precedence += below.dynamic_precedence;
+                    if !is_visible && !is_alias {
+                        parent.visible_child_count += below.visible_child_count;
+                        parent.named_child_count += below.named_child_count;
+                    }
+                }
+            }
+            // Here `row` is that of the end of the child before.
+            if child_flags & DEPENDS_ON_COLUMN != 0
+                && (index == 0 || row == content_start.extent.row)
+            {
+                flags |= DEPENDS_ON_COLUMN;
+            }
+            row = entry.end.extent.row;
+            flags |= child_flags & (SCANNER_STATE_CHANGE | EXTERNAL_TOKENS);
+            error_cost |= u32::from(child_flags & MISSING);
+            lookahead_end = lookahead_end.max(entry.end.bytes.wrapping_add(lookahead_bytes));
+        }
+        flags |= first.tree.flags() & FRAGILE_LEFT | last.tree.flags() & FRAGILE_RIGHT;
+        parent.first_leaf_symbol = first.tree.leaf_symbol();
+        parent.first_leaf_state = first.tree.leaf_parse_state();
+        if entries.len() >= 2 && flags & (VISIBLE | NAMED) == 0 && first.tree.symbol() == symbol {
+            let depths = (first.tree.repeat_depth(), last.tree.repeat_depth());
+            parent.repeat_depth = depths.0.max(depths.1) + 1;
+        }
+        // SAFETY: the block has room for the header, and nobody else has it.
+        unsafe {
+            header.write(Header {
+                ref_count: 1,
+                child_count: entries.len() as u32,
+                padding,
+                size: last.end.minus(content_start),
+                lookahead_bytes: lookahead_end.wrapping_sub(last.end.bytes),
+                error_cost: 0,
+                symbol,
+                parse_state: 0,
+                flags,
+                production_id,
+                detail: Detail { parent },
+            });
+            let tree = Self::from_header(header);
+            if error_cost != 0 {
+                // Mistakes are rare. Count them in the ordinary way.
+                tree.summarize_children(language);
+            }
+            tree
+        }
+    }
+
     /// `ts_subtree_summarize_children`: set all that depends on the children.
     ///
     /// # Safety
@@ -951,7 +1068,10 @@ impl Subtree {
         if !self.is_inline() && !self.is_null() {
             // SAFETY: the lock keeps others away from the count, and no one
             // borrows a header while its count changes.
-            unsafe { (*(self.0 as *mut Header)).ref_count += 1 };
+            unsafe {
+                debug_assert!((1..1 << 30).contains(&(*(self.0 as *mut Header)).ref_count));
+                (*(self.0 as *mut Header)).ref_count += 1;
+            }
         }
     }
 
@@ -965,6 +1085,7 @@ impl Subtree {
         // SAFETY: as in `retain`.
         let count = unsafe {
             let count = &raw mut (*(self.0 as *mut Header)).ref_count;
+            debug_assert!((1..1 << 30).contains(&*count));
             *count -= 1;
             *count
         };

@@ -142,6 +142,12 @@ impl Arena {
     /// The block has this size, comes from this arena, and is not in use.
     #[inline]
     pub unsafe fn free(&mut self, block: *mut u64, words: usize) {
+        if cfg!(debug_assertions) {
+            // Keep it out of use, with a value that is easy to notice.
+            // SAFETY: nobody uses the block.
+            unsafe { block.write_bytes(0xee, words) };
+            return;
+        }
         if words <= SMALL_WORDS {
             // SAFETY: the block has at least one word, and nobody uses it.
             unsafe { block.cast::<*mut u64>().write(self.free[words]) };
