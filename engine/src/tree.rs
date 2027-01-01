@@ -1,0 +1,282 @@
+//! Whole trees and their edits: Tree-sitter's `tree.c` and `ts_subtree_edit`.
+//!
+//! # Safety
+//!
+//! For every C function here: a tree was not deleted, no other thread uses it
+//! while it is edited or deleted, and other pointers are valid as in C.
+
+#![allow(
+    clippy::missing_safety_doc,
+    reason = "the module documentation has the rules for all functions"
+)]
+
+use crate::abi::*;
+use crate::alloc_c::c_array;
+use crate::arena::{Arena, SharedArena};
+use crate::changed_ranges::{edit_range, included_range_differences, subtree_changed_ranges};
+use crate::language::Lang;
+use crate::length::Length;
+use crate::node::ts_node_new;
+use crate::sexp::print_dot_graph;
+use crate::subtree::{Subtree, flag};
+use std::ptr::{NonNull, null_mut};
+
+impl TSTree {
+    /// `ts_tree_new`. The tree takes over one reference to the root, which
+    /// lies in the arena. The language is valid, see [`Lang`].
+    #[must_use]
+    pub(crate) fn new(
+        root: Subtree,
+        language: Lang,
+        included_ranges: Vec<TSRange>,
+        arena: SharedArena,
+    ) -> Self {
+        Self {
+            root,
+            language: language.as_ptr(),
+            included_ranges,
+            arena,
+        }
+    }
+
+    /// A tree for a caller, who gives it back to [`ts_tree_delete`].
+    #[must_use]
+    pub(crate) fn into_raw(self) -> *mut Self {
+        Box::into_raw(Box::new(self))
+    }
+
+    #[inline]
+    pub(crate) fn lang(&self) -> Lang {
+        // SAFETY: whoever made the tree had a valid language.
+        unsafe { Lang::new(self.language) }
+    }
+
+    /// `ts_tree_copy`.
+    #[must_use]
+    pub(crate) fn copy(&self) -> Self {
+        self.root.retain(&mut self.arena.lock());
+        Self::new(
+            self.root,
+            self.lang(),
+            self.included_ranges.clone(),
+            self.arena.clone(),
+        )
+    }
+
+    /// `ts_tree_edit`.
+    pub(crate) fn edit(&mut self, edit: &TSInputEdit) {
+        for range in &mut self.included_ranges {
+            edit_range(range, edit);
+        }
+        subtree_edit(&mut self.root, edit, &mut self.arena.lock());
+    }
+}
+
+impl Drop for TSTree {
+    fn drop(&mut self) {
+        // The last one takes all nodes with it.
+        if !self.arena.is_last() {
+            self.root.release(&mut self.arena.lock());
+        }
+    }
+}
+
+/// The edit as a node sees it: everything counts from the start of its
+/// padding.
+#[derive(Clone, Copy)]
+struct Edit {
+    start: Length,
+    old_end: Length,
+    new_end: Length,
+}
+
+/// `ts_subtree_edit`. The tree holds the reference in `root`, and nobody else
+/// uses this place.
+pub(crate) fn subtree_edit(root: &mut Subtree, edit: &TSInputEdit, arena: &mut Arena) {
+    let length = |bytes, extent| Length { bytes, extent };
+    let edit = Edit {
+        start: length(edit.start_byte, edit.start_point),
+        old_end: length(edit.old_end_byte, edit.old_end_point),
+        new_end: length(edit.new_end_byte, edit.new_end_point),
+    };
+    let mut pending = vec![(NonNull::from(root), edit)];
+    while let Some((mut place, mut edit)) = pending.pop() {
+        // SAFETY: the place is `root` or a child of a node that belongs to
+        // this tree alone. Each place is there only once.
+        let tree = unsafe { place.as_mut() };
+        let is_pure_insertion = edit.old_end.bytes == edit.start.bytes;
+        let is_noop = is_pure_insertion && edit.new_end.bytes == edit.start.bytes;
+        let parent_depends_on_column = tree.depends_on_column();
+        let column_shifted = edit.new_end.extent.column != edit.old_end.extent.column;
+
+        let (mut padding, mut size) = (tree.padding(), tree.size());
+        let total_size = padding.plus(size);
+        let end_byte = (total_size.bytes).wrapping_add(tree.lookahead_bytes());
+        if edit.start.bytes > end_byte || is_noop && edit.start.bytes == end_byte {
+            continue;
+        }
+        if edit.old_end.bytes <= padding.bytes {
+            // All of it is before the node. Shift the node.
+            padding = edit.new_end.plus(padding.minus(edit.old_end));
+        } else if edit.start.bytes < padding.bytes {
+            // It begins before the node and ends inside. Cut the node.
+            size = size.saturating_minus(edit.old_end.minus(padding));
+            padding = edit.new_end;
+        } else if edit.start.bytes < total_size.bytes
+            || edit.start.bytes == total_size.bytes && is_pure_insertion
+        {
+            // It is inside the node.
+            size = (edit.new_end.minus(padding)).plus(total_size.saturating_minus(edit.old_end));
+        }
+
+        *tree = tree.make_mut(arena);
+        if tree.is_inline() {
+            *tree = (tree.resized_inline(padding, size))
+                .unwrap_or_else(|| tree.outlined(arena, padding, size));
+        } else {
+            // SAFETY: the node has no other user since `make_mut`.
+            let header = unsafe { tree.header_mut() };
+            (header.padding, header.size) = (padding, size);
+        }
+        // SAFETY: as above.
+        *tree = unsafe { tree.with_flag(flag::HAS_CHANGES, true) };
+
+        let mut child_right = Length::ZERO;
+        // SAFETY: as above. Nobody reads the children while they are borrowed.
+        for (index, child) in unsafe { tree.children_mut() }.iter_mut().enumerate() {
+            let child_size = child.total_size();
+            let child_left = child_right;
+            child_right = child_left.plus(child_size);
+
+            // It ends before the edit.
+            if child_right.bytes.wrapping_add(child.lookahead_bytes()) < edit.start.bytes {
+                continue;
+            }
+            // It begins behind the edit, and so do all that follow. Nodes that
+            // depend on their column change up to the next line break.
+            let is_behind = child_left.bytes > edit.old_end.bytes
+                || child_left.bytes == edit.old_end.bytes && child_size.bytes > 0 && index > 0;
+            if is_behind
+                && (!parent_depends_on_column || child_left.extent.row > padding.extent.row)
+                && (!child.depends_on_column()
+                    || !column_shifted
+                    || child_left.extent.row > edit.old_end.extent.row)
+            {
+                break;
+            }
+            let mut child_edit = Edit {
+                start: edit.start.saturating_minus(child_left),
+                old_end: edit.old_end.saturating_minus(child_left),
+                new_end: edit.new_end.saturating_minus(child_left),
+            };
+            if child_right.bytes > edit.start.bytes
+                || child_right.bytes == edit.start.bytes && is_pure_insertion
+            {
+                // The first child that touches the edit gets all new text. The
+                // others only lose some.
+                edit.new_end = edit.start;
+            } else {
+                // A child before the edit keeps its size.
+                child_edit.old_end = child_edit.start;
+                child_edit.new_end = child_edit.start;
+            }
+            pending.push((NonNull::from(child), child_edit));
+        }
+    }
+}
+
+/// `ts_tree_copy`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_copy(tree: *const TSTree) -> *mut TSTree {
+    // SAFETY: see the module.
+    unsafe { &*tree }.copy().into_raw()
+}
+
+/// `ts_tree_delete`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_delete(tree: *mut TSTree) {
+    if !tree.is_null() {
+        // SAFETY: `TSTree::into_raw` made it.
+        drop(unsafe { Box::from_raw(tree) });
+    }
+}
+
+/// `ts_tree_root_node`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_root_node(tree: *const TSTree) -> TSNode {
+    // SAFETY: see the module.
+    unsafe { ts_tree_root_node_with_offset(tree, 0, TSPoint::default()) }
+}
+
+/// `ts_tree_root_node_with_offset`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_root_node_with_offset(
+    tree: *const TSTree,
+    offset_bytes: u32,
+    offset_extent: TSPoint,
+) -> TSNode {
+    // SAFETY: see the module.
+    let tree = unsafe { &*tree };
+    let offset = Length {
+        bytes: offset_bytes,
+        extent: offset_extent,
+    };
+    ts_node_new(tree, &tree.root, offset.plus(tree.root.padding()), 0)
+}
+
+/// `ts_tree_language`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_language(tree: *const TSTree) -> *const TSLanguage {
+    // SAFETY: see the module.
+    unsafe { (*tree).language }
+}
+
+/// `ts_tree_edit`.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_edit(tree: *mut TSTree, edit: *const TSInputEdit) {
+    // SAFETY: see the module.
+    unsafe { (*tree).edit(&*edit) };
+}
+
+/// `ts_tree_included_ranges`. The caller frees them.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_included_ranges(
+    tree: *const TSTree,
+    length: *mut u32,
+) -> *mut TSRange {
+    // SAFETY: see the module.
+    unsafe {
+        let ranges = &(*tree).included_ranges;
+        length.write(ranges.len() as u32);
+        c_array(ranges)
+    }
+}
+
+/// `ts_tree_get_changed_ranges`. The caller frees them. Null if there are
+/// none, as in C.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_get_changed_ranges(
+    old_tree: *const TSTree,
+    new_tree: *const TSTree,
+    length: *mut u32,
+) -> *mut TSRange {
+    // SAFETY: see the module.
+    let (old, new) = unsafe { (&*old_tree, &*new_tree) };
+    let differences = included_range_differences(&old.included_ranges, &new.included_ranges);
+    let ranges = subtree_changed_ranges(old.root, new.root, old.lang(), &differences);
+    // SAFETY: see the module.
+    unsafe { length.write(ranges.len() as u32) };
+    if ranges.is_empty() {
+        null_mut()
+    } else {
+        c_array(&ranges)
+    }
+}
+
+/// `ts_tree_print_dot_graph`. The file stays open.
+#[cfg_attr(feature = "capi", unsafe(no_mangle))]
+pub unsafe extern "C" fn ts_tree_print_dot_graph(tree: *const TSTree, file: Fd) {
+    // SAFETY: see the module.
+    let tree = unsafe { &*tree };
+    print_dot_graph(&tree.root, tree.lang(), file);
+}
