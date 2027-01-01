@@ -702,6 +702,7 @@ impl Parser {
             EARLIER_STEPS.min(FRUITLESS_EARLIER_STEPS.saturating_sub(recovery.fruitless_earlier));
         let mut steps = allowance;
         let adjacency = self.adjacency();
+        let declined = self.declined();
         let depth = self.stack.len();
         let mut found = None;
         'search: for keep in (1..depth).rev().take(MAX_EARLIER_ENTRIES) {
@@ -757,6 +758,7 @@ impl Parser {
             }
         }
         self.set_adjacency(adjacency);
+        self.set_declined(declined);
         if found.is_none() {
             recovery.fruitless_earlier += allowance - steps;
         }
@@ -769,12 +771,18 @@ impl Parser {
         let mut adjacency = Adjacency::new(language);
         adjacency.restart(position, spaces);
         self.set_adjacency(adjacency);
-        if let Some(external) = self
-            .lexer
-            .as_mut()
-            .and_then(|lexer| lexer.external.as_mut())
-        {
-            external.declined = None;
+        self.set_declined(None);
+    }
+
+    /// Where the scanner has declined the white space that was skipped last.
+    fn declined(&self) -> Option<usize> {
+        self.lexer.as_ref()?.external.as_ref()?.declined
+    }
+
+    fn set_declined(&mut self, declined: Option<usize>) {
+        let lexer = self.lexer.as_mut();
+        if let Some(external) = lexer.and_then(|lexer| lexer.external.as_mut()) {
+            external.declined = declined;
         }
     }
 
