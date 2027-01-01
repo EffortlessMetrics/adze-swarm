@@ -12,7 +12,8 @@
 use super::dfa::DfaPattern;
 use super::interference::{MAX_PAIR_STATES, automaton_of, band};
 use adze_ir::{Grammar, SEPARATOR_PRIORITY, Symbol, SymbolId};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use rustc_hash::FxHashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Whether each byte can be next.
 type Bytes = [bool; 256];
@@ -127,8 +128,18 @@ fn can_go_on(longer: &DfaPattern, shorter: &DfaPattern, next: &Bytes, wins_tie: 
     let (longer_live, shorter_live) = (longer.live_states(), shorter.live_states());
     let lives = |live: &[bool], state: u16| live.get(usize::from(state)).copied() == Some(true);
     let start = (longer.start(), shorter.start());
-    let mut seen = HashSet::from([start]);
+    let mut seen = FxHashSet::from_iter([start]);
     let mut pending = vec![start];
+    // Bytes that both automata treat alike differ in whether they can come next.
+    let mut bytes: Vec<(u8, bool)> = Vec::new();
+    let runs = longer.runs_with(shorter);
+    let mut runs = runs.into_iter().peekable();
+    for (byte, follows) in (0..=u8::MAX).zip(next) {
+        let begins = runs.next_if_eq(&byte).is_some();
+        if begins || bytes.last().is_none_or(|(_, last)| last != follows) {
+            bytes.push((byte, *follows));
+        }
+    }
     while let Some((left, right)) = pending.pop() {
         if seen.len() > MAX_PAIR_STATES {
             return true;
@@ -137,7 +148,7 @@ fn can_go_on(longer: &DfaPattern, shorter: &DfaPattern, next: &Bytes, wins_tie: 
         if ends && wins_tie && longer.matches(left) {
             return true;
         }
-        for (byte, follows) in (0..=u8::MAX).zip(next) {
+        for &(byte, follows) in &bytes {
             let after = (longer.next(left, byte), shorter.next(right, byte));
             if !lives(&longer_live, after.0) {
                 continue;
@@ -146,7 +157,7 @@ fn can_go_on(longer: &DfaPattern, shorter: &DfaPattern, next: &Bytes, wins_tie: 
                 if seen.insert(after) {
                     pending.push(after);
                 }
-            } else if ends && *follows {
+            } else if ends && follows {
                 return true;
             }
         }

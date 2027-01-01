@@ -88,6 +88,51 @@ A level removes a conflict from this list by choosing one rule. If that is
 the wrong rule, the parser still rejects valid input. Test an input for each
 rule that was listed.
 
+### A list followed by an optional part
+
+A block that can end with a value, as in `{ let a = 1; a + 2 }`, is easy to
+write as a struct with a `Vec<Stmt>` and an `Option<Box<Expr>>`. When a
+statement can start like an expression, that struct has two conflicts. The
+parser has to know at the first token of an empty list, and again after each
+statement, whether another statement follows. `adze stats` prints:
+
+```text
+empty `Stmt+?` in `Block` can end, or `Block` can go on, at `(` `[` `true` `false` and 11 more
+`Stmt+` in `Block` can end or go on, at `(` `[` `true` `false` and 11 more
+```
+
+Write the block without statements as a form of its own, and require at least
+one statement in the other form:
+
+```rust
+pub enum Body {
+    Value(Box<Expr>),
+    Stmts(
+        #[adze::repeat(non_empty = true)] Vec<Stmt>,
+        Option<Box<Expr>>,
+    ),
+}
+```
+
+`Option<Body>` between the braces then accepts `{}`, a value, statements, and
+statements with a value, without `glr`. Keep the list in one variant. Two
+variants that both start with a `Vec<Stmt>` conflict with each other, because
+each list has rules of its own. The
+[block grammar](../../example/src/block_values.rs) is a complete example.
+
+It also holds a lambda such as `|x| x + 1`. Its body is an enum of an
+expression or a block. The level of the lambda belongs on the expression
+variant of that enum as well, because the choice between ending the body and
+reading `+` is made there.
+
+### A name in front of a brace
+
+In `if ready { }`, a language with record literals such as `Point { x: 1 }`
+could also read `ready { }` as a record. No level can decide this for every
+input. Either change the syntax, for example with parentheses around the
+condition or a keyword in front of the literal, or enable `glr`. With `glr` the
+parser follows both readings and keeps the one that fits the rest of the text.
+
 ## Check the grouping
 
 Check the shape even when evaluation gives the same number for both
