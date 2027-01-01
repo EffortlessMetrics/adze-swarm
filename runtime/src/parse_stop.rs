@@ -57,14 +57,12 @@ enum Deadline {
 /// A parse that looks at the limits.
 #[derive(Clone, Copy)]
 struct Watch {
-    on: bool,
     asked: u32,
     cause: Option<StopCause>,
 }
 
 impl Watch {
-    const OFF: Self = Self {
-        on: false,
+    const NEW: Self = Self {
         asked: 0,
         cause: None,
     };
@@ -77,7 +75,10 @@ const QUESTIONS_PER_LOOK: u32 = 16;
 thread_local! {
     static DEADLINE: Cell<Option<Deadline>> = const { Cell::new(None) };
     static FLAGS: RefCell<Vec<Arc<AtomicBool>>> = const { RefCell::new(Vec::new()) };
-    static WATCH: Cell<Watch> = const { Cell::new(Watch::OFF) };
+    /// Whether a parse with a limit runs. This is apart from the rest because
+    /// every parse asks for it at each small step.
+    static WATCHED: Cell<bool> = const { Cell::new(false) };
+    static WATCH: Cell<Watch> = const { Cell::new(Watch::NEW) };
 }
 
 /// Run `body`, and stop each parse in it that is not done after `limit`.
@@ -208,11 +209,16 @@ fn reached(look_at_clock: bool) -> Option<StopCause> {
 /// Whether the parse on this thread has to stop. Every engine asks this between
 /// its steps and then ends in any way it likes. Once the answer is yes, it stays
 /// so until the parse has ended, and [`watched`] drops whatever comes out.
+#[inline(always)]
 pub(crate) fn requested() -> bool {
+    WATCHED.get() && ask()
+}
+
+/// Kept out of the parsers' loops, which mostly run without a limit.
+#[cold]
+#[inline(never)]
+fn ask() -> bool {
     let mut watch = WATCH.get();
-    if !watch.on {
-        return false;
-    }
     if watch.cause.is_none() {
         watch.cause = reached(watch.asked.is_multiple_of(QUESTIONS_PER_LOOK));
         watch.asked = watch.asked.wrapping_add(1);
@@ -232,20 +238,18 @@ pub(crate) fn is_limited() -> bool {
 /// Run one parse under the limits of this thread. `Err` if it was stopped,
 /// whatever it returned: some engine may have taken the stop for a mistake.
 pub(crate) fn watched<R>(parse: impl FnOnce() -> R) -> Result<R, StopCause> {
-    struct Restore(Watch);
+    struct Restore(bool, Watch);
     impl Drop for Restore {
         fn drop(&mut self) {
-            WATCH.set(self.0);
+            WATCHED.set(self.0);
+            WATCH.set(self.1);
         }
     }
     if !is_limited() {
         return Ok(parse());
     }
     // A conversion in a grammar can call another parser.
-    let _restore = Restore(WATCH.replace(Watch {
-        on: true,
-        ..Watch::OFF
-    }));
+    let _restore = Restore(WATCHED.replace(true), WATCH.replace(Watch::NEW));
     let parsed = (!requested()).then(parse);
     match (WATCH.get().cause, parsed) {
         (None, Some(parsed)) => Ok(parsed),
