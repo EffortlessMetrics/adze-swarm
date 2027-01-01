@@ -10,6 +10,7 @@ use adze::glr_parser::GLRParser;
 use adze::subtree::Subtree;
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 use std::thread;
 
@@ -39,6 +40,15 @@ fn send_sync_bounds() {
     assert_sync::<ErrorNode>();
     assert_send::<RecoveryStrategy>();
     assert_sync::<RecoveryStrategy>();
+}
+
+/// Callers may borrow a parser inside `catch_unwind`. A private field with
+/// interior mutability takes that away without changing any signature.
+#[test]
+fn parsers_are_unwind_safe() {
+    fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+    assert_unwind_safe::<adze::pure_parser::Parser>();
+    assert_unwind_safe::<adze::pure_incremental::IncrementalParser>();
 }
 
 // ---------------------------------------------------------------------------

@@ -59,7 +59,8 @@ table.goto_indexing = GotoIndexing::DirectSymbolId;
 
 ## Test Helpers
 
-Use these helpers instead of direct column math:
+Use these helpers instead of direct column math. Outside `adze-glr-core`,
+enable its `test-api` feature to import them:
 
 ```rust
 use adze_glr_core::test_helpers::test::*;
@@ -77,10 +78,11 @@ if has_accept_on_eof(&table, state) { ... }
 ## Symbol Allocation in Tests
 
 In GLR core unit tests the test allocator starts at one. This leaves
-zero available for fixtures that use the conventional public EOF ID.
+zero available for fixtures that use the conventional public EOF ID. The
+module exists only in the crate's own unit tests.
 
 ```rust
-use adze_glr_core::test_symbol_alloc::test::SymbolAllocator;
+use crate::test_symbol_alloc::test::SymbolAllocator;
 
 let mut alloc = SymbolAllocator::new();
 let token_a = alloc.next_id();  // SymbolId(1)

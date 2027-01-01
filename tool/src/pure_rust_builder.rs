@@ -290,9 +290,11 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
 ///
 /// The file may require other `.js` files, which
 /// [`evaluate_grammar_js_file`](crate::grammar_js::evaluate_grammar_js_file)
-/// describes. This function prints nothing for Cargo. A build script should
-/// print `cargo::rerun-if-changed` for the grammar, and for each of the `files`
-/// that `evaluate_grammar_js_file` returns if the grammar has modules.
+/// describes. A build script should print `cargo::rerun-if-changed` for the
+/// grammar, and for each of the `files` that `evaluate_grammar_js_file` returns
+/// if the grammar has modules. In a build script this function watches the C
+/// scanner that it compiles. It also prints a Cargo warning if the grammar needs
+/// the `glr` feature or a scanner that the crate does not have.
 pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
@@ -302,7 +304,7 @@ pub fn build_parser_from_grammar_js(
     let directories = scanner_directories(grammar_js_path);
     grammar_js_pipeline(&source, grammar_js_path, options)
         .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
-        .and_then(build_pipeline::BuildPipeline::run)
+        .and_then(build_pipeline::BuildPipeline::run_import)
         .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
 }
 
@@ -354,7 +356,8 @@ fn grammar_js_pipeline(
 /// The document holds the finished rules, so this also accepts grammars whose
 /// `grammar.js` uses JavaScript that [`build_parser_from_grammar_js`] cannot
 /// evaluate. Both functions build the same parser from the same rules, and
-/// use a C scanner that lies beside the file or in `src`.
+/// use a C scanner that lies beside the file or in `src`. They print the same
+/// Cargo warnings.
 ///
 /// # Errors
 ///
@@ -376,7 +379,7 @@ pub fn build_parser_from_grammar_json(
     let directories = scanner_directories(grammar_json_path);
     build_pipeline::BuildPipeline::from_flat(flat, options)
         .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
-        .and_then(build_pipeline::BuildPipeline::run)
+        .and_then(build_pipeline::BuildPipeline::run_import)
         .with_context(context)
 }
 

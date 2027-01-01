@@ -32,6 +32,46 @@ fn grammar_command(root: &Path, name: &str, source: &str) -> assert_cmd::Command
 }
 
 #[test]
+fn a_tree_sitter_grammar_points_to_the_import_guide() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("input.txt"), "yes").unwrap();
+    fs::write(
+        path.join("grammar.js"),
+        "module.exports = grammar({ name: 'x' })",
+    )
+    .unwrap();
+    fs::write(path.join("grammar.json"), "{}").unwrap();
+    for source in ["grammar.js", "grammar.json"] {
+        for name in ["check", "stats", "build", "doc", "parse"] {
+            grammar_command(path, name, source)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("is a Tree-sitter grammar"))
+                .stderr(predicate::str::contains("build_parser_from_grammar_js"))
+                .stderr(predicate::str::contains("import-a-tree-sitter-grammar.md"));
+        }
+    }
+    // A project that imports a grammar has no Rust grammar to build.
+    fs::create_dir(path.join("src")).unwrap();
+    fs::write(path.join("src/main.rs"), "fn main() {}").unwrap();
+    for target in [".", "src/main.rs"] {
+        grammar_command(path, "build", target)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "No adze grammar definitions found",
+            ))
+            .stderr(predicate::str::contains("import-a-tree-sitter-grammar.md"));
+    }
+    // A mistyped path is not an imported grammar.
+    grammar_command(path, "parse", "other/grammar.js")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not read grammar file"));
+}
+
+#[test]
 fn direct_syntax_errors_keep_the_cause_and_one_based_location() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();

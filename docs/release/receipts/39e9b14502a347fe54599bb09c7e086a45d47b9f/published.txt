@@ -1,0 +1,31 @@
+Adze 0.10.0 on crates.io, read back on January 1, 2027 (UTC)
+
+Public commit: 36f4f30a7c5413719cd46fcfdd63c8d92efccbb9
+Tag: v0.10.0 (annotated, not signed), points to that commit
+Release run: https://github.com/EffortlessMetrics/adze/actions/runs/53057045504 (passed, attempt 1)
+
+Each archive names the public commit in .cargo_vcs_info.json and has the
+checksum that the crates.io index lists. None is yanked.
+
+ef38f9012e80f8e9903cb3686109c6c854dd47d91d13d59a775bcc76afb3e649  adze-bdd-governance-core-0.10.0.crate
+3ea46b977382f271635eaea4eb3cf5e30adc09029e8380a9adefee2e4ace7836  adze-common-type-ops-core-0.10.0.crate
+632b465fc7e2d1b3f35bc86cc67fee5c43414a1ec25a8f9d3a53d6143663a2f5  adze-common-0.10.0.crate
+4b389c070373683c90366d9ccc59e21427be2fc5b91b5f3620282afaf76eaff5  adze-ir-0.10.0.crate
+d70ebd27e9ce6de0d62dd1116914407b795d4aa9769def04c4ba9d6b364da767  adze-glr-core-0.10.0.crate
+9b64836e909b61bc89d211121419333143935b8d1b8c9a9d20a8341e84c77fc3  adze-linecol-core-0.10.0.crate
+03dbabc272a8d09c73b072ede08f1d73e44a2cea8ab32c3001fce2c6d5ad186e  adze-macro-0.10.0.crate
+92f126ce638f4559ee6e0dc791ac22d92edca1f0be45848f3684ffc4306f05ad  adze-parsetable-metadata-0.10.0.crate
+8811680034e2aa60acd40957a4845f86b7618ef52ee8a88730e9be9b19ba68c8  adze-tablegen-0.10.0.crate
+1d7bcadc5e8e477606e5afe2f0fbdfa9dfce6eb6599f262406d745433c126aba  adze-0.10.0.crate
+05c7d0b0a8b76cc1695f67c44d5a3ec1ab3510f77252e55fddefeac1bfcfc631  adze-tool-0.10.0.crate
+ca243c44e83d5c238175aa2fab0bd8155b1089b949f1a1d9f432f176300c7ff7  adze-cli-0.10.0.crate
+
+Install check, on Linux x86_64 from a checkout of the public commit, exit 0:
+  cargo run -q --locked -p xtask -- verify-crates-io-install adze-cli --bin adze --version 0.10.0 --locked
+  installed: adze 0.10.0
+  receipt: crates.io install succeeded
+
+New project with the installed command, every Adze crate from crates.io:
+  adze init hello
+  cargo test        3 passed, 0 failed
+Not run: Windows, macOS.
