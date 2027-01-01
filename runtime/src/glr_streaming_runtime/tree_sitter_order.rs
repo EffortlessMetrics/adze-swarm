@@ -492,12 +492,22 @@ impl Source for Tokens<'_> {
         if let Some(found) = scan(&asked) {
             return Some(found);
         }
+        let usable = |token: &Token| {
+            token.extra
+                || u16::try_from(token.symbol)
+                    .is_ok_and(|symbol| !states.actions(state, SymbolId(symbol)).is_empty())
+        };
         // The scanner gives these only where the lexer finds no text. Another
         // stack can have asked for them here.
         let mode = states.table.lex_mode(state);
         let eof = u32::from(states.table.eof_symbol.0);
         let mut here = self.at.get(&end).into_iter().flatten();
-        let lexed = here.any(|token| token.symbol != eof && self.readings.has(end, mode, *token));
+        let lexed = here.any(|token| {
+            // Readings only know places where lexer modes differ. Anywhere else
+            // a token that the scanner did not give is one of the lexer.
+            let own = || usable(token) && self.scans.given(end, *token).is_none();
+            token.symbol != eof && (self.readings.has(end, mode, *token) || own())
+        });
         if !lexed && let Some(found) = scan(&states.asked_later(state)) {
             return Some(found);
         }
@@ -512,11 +522,6 @@ impl Source for Tokens<'_> {
                 scanner,
                 scanned: scanner.is_some() && self.scans.given(start, token) == scanner,
             }
-        };
-        let usable = |token: &Token| {
-            token.extra
-                || u16::try_from(token.symbol)
-                    .is_ok_and(|symbol| !states.actions(state, SymbolId(symbol)).is_empty())
         };
         let mut starts = self.after.get(&end).into_iter().flatten();
         let found = starts.find_map(|&start| {
