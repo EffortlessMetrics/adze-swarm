@@ -65,6 +65,10 @@ pub(super) struct ExternalState {
     /// Where the last skipped separator ended. The scanner declined the
     /// position in front of it and is not asked again there.
     pub(super) declined: Option<usize>,
+    /// The slots that a state asks for once the lexer has found nothing, as far
+    /// as known. They follow a token that can match nothing, so the lex mode
+    /// does not mark them. By state. Empty if there are none.
+    pub(super) later: Vec<Option<Vec<bool>>>,
 }
 
 impl ExternalState {
@@ -123,6 +127,21 @@ impl ExternalState {
             is_external: true,
             settled: usize::MAX,
         })
+    }
+
+    /// Scan for the slots in [`ExternalState::later`].
+    pub(super) fn scan_later(
+        &mut self,
+        source: &[u8],
+        position: usize,
+        state: u16,
+    ) -> Result<Option<ScannedToken>, InvalidToken> {
+        let later = self.later.get(usize::from(state)).and_then(Option::as_ref);
+        let later = later.filter(|later| !later.is_empty());
+        match later.filter(|_| self.declined != Some(position)).cloned() {
+            Some(later) => self.scan(source, position, &later),
+            None => Ok(None),
+        }
     }
 }
 
