@@ -134,7 +134,10 @@ fn choose_engine(
     let streaming_routable =
         crate::glr_streaming_runtime::language_lex_modes_match_state_count(language, state_count);
     #[cfg(not(feature = "glr"))]
-    let streaming_routable = false;
+    let streaming_routable = {
+        let _ = state_count;
+        false
+    };
     engine_dispatch_policy(
         has_conflicts,
         cfg!(feature = "glr"),
