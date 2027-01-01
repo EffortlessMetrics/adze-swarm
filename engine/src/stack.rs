@@ -925,6 +925,18 @@ impl Stack {
             self.nodes.at_mut(node as usize).first.is_rival = entry.is_rival;
         }
         self.heads.at_mut(version).node = node;
+        self.merge_into_other(version, other_than, arena)
+    }
+
+    /// Merge a version into the first one that can take it, but not into
+    /// `other_than`. The version is of no use then.
+    #[inline(always)]
+    fn merge_into_other(
+        &mut self,
+        version: Version,
+        other_than: Version,
+        arena: &mut Arena,
+    ) -> bool {
         for other in 0..self.heads.len() {
             if other != version && other != other_than && self.can_merge(other, version) {
                 self.merge_links(other, version, arena);
@@ -932,6 +944,66 @@ impl Stack {
             }
         }
         false
+    }
+
+    /// The top of a version and the node below it, if the top is a node with one
+    /// way down that nobody else has, and its subtree is no extra. A reduction
+    /// of one subtree can change such a node with [`Self::change_top`].
+    #[inline(always)]
+    pub(crate) fn own_top(&self, version: Version) -> Option<(Entry, u32)> {
+        let number = self.heads.at(version).node;
+        if number & FLAT != 0 {
+            return None;
+        }
+        let node = self.nodes.at(number as usize);
+        let Link {
+            node: below,
+            is_pending,
+            is_rival,
+            subtree: tree,
+        } = node.first;
+        if node.link_count != 1 || node.ref_count != 1 {
+            return None;
+        }
+        if tree.is_null() || tree.is_extra() {
+            return None;
+        }
+        let entry = Entry {
+            tree,
+            end: node.position,
+            state: node.state,
+            is_extra: false,
+            is_pending,
+            is_rival,
+        };
+        Some((entry, below))
+    }
+
+    /// Put `entry` in the place of what [`Self::own_top`] gave, and merge the
+    /// version as [`Self::put_node`] does. Takes over the reference to the tree,
+    /// and gives back the one to the tree before.
+    #[inline(always)]
+    pub(crate) fn change_top(&mut self, version: Version, entry: Entry, arena: &mut Arena) -> bool {
+        let number = self.heads.at(version).node as usize;
+        let below = self.nodes.at(number).first.node;
+        let before = self.index(below, arena);
+        let before = self.nodes.at(before);
+        let mut sums = Sums {
+            error_cost: before.error_cost,
+            node_count: before.node_count,
+            dynamic_precedence: before.dynamic_precedence,
+        };
+        sums.add(entry.tree);
+        let link = Link {
+            node: below,
+            is_pending: false,
+            is_rival: entry.is_rival,
+            subtree: entry.tree,
+        };
+        self.nodes
+            .at_mut(number)
+            .set(link, entry.end, sums, entry.state);
+        self.merge_into_other(version, version, arena)
     }
 
     /// [`Self::linear_entries`] out of the way of a reduction.
@@ -1369,7 +1441,11 @@ impl Stack {
             self.add_slice(&mut slices, version, number, subtrees, arena);
             return slices;
         }
+        let slices = self.pop_after_fork(version, number, goal - count, &subtrees, arena);
         self.recycle(subtrees);
+        if let Some(slices) = slices {
+            return slices;
+        }
         self.walk(version, true, arena, |_, count, _, _| {
             if count == goal {
                 Step::PopAndStop
@@ -1377,6 +1453,75 @@ impl Stack {
                 Step::Continue
             }
         })
+    }
+
+    /// [`Self::pop_count`] if there is only one way down to the node `fork`, with
+    /// the subtrees `above`, and one behind each of its links. None otherwise.
+    fn pop_after_fork(
+        &mut self,
+        version: Version,
+        fork: u32,
+        goal: u32,
+        above: &[Subtree],
+        arena: &mut Arena,
+    ) -> Option<Vec<Slice>> {
+        let fork = self.index(fork, arena);
+        let mut ways = std::mem::take(&mut self.walks);
+        let mut is_known = self.nodes.at(fork).link_count > 1;
+        for index in 0..usize::from(self.nodes.at(fork).link_count) {
+            let link = self.nodes.at(fork).link(index);
+            let mut subtrees = self.spare.pop().unwrap_or_default();
+            subtrees.extend_from_slice(above);
+            let (mut tree, mut node, mut count, mut steps) = (link.subtree, link.node, 0, 1);
+            loop {
+                if tree.is_null() {
+                    count += 1;
+                } else {
+                    subtrees.push(tree);
+                    count += u32::from(!tree.is_extra());
+                }
+                if count == goal {
+                    break;
+                }
+                let Some(next) = self.only_link(node) else {
+                    is_known = false;
+                    break;
+                };
+                (tree, node) = next;
+                steps += 1;
+            }
+            ways.push(Walk {
+                node,
+                subtree_count: steps,
+                is_pending: false,
+                subtrees,
+            });
+            if !is_known {
+                break;
+            }
+        }
+        if !is_known {
+            for way in ways.drain(..) {
+                self.recycle(way.subtrees);
+            }
+            self.walks = ways;
+            return None;
+        }
+        // C goes down all ways at the same time, so a shorter one is done first.
+        if !ways.is_sorted_by_key(|way| way.subtree_count) {
+            ways.sort_by_key(|way| way.subtree_count);
+        }
+        let mut slices = std::mem::take(&mut self.spare_slices);
+        for mut way in ways.drain(..) {
+            for tree in &way.subtrees {
+                tree.retain(arena);
+            }
+            way.subtrees.reverse();
+            self.index(way.node, arena);
+            self.add_slice(&mut slices, version, way.node, way.subtrees, arena);
+        }
+        self.walks = ways;
+        Some(slices)
     }
 
     /// `ts_stack_pop_pending`.
@@ -1691,11 +1836,11 @@ impl Stack {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, MAX_LINK_COUNT, Stack};
+    use super::{Entry, MAX_LINK_COUNT, Stack, Step};
     use crate::abi::{TSSymbol, TSSymbolMetadata};
     use crate::arena::Arena;
     use crate::length::Length;
-    use crate::subtree::{Leaf, Subtree};
+    use crate::subtree::{Leaf, Subtree, flag};
 
     fn leaf(arena: &mut Arena, symbol: TSSymbol) -> Subtree {
         let leaf = Leaf {
@@ -1811,6 +1956,93 @@ mod tests {
                 tree.release(arena);
             }
         }
+        stack.clear(arena);
+    }
+
+    /// The two links of the top lead down over different numbers of extras. The
+    /// short way gives the same slices in the same order as the general one.
+    #[test]
+    fn a_pop_behind_a_fork_is_like_the_general_one() {
+        let arena = &mut Arena::default();
+        for extras in [[0, 0], [2, 0], [0, 2], [1, 1]] {
+            let mut stack = two_versions(arena);
+            for (version, count) in extras.into_iter().enumerate() {
+                for _ in 0..count {
+                    let tree = leaf(arena, 4);
+                    // SAFETY: `make_mut` gives the only reference.
+                    let tree = unsafe { tree.make_mut(arena).with_flag(flag::EXTRA, true) };
+                    stack.push(version, tree, false, 5 + version as u16);
+                }
+                // Both ways end at the same place.
+                let rest = Leaf {
+                    symbol: 3 + version as u16,
+                    padding: Length::new(2 - count, 0, 2 - count),
+                    size: Length::new(1, 0, 1),
+                    lookahead_bytes: 1,
+                    parse_state: 1,
+                    flags: 0,
+                };
+                let metadata = TSSymbolMetadata {
+                    visible: true,
+                    named: true,
+                    supertype: false,
+                };
+                let tree = Subtree::new_leaf(arena, rest, metadata);
+                stack.push(version, tree, false, 7);
+            }
+            assert!(stack.merge(0, 1, arena));
+            let tree = leaf(arena, 2);
+            stack.push(0, tree, false, 8);
+
+            let expected = stack.walk(0, true, arena, |_, count, _, _| {
+                if count == 3 {
+                    Step::PopAndStop
+                } else {
+                    Step::Continue
+                }
+            });
+            let (above, fork) = stack.only_link(stack.heads.at(0).node).expect("one link");
+            let slices = (stack.pop_after_fork(0, fork, 2, &[above], arena)).expect("two ways");
+            assert_eq!((slices.len(), expected.len()), (2, 2));
+            for (slice, expected) in slices.iter().zip(&expected) {
+                assert!(slice.subtrees == expected.subtrees);
+                let node = |version| stack.heads.at(version).node;
+                assert_eq!(node(slice.version), node(expected.version));
+            }
+            for slice in slices.iter().chain(&expected) {
+                for tree in &slice.subtrees {
+                    tree.release(arena);
+                }
+            }
+            stack.clear(arena);
+        }
+    }
+
+    /// A reduction of one subtree changes the node in place, but not one that
+    /// another version has too.
+    #[test]
+    fn a_reduction_of_one_subtree_changes_only_an_own_node() {
+        let arena = &mut Arena::default();
+        let mut stack = two_versions(arena);
+        stack.copy_version(0, arena);
+        assert!(stack.own_top(0).is_none());
+        stack.remove_version(2, arena);
+
+        let (mut entry, below) = stack.own_top(0).expect("only this version has it");
+        assert_eq!((entry.state, entry.end.bytes), (5, 1));
+        entry.tree.release(arena);
+        entry.tree = leaf(arena, 3);
+        entry.state = 9;
+        assert!(!stack.change_top(0, entry, arena));
+        assert_eq!(stack.own_top(0).map(|(_, below)| below), Some(below));
+
+        let (mut entry, _) = stack.own_top(0).expect("only this version has it");
+        entry.tree.release(arena);
+        entry.tree = leaf(arena, 4);
+        entry.state = 6;
+        assert!(stack.change_top(0, entry, arena));
+        stack.halt_in(0, 9);
+        assert_eq!(versions(&stack), [(9, 1, false, 0), (6, 1, true, 2)]);
         stack.clear(arena);
     }
 
