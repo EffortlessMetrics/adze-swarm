@@ -54,6 +54,7 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("twigs"))?;
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
+    std::fs::create_dir(path.join("blocks"))?;
     std::fs::create_dir(path.join("parts"))?;
     std::fs::create_dir(path.join("calls"))?;
     std::fs::create_dir(path.join("stars"))?;
@@ -175,6 +176,14 @@ opt-level = 2
         (
             "parts/scanner.c",
             include_str!("fixtures/upstream_grammar_import/parts_scanner.c"),
+        ),
+        (
+            "blocks/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/blocks.js"),
+        ),
+        (
+            "blocks/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/blocks_scanner.c"),
         ),
         (
             "ties.js",
