@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.875.earlier-repair.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "In both parsers, if no repair at an unexpected token reads 24 more tokens or finishes, one missing token in front of any of the last 12 stack entries is tried, and the text from there is read again. It is accepted when 24 tokens from the unexpected one on, or the rest, can be read. A missing keyword in front of a brace in the match control gives one error at the first token that does not fit. The plain streaming parse forgets stacks of undone insertions when it leaves out a character."
+non_goals = ["No change to valid input, the message and expected fields, the JSON or support tiers, no second missing token further back, and no single error for every mistake."]
+return_conditions = ["Repeat the measurement with one character or keyword removed, and the time for heavily damaged files, when the order of repairs, the 12 entries or the steps for them change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-875-earlier-repair-v1.toml",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "example/src/statements.rs",
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/recovery.rs",
+    "glr-core/src/driver/tests.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/recovery.rs",
+    "runtime/tests/syntax_error_recovery.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+]
+forbidden_seams = ["ir/src", "macro/src", "tablegen/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

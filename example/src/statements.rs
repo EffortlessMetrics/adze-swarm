@@ -232,3 +232,119 @@ pub mod calls {
         _whitespace: (),
     }
 }
+
+/// Choices and records, as in Rust. Without its `match`, `x {` starts a record,
+/// and the first arm no longer fits. The sum is ambiguous, so with the `glr`
+/// feature this uses the streaming parser.
+#[adze::grammar("matches")]
+pub mod matches {
+    /// One or more statements.
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Program {
+        /// The statements in source order.
+        #[adze::repeat(non_empty = true)]
+        pub statements: Vec<Statement>,
+    }
+
+    /// `let name = value;`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Statement {
+        #[adze::leaf(text = "let")]
+        _let: (),
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        #[adze::leaf(text = "=")]
+        _equals: (),
+        /// The value after `=`.
+        pub value: Value,
+        #[adze::leaf(text = ";")]
+        _end: (),
+    }
+
+    /// Any value.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Value {
+        /// `match name { 1 => 2, 3 => 4 }`
+        Match(Match),
+        /// `name { part: 1, other: 2 }`
+        Record(Record),
+        /// Decimal digits.
+        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.to_string())] String),
+        /// `left + right`, grouped either way.
+        Add(Box<Value>, #[adze::leaf(text = "+")] (), Box<Value>),
+    }
+
+    /// `match name { 1 => 2, 3 => 4 }`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Match {
+        #[adze::leaf(text = "match")]
+        _match: (),
+        /// What is compared.
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        #[adze::leaf(text = "{")]
+        _open: (),
+        /// The arms in source order.
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(
+            #[adze::leaf(text = ",")]
+            ()
+        )]
+        pub arms: Vec<Arm>,
+        #[adze::leaf(text = "}")]
+        _close: (),
+    }
+
+    /// `1 => 2`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Arm {
+        /// The pattern.
+        #[adze::leaf(pattern = r"\d+", transform = |v| v.to_string())]
+        pub pattern: String,
+        /// The literal `=>`.
+        #[adze::leaf(text = "=>")]
+        pub arrow: (),
+        /// The result.
+        pub value: Value,
+    }
+
+    /// `name { part: 1, other: 2 }`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Record {
+        /// The type.
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        #[adze::leaf(text = "{")]
+        _open: (),
+        /// The parts in source order.
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(
+            #[adze::leaf(text = ",")]
+            ()
+        )]
+        pub parts: Vec<Part>,
+        #[adze::leaf(text = "}")]
+        _close: (),
+    }
+
+    /// `part: 1`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Part {
+        /// The name before `:`.
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        /// The literal `:`.
+        #[adze::leaf(text = ":")]
+        pub colon: (),
+        /// The value.
+        pub value: Value,
+    }
+
+    /// Whitespace between tokens.
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}
