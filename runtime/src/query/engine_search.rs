@@ -530,15 +530,19 @@ fn begins_inside(node: &PatternNode, is_top: bool) -> bool {
     }
 }
 
-/// A match of one pattern.
+/// A match of one pattern. There can be one for each word of a text, so this is
+/// small.
 #[derive(Clone, Copy)]
 struct Hit {
-    /// The top node, or the parent of the siblings at the top. The flag is not
-    /// set if the document has no parent of them.
-    top: (usize, bool),
+    /// The top node, or the parent of the siblings at the top.
+    top: u32,
     /// The place of its captures.
-    start: usize,
-    count: usize,
+    start: u32,
+    count: u16,
+    /// Not set if the document has no parent of the siblings.
+    has_top: bool,
+    /// Whether the predicates hold for it.
+    holds: bool,
 }
 
 /// The matches of one pattern.
@@ -546,25 +550,32 @@ struct Hit {
 pub(super) struct Hits {
     hits: Vec<Hit>,
     /// Those of all matches, each in the order of the text.
-    captures: Vec<(u32, NodeId)>,
+    captures: Vec<(u32, u32)>,
 }
 
-/// The captures of a match by their names, in the order of the text.
-pub(super) type Captures<'a> = &'a [(u32, NodeId)];
+/// The captures of a match by their names, in the order of the text. The second
+/// number is that of the node.
+pub(super) type Captures<'a> = &'a [(u32, u32)];
 
 impl Hits {
     fn captures(&self, hit: Hit) -> Captures<'_> {
-        let captures = self.captures.get(hit.start..hit.start + hit.count);
+        let start = hit.start as usize;
+        let captures = self.captures.get(start..start + usize::from(hit.count));
         captures.unwrap_or_default()
     }
 
-    /// The matches by their top nodes.
+    pub(super) fn len(&self) -> usize {
+        self.hits.len()
+    }
+
+    /// The matches by their top nodes, and whether the predicates hold for each.
     pub(super) fn groups(
         &self,
-    ) -> impl Iterator<Item = (NodeId, impl Iterator<Item = Captures<'_>>)> {
-        self.hits.chunk_by(|a, b| a.top.0 == b.top.0).map(|hits| {
-            let top = hits.first().map_or(0, |hit| hit.top.0);
-            (NodeId::new(top), hits.iter().map(|hit| self.captures(*hit)))
+    ) -> impl Iterator<Item = (NodeId, impl Iterator<Item = (Captures<'_>, bool)>)> {
+        self.hits.chunk_by(|a, b| a.top == b.top).map(|hits| {
+            let top = hits.first().map_or(0, |hit| hit.top);
+            let hits = hits.iter().map(|hit| (self.captures(*hit), hit.holds));
+            (NodeId::new(top as usize), hits)
         })
     }
 
@@ -573,29 +584,40 @@ impl Hits {
     fn sort(&mut self, has_choices: bool) -> bool {
         let mut hits = std::mem::take(&mut self.hits);
         hits.sort_by(|a, b| {
-            (a.top.cmp(&b.top)).then_with(|| order(self.captures(*a), self.captures(*b)))
+            let (top, other) = ((a.top, a.has_top), (b.top, b.has_top));
+            (top.cmp(&other)).then_with(|| order(self.captures(*a), self.captures(*b)))
         });
-        let is_same_top = |hits: &[Hit]| matches!(hits, [a, b] if a.top == b.top);
+        let is_same_top =
+            |hits: &[Hit]| matches!(hits, [a, b] if a.top == b.top && a.has_top == b.has_top);
         let is_certain = !has_choices || !hits.windows(2).any(is_same_top);
         self.hits = hits;
         is_certain
     }
 }
 
+/// Whether the predicates of the pattern with this number hold for these
+/// captures.
+pub(super) type Holds<'a> = &'a dyn Fn(usize, &[(u32, Node<'_>)]) -> bool;
+
 /// The matches of each pattern that the engine can run, in the order of their
 /// top nodes. None stands for a pattern that it can't run.
+///
+/// This asks about the predicates at once, as Tree-sitter does, when the node
+/// and its text are close at hand.
 pub(super) fn find(
     query: &Query,
+    holds: Holds<'_>,
     document: &AdzeDocument,
     root: NodeId,
     range: Option<&Range<usize>>,
     root_only: bool,
 ) -> Vec<Option<Hits>> {
-    find_all(query, document, root, range, root_only).unwrap_or_default()
+    find_all(query, holds, document, root, range, root_only).unwrap_or_default()
 }
 
 fn find_all(
     query: &Query,
+    holds: Holds<'_>,
     document: &AdzeDocument,
     root: NodeId,
     range: Option<&Range<usize>>,
@@ -639,31 +661,52 @@ fn find_all(
         names.push(Capture::named(name)?);
     }
     let mut numbers = tree.numbers(Shape::Rules);
-    let mut number = |node: Node<'_>| numbers.of(node);
+    let mut number = |node: Node<'_>| u32::try_from(numbers.of(node)?).ok();
+    let own_root = u32::try_from(root.as_usize()).ok()?;
+    // For these, two matches never have the same top node.
+    let finds_one: Vec<_> = (query.patterns.iter())
+        .map(|pattern| {
+            let is_simple = !matches!(pattern.root.test, NodeTest::Siblings | NodeTest::OneOf(_));
+            is_simple && pattern.root.children.is_empty()
+        })
+        .collect();
+    let mut own = Vec::new();
     let mut is_known = true;
     let is_complete = tree.search(&plan.query, start_node, &limits, |pattern, captures| {
         let read = || {
             let index = *plan.patterns.get(pattern)?;
             let hits = hits.get_mut(index)?.as_mut()?;
-            let pattern = &query.patterns.get(index)?.root;
-            let start = hits.captures.len();
-            let mut top = (0, false);
+            let pattern = query.patterns.get(index)?;
+            own.clear();
+            let mut top = None;
             for (node, name) in captures {
                 match *names.get(name as usize)? {
-                    Capture::Own(id) => hits.captures.push((id, NodeId::new(number(node)?))),
+                    Capture::Own(id) => own.push((id, node)),
                     Capture::Top
-                        if matches!(pattern.test, NodeTest::AnyNamed) && !node.is_named() =>
+                        if matches!(pattern.root.test, NodeTest::AnyNamed) && !node.is_named() =>
                     {
-                        hits.captures.truncate(start);
                         return Some(());
                     }
-                    Capture::Top => top = (number(node)?, true),
-                    Capture::Sibling if node == start_node => top = (root.as_usize(), false),
-                    Capture::Sibling => top = (number(node.parent(Shape::Visible)?)?, true),
+                    Capture::Top => top = Some(node),
+                    Capture::Sibling if node == start_node => {}
+                    Capture::Sibling => top = Some(node.parent(Shape::Visible)?),
                 }
             }
-            let count = hits.captures.len() - start;
-            hits.hits.push(Hit { top, start, count });
+            let holds = pattern.predicates.is_empty() || holds(index, &own);
+            if !holds && *finds_one.get(index)? {
+                return Some(());
+            }
+            let start = u32::try_from(hits.captures.len()).ok()?;
+            for (id, node) in &own {
+                hits.captures.push((*id, number(*node)?));
+            }
+            hits.hits.push(Hit {
+                top: top.map_or(Some(own_root), &mut number)?,
+                start,
+                count: u16::try_from(own.len()).ok()?,
+                has_top: top.is_some(),
+                holds,
+            });
             Some(())
         };
         is_known &= read().is_some();

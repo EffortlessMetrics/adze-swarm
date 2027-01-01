@@ -4,7 +4,6 @@ use super::source_nodes::{SourceNode, SourceNodes};
 use super::source_position::SourceLineIndex;
 use super::*;
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
 
 impl NodeFlags {
     /// Classify a selected node before the postorder propagation of child errors.
@@ -96,7 +95,8 @@ fn build_nodes(
     let mut nodes = Vec::with_capacity(node_count);
     let mut edges: Vec<EdgeRecord> = Vec::with_capacity(node_count.saturating_sub(1));
     let mut links = Vec::with_capacity(node_count);
-    let mut pending = vec![(source.root(), None::<NonZeroUsize>)];
+    // Rows to add, each with the place of its incoming edge plus one.
+    let mut pending = vec![(source.root(), 0usize)];
     let mut line = 0;
     while let Some((row, incoming)) = pending.pop() {
         #[cfg(test)]
@@ -107,8 +107,8 @@ fn build_nodes(
         };
         let children = source.children(row);
         let id = NodeId::new(nodes.len());
-        if let Some(index) = incoming {
-            edges[index.get() - 1].child_id = id;
+        if let Some(edge) = incoming.checked_sub(1).and_then(|at| edges.get_mut(at)) {
+            edge.child_id = id.into();
         }
         let visible_id = node.alias_symbol_id.unwrap_or(node.symbol_id);
         nodes.push(NodeRecord {
@@ -118,15 +118,11 @@ fn build_nodes(
             point_range: positions.point_range_near(node.bytes.clone(), &mut line),
             edge_range: EdgeRange::new(edges.len(), children.len()),
             alias_symbol_id: node.alias_symbol_id,
-            flags: NodeFlags::from_source_node(
-                language,
-                node,
-                incoming.is_none() && error_count > 0,
-            ),
+            flags: NodeFlags::from_source_node(language, node, incoming == 0 && error_count > 0),
         });
         links.push(NodeLinks {
-            incoming,
-            subtree_end: nodes.len(),
+            incoming: Short::new(incoming),
+            subtree_end: Short::new(nodes.len()),
         });
 
         // Allocate each parent's edges together. The child fills in its own
@@ -136,29 +132,47 @@ fn build_nodes(
             let field_id = source
                 .node(child)
                 .and_then(|child| child.field)
-                .and_then(|field| field_ids.get(field).copied().flatten());
+                .and_then(|field| field_ids.get(field as usize).copied().flatten());
             edges.push(EdgeRecord {
-                parent_id: id,
-                child_id: NodeId::new(0), // the root is never an edge target
-                child_index,
+                parent_id: id.into(),
+                child_id: Short(0), // the root is never an edge target
+                child_index: Short::new(child_index),
                 field_id,
                 unresolved_field_name: field_id
                     .is_none()
                     .then(|| source.field_name(child))
                     .flatten()
-                    .map(Box::from),
+                    .map(|name| Box::new(Box::from(name))),
             });
-            pending.push((child, NonZeroUsize::new(edges.len())));
+            pending.push((child, edges.len()));
         }
         pending[base..].reverse();
+        if crate::parse_stop::requested() {
+            // Nobody gets to see the tree, so the root is enough.
+            nodes.truncate(1);
+            for root in &mut nodes {
+                root.edge_range = EdgeRange::new(0, 0);
+            }
+            return SyntaxTree {
+                root_id: NodeId::new(0),
+                nodes,
+                edges: Vec::new(),
+                links: vec![NodeLinks {
+                    incoming: Short(0),
+                    subtree_end: Short(1),
+                }],
+                vectors: Default::default(),
+            };
+        }
     }
 
     // Outgoing edges follow incoming edges, so each child is complete
     // before it contributes to its parent in this reverse pass.
     for edge in edges.iter().rev() {
-        let parent = edge.parent_id.as_usize();
-        let child = edge.child_id.as_usize();
-        links[parent].subtree_end = links[parent].subtree_end.max(links[child].subtree_end);
+        let parent = edge.parent_id.get();
+        let child = edge.child_id.get();
+        let end = links[parent].subtree_end.0.max(links[child].subtree_end.0);
+        links[parent].subtree_end = Short(end);
         nodes[parent].flags.has_error |= nodes[child].flags.has_error;
     }
     debug_assert_eq!(nodes.len(), node_count);

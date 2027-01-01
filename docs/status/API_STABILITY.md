@@ -48,6 +48,20 @@ called, including `leave_node` for the nodes already entered. Visitors that
 relied on the old behavior should return `VisitorAction::SkipChildren`, which
 does call `leave_node` for the skipped node.
 
+## Change after 0.10.0 for query patterns
+
+The experimental types in `adze::query::ast` gain public fields (#876):
+
+- `PatternNode`: `absent_fields`, `supertype` and `more_captures`.
+- `PropertySetting` and `PropertyPredicate`: `pattern_index`.
+
+Code that builds a `PatternNode` with a struct literal should call
+`PatternNode::new` and then set the fields that it needs, so that later fields
+don't break it. A literal of the other two types needs `pattern_index`, the
+number of the pattern from 0. `NodeTest` gains `Error` and `Siblings`; it was
+already `#[non_exhaustive]`. Code that only compiles queries and runs them
+needs no changes.
+
 ## Stability Levels
 
 | Level | Meaning |
@@ -207,7 +221,10 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > Input over 1,024 tokens may retain 1,024 links per token instead.
 > `GlrStackLimit` carries the one that was reached. After 0.10.0,
 > `ambiguity_budget::with_ambiguity_limit` sets a stricter limit on links for one
-> closure, and `Driver::lower_shared_link_limit` for one driver. The
+> closure, and `Driver::lower_shared_link_limit` for one driver. Also after
+> 0.10.0, `parse_stop` can end a generated parse at a deadline or by a flag. The
+> parse then returns `ParseErrorReason::Stopped(StopCause)`. `Driver::stop_when`
+> ends the parses of one driver with a `GlrError`, which does not name the stop. The
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 >

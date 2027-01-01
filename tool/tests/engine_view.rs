@@ -16,7 +16,7 @@ fn language() -> Generated {
 }
 
 fn parse(text: &str) -> Tree {
-    view::parse_generated(language(), text, None).unwrap()
+    view::parse_generated(language(), text, None, None).unwrap()
 }
 
 type Facts = (usize, u16, u16, u16, usize, usize);
@@ -85,7 +85,7 @@ fn check(text: &str) {
     let wrong =
         (walk(&tree, Shape::Raw).iter()).any(|(node, _)| node.is_error() || node.is_missing());
     assert_eq!(tree.mistake_count() > 0, wrong, "{text:?}");
-    let mistakes = tree.mistakes();
+    let mistakes = tree.mistakes(|| false);
     assert_eq!(mistakes.len(), tree.mistake_count(), "{text:?}");
     for mistake in mistakes {
         assert!(mistake.start <= mistake.end && mistake.end <= text.len());
@@ -141,7 +141,7 @@ fn every_way_around_the_tree_agrees() {
 fn mistakes_name_what_would_fit() {
     let tree = parse("[1, 2 3]");
     let language = tree.language();
-    let found = tree.mistakes();
+    let found = tree.mistakes(|| false);
     let [mistake] = found.as_slice() else {
         panic!("{found:?}");
     };
@@ -153,10 +153,10 @@ fn mistakes_name_what_would_fit() {
     assert!(matches!(mistake.found, Found::Token(_)));
 
     let tree = parse("[1");
-    let found = tree.mistakes();
+    let found = tree.mistakes(|| false);
     assert_eq!((found.len(), found[0].found), (1, Found::End));
     assert_eq!((found[0].start, found[0].end), (2, 2));
-    assert!(parse("[1]").mistakes().is_empty());
+    assert!(parse("[1]").mistakes(|| false).is_empty());
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn an_edited_tree_gives_the_tree_of_the_new_text() {
         new_end_point: point(8),
     }]);
     let text = "[1, null, 3]";
-    let new = view::parse_generated(language(), text, Some(&edited)).unwrap();
+    let new = view::parse_generated(language(), text, Some(&edited), None).unwrap();
     let list = |tree: &Tree| -> Vec<_> {
         (walk(tree, Shape::Rules).iter())
             .map(|(node, _)| (node.symbol(), node.start_byte(), node.end_byte()))

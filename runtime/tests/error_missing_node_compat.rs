@@ -57,7 +57,7 @@ fn ts_missing_ranges(tree: &Tree) -> Vec<Range<usize>> {
         .into_iter()
         .filter(|node| node.is_missing())
         .map(|node| {
-            assert!(node.is_error());
+            assert!(!node.is_error());
             assert!(node.has_error());
             node.byte_range()
         })
@@ -95,29 +95,17 @@ fn error_missing_node_compat_projects_missing_child_under_empty_start() -> Resul
     assert!(ts_root.has_error());
     assert_eq!(ts_root.byte_range(), native_root.byte_range());
     assert_eq!(
-        (
-            ts_root.start_position().row,
-            ts_root.start_position().column
-        ),
-        (
-            native_root.point_range().start.row,
-            native_root.point_range().start.column
-        )
+        ts_root.start_position(),
+        native_root.point_range().start.into()
     );
-    assert_eq!(
-        (ts_root.end_position().row, ts_root.end_position().column),
-        (
-            native_root.point_range().end.row,
-            native_root.point_range().end.column
-        )
-    );
+    assert_eq!(ts_root.end_position(), native_root.point_range().end.into());
 
     assert_eq!(native_root.child_count(), 1);
     assert_eq!(ts_root.child_count(), 1);
     let native_missing = native_root.child(0).ok_or("missing native child")?;
     let ts_missing = ts_root.child(0).ok_or("missing projected child")?;
     assert!(native_missing.is_missing() && native_missing.is_error() && native_missing.has_error());
-    assert!(ts_missing.is_missing() && ts_missing.is_error() && ts_missing.has_error());
+    assert!(ts_missing.is_missing() && !ts_missing.is_error() && ts_missing.has_error());
     assert_eq!(native_missing.byte_range(), 0..0);
     assert_eq!(ts_missing.byte_range(), native_missing.byte_range());
     assert_eq!(ts_missing.start_position(), ts_root.start_position());

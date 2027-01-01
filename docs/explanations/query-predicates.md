@@ -145,7 +145,8 @@ supported.
 Current non-claims:
 
 - no full Tree-sitter query parity;
-- no directive-driven highlighting or injection semantics;
+- no directives beyond those that
+  [`HighlightLanguage`](../reference/query-compatibility.md#highlight-a-document) applies;
 - no custom predicate API support contract;
 - no query matching over every GLR forest alternative;
 - no Stable support-tier promotion.

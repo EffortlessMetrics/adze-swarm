@@ -98,6 +98,13 @@ owner = "#871"
 note = "Lower limit for ambiguous input with glr."
 
 [[surface]]
+path = "adze::parse_stop"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Time limit and stop flag for generated parsers."
+
+[[surface]]
 path = "adze::extract_budget"
 class = "intended"
 desired = "intended"

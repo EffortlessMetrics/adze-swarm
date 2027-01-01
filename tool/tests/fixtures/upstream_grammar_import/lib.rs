@@ -741,6 +741,7 @@ fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
         "(target) @v",
         "(value/number) @v",
         "(target/name) @v",
+        "(target /name) @v",
         "(entry value: (target/name) @v)",
         "(loop name: (target/name) @v)",
     ];
@@ -2432,6 +2433,8 @@ fn a_missing_bracket_is_one_mistake_where_lines_matter() {
         ("g(a, k(b)\n", "h", 11),
         ("g(a,, b)\n", ",", 12),
         ("g(a))\n", ")", 12),
+        // Without `def`, this is a call, and the `:` is the first surprise.
+        ("f(a):\n  h(b, c)\n", ":", 13),
     ] {
         let source = format!("{first}{rest}");
         same_mistakes!(blocks, plain, &*source; forked_blocks, forked, &*source;);
@@ -2446,4 +2449,180 @@ fn a_missing_bracket_is_one_mistake_where_lines_matter() {
     check(document, &source, &["h", "h"], 10);
     let document = forked_blocks::parse_document(&source).unwrap();
     check(document, &source, &["h"], 0);
+}
+
+/// Stop a parse at each place where it asks. Nothing of it may reach the next.
+#[test]
+fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
+    use adze::document::{ParseOptions, SourceEdit};
+    use adze::errors::ParseErrorReason;
+    use adze::parse_stop::{StopCause, stop_after};
+    macro_rules! stops {
+        ($module:ident, $($source:expr),+) => {$({
+            let source: &str = $source;
+            let parse = || $module::parse_document(source);
+            let show = |document: &AdzeDocument| {
+                let mut nodes = vec![document.tree().root()];
+                let mut shown = format!("{:?}", document.diagnostics());
+                while let Some(node) = nodes.pop() {
+                    shown += &format!(" {:?} {:?}", node.kind_name(), node.byte_range());
+                    nodes.extend((0..node.child_count()).filter_map(|at| node.child(at)));
+                }
+                shown
+            };
+            let whole = show(&parse().unwrap());
+            let mut questions = 0;
+            loop {
+                let (document, reached) = stop_after(questions, parse);
+                if !reached {
+                    assert_eq!(show(&document.unwrap()), whole, "{source:?}");
+                    break;
+                }
+                let errors = document.unwrap_err();
+                assert!(
+                    matches!(
+                        errors.as_slice(),
+                        [error] if error.start == 0
+                            && error.end == 0
+                            && matches!(
+                                error.reason,
+                                ParseErrorReason::Stopped(StopCause::StopFlag)
+                            )
+                    ),
+                    "{questions} in {source:?}: {errors:?}"
+                );
+                assert_eq!(show(&parse().unwrap()), whole, "{questions} in {source:?}");
+                questions += 1 + questions / 20;
+            }
+            assert!(questions > 1, "{source:?} never asks");
+            // The same for a later version of the text.
+            let (old, mut questions) = (parse().unwrap(), 0);
+            let new = format!("{source} ");
+            let edit = SourceEdit {
+                start_byte: source.len(),
+                old_end_byte: source.len(),
+                new_end_byte: new.len(),
+            };
+            let again = || old.reparse(&new, &[edit], ParseOptions::default());
+            let next = show(&again().unwrap());
+            loop {
+                let (document, reached) = stop_after(questions, again);
+                let Err(errors) = document else {
+                    assert!(!reached && questions > 1, "{source:?}");
+                    assert_eq!(show(&document.unwrap()), next, "{source:?}");
+                    break;
+                };
+                assert!(reached && errors.len() == 1, "{errors:?}");
+                assert!(matches!(errors[0].reason, ParseErrorReason::Stopped(_)));
+                assert_eq!(show(&again().unwrap()), next, "{questions} in {source:?}");
+                questions += 1 + questions / 20;
+            }
+            // A search for other readings that stops is not the last word.
+            let document = parse().unwrap();
+            let all = format!("{:?}", parse().unwrap().ambiguities());
+            for questions in [0, 1, 5, 20] {
+                let (found, reached) = stop_after(questions, || document.ambiguities().len());
+                assert!(!reached || found == 0);
+            }
+            assert_eq!(format!("{:?}", document.ambiguities()), all);
+        })+};
+    }
+    // Valid text takes Tree-sitter's own steps, and a mistake the driver.
+    stops!(ties, "a * b; a<b<c> > d; {a(b * c)}", "a * b; a<b ? c; (d");
+    stops!(stacks, "[ a -b c ];", "[ a -b c ]; a ? b; [ a ];");
+    stops!(
+        comments,
+        r#""a" a: /* two */ b: # c"#,
+        "a: /* one */ ) # two\n b:"
+    );
+    stops!(
+        forked_comments,
+        r#""a" a: /* two */ b: # c"#,
+        "a: /* one */ ) # two\n b:"
+    );
+    stops!(json, "[1, {\"a\": null}]", "[1, {\"a\" null}, ]");
+    // In a text this long, Tree-sitter's steps ask on the way too.
+    stops!(
+        json,
+        &"[1, {\"a\": null}]\n".repeat(40),
+        &"[1, {\"a\" null}, ]\n".repeat(40)
+    );
+}
+
+/// A limit also holds while the mistakes are described, so that the first look
+/// at them is no surprise. Without one, that is work for whoever looks.
+#[test]
+fn a_time_limit_ends_long_parses_with_and_without_mistakes() {
+    use adze::errors::ParseErrorReason;
+    use adze::parse_stop::{StopCause, with_time_limit};
+    use std::time::Duration;
+    for part in ["[1, {\"a\": null}],\n", "[1, {\"a\" null}, ]],\n"] {
+        let source = part.repeat(100_000);
+        let limited = |limit| with_time_limit(limit, || json::parse_document(&source));
+        let errors = limited(Duration::from_millis(5)).unwrap_err();
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        let time = matches!(
+            error.reason,
+            ParseErrorReason::Stopped(StopCause::TimeLimit)
+        );
+        assert!(time, "{error:?}");
+    }
+    let source = "[1, {\"a\" null}, ]],\n".repeat(50);
+    let limited = with_time_limit(Duration::from_secs(3600), || json::parse_document(&source));
+    let free = json::parse_document(&source).unwrap();
+    assert_eq!(limited.unwrap().diagnostics(), free.diagnostics());
+}
+
+/// Tree-sitter reads a wrong byte as no character at all.
+#[test]
+fn bytes_that_are_not_utf8_give_the_tree_of_tree_sitter() {
+    macro_rules! check {
+        ($module:ident, $language:expr, $($source:expr),+) => {{
+            let compatible = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            );
+            let mut ours = adze::ts_compat::Parser::new();
+            ours.set_language(&compatible.unwrap()).unwrap();
+            let mut theirs = tree_sitter::Parser::new();
+            theirs.set_language(&$language.into()).unwrap();
+            $(for wrong in [
+                &b"\xff"[..], b"\x80\x80", b"\xe2\x82", b"\xc0\xaf", b"\xed\xa0\x80",
+                b"\xf0\x9f\x98", b"\xf5\x80\x80\x80", b"\x1a", b"\0",
+            ] {
+                let source: &str = $source;
+                for at in (0..=source.len()).filter(|at| source.is_char_boundary(*at)) {
+                    let (before, after) = source.as_bytes().split_at(at);
+                    let text = [before, wrong, after].concat();
+                    let tree = ours.parse(&text, None).unwrap();
+                    let expected = theirs.parse(&text, None).unwrap();
+                    let mut open = vec![(tree.root_node(), expected.root_node())];
+                    while let Some((node, expected)) = open.pop() {
+                        assert_eq!(node.kind(), expected.kind(), "{text:x?}");
+                        assert_eq!(node.byte_range(), expected.byte_range(), "{text:x?}");
+                        assert_eq!(node.is_error(), expected.is_error(), "{text:x?}");
+                        assert_eq!(node.is_missing(), expected.is_missing(), "{text:x?}");
+                        assert_eq!(
+                            node.child_count(),
+                            expected.child_count(),
+                            "{:?}\n{}\n{}",
+                            String::from_utf8_lossy(&text),
+                            tree.root_node().to_sexp(),
+                            expected.to_sexp()
+                        );
+                        open.extend((0..node.child_count()).map(|index| {
+                            (node.child(index).unwrap(), expected.child(index).unwrap())
+                        }));
+                    }
+                }
+            })+
+        }};
+    }
+    check!(json, tree_sitter_json::LANGUAGE, r#"[1, {"éa": null}] // b"#);
+    let comments = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    // The scanner sees them too.
+    check!(comments, comments, "a: #!b c\nd: e", "a: #b\nc: d");
 }

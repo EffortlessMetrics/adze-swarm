@@ -117,7 +117,7 @@ The C library is what differs between machines. The program brings its own
 allocator, and the script hides AVX2 from glibc, which picks its `memcpy` by
 processor. What is left is glibc's version: 2.39 gave counts up to 1.7 percent
 higher than 2.43 on the hosted runner. The recorded counts come from a machine
-with glibc 2.39, when the five grammars moved to `adze-engine`: they ran 6 to 17
+with glibc 2.39, when the five grammars moved to `adze-engine`: they ran 4 to 9
 times more instructions before. The next run on the hosted runner can replace
 them.
 

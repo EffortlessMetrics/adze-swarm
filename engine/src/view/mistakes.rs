@@ -4,7 +4,7 @@
 //! through the parse table to the state in which the parser was, and the table
 //! says which tokens would have been right there.
 
-use super::{Level, Node, Shape, Tree};
+use super::{Level, Node, Shape, Stop, Tree};
 use crate::abi::*;
 use crate::language::Lang;
 
@@ -95,8 +95,11 @@ impl Tree {
 
     /// The mistakes in the order of the text. An `ERROR` node with others in it
     /// counts once.
+    ///
+    /// This asks `stop` between its steps, and ends early with only some of
+    /// them once that says so.
     #[must_use]
-    pub fn mistakes(&self) -> Vec<Mistake<'_>> {
+    pub fn mistakes(&self, stop: Stop) -> Vec<Mistake<'_>> {
         let language = self.language();
         let mut found = Vec::new();
         let mut stack = vec![Entry {
@@ -107,12 +110,15 @@ impl Tree {
         }];
         let root = self.root();
         if root.is_error() {
-            found.push(describe(language, &mut stack, root));
+            found.push(describe(language, &mut stack, stop, root));
             return found;
         }
         // For each node on the way: its children, and the stack in front of it.
         let mut open = vec![(root, Level::new(root, 0), 1)];
         while let Some((parent, children, height)) = open.last_mut() {
+            if stop() {
+                break;
+            }
             let Some(child) = children.next() else {
                 let (parent, height) = (*parent, *height);
                 open.pop();
@@ -124,9 +130,9 @@ impl Tree {
                 continue;
             };
             if child.is_error() {
-                found.push(describe(language, &mut stack, child));
+                found.push(describe(language, &mut stack, stop, child));
             } else if child.is_missing() {
-                found.push(describe(language, &mut stack, child));
+                found.push(describe(language, &mut stack, stop, child));
                 push(language, &mut stack, child);
             } else if child.has_error() && !child.is_token() {
                 open.push((child, Level::new(child, 0), stack.len()));
@@ -138,9 +144,9 @@ impl Tree {
     }
 
     /// The first token behind this byte that can not stand anywhere.
-    fn token_from(&self, byte: usize) -> Option<Node<'_>> {
+    fn token_from(&self, byte: usize, stop: Stop) -> Option<Node<'_>> {
         let mut open = vec![Level::new(self.root(), 0)];
-        while let Some(level) = open.last_mut() {
+        while let Some(level) = open.last_mut().filter(|_| !stop()) {
             match level.next() {
                 None => {
                     open.pop();
@@ -182,11 +188,12 @@ fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
 
 /// Take back what the parser did with the tokens in front only because it had
 /// seen the next one. Returns the entries that are gone, the top one first.
-fn reopen<'t>(language: Lang, stack: &mut Vec<Entry<'t>>) -> Vec<Entry<'t>> {
+fn reopen<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, stop: Stop) -> Vec<Entry<'t>> {
     let mut height = stack.len();
     let mut gone = Vec::new();
     while let Some(&top) = stack.last()
         && let Some(node) = top.node
+        && !stop()
     {
         if node.is_token() && u32::from(node.symbol()) < language.token_count() {
             break;
@@ -210,9 +217,14 @@ fn reopen<'t>(language: Lang, stack: &mut Vec<Entry<'t>>) -> Vec<Entry<'t>> {
     gone
 }
 
-fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> Mistake<'t> {
+fn describe<'t>(
+    language: Lang,
+    stack: &mut Vec<Entry<'t>>,
+    stop: Stop,
+    node: Node<'t>,
+) -> Mistake<'t> {
     let height = stack.len();
-    let gone = reopen(language, stack);
+    let gone = reopen(language, stack, stop);
     let base = stack.as_slice();
     let mut readings = vec![Stack {
         shared: base.len(),
@@ -222,7 +234,7 @@ fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> M
     if node.is_error() {
         for token in tokens(node) {
             let next = shift(language, base, &readings, token.symbol());
-            if next.is_empty() {
+            if next.is_empty() || stop() {
                 wrong = Some(token);
                 break;
             }
@@ -234,7 +246,7 @@ fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> M
     } else {
         node.start_byte()
     };
-    let wrong = wrong.or_else(|| node.tree().token_from(behind));
+    let wrong = wrong.or_else(|| node.tree().token_from(behind, stop));
     let mut expected = Vec::new();
     for reading in &readings {
         let Some(state) = reading.top(base) else {
@@ -243,6 +255,7 @@ fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> M
         language.for_each_in_state(state, |symbol, _| {
             if u32::from(symbol) < language.token_count()
                 && !expected.contains(&symbol)
+                && !stop()
                 && !shift(language, base, std::slice::from_ref(reading), symbol).is_empty()
                 && !is_extra_in(language, state, symbol)
             {

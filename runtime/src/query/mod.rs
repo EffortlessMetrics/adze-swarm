@@ -26,6 +26,8 @@ pub mod ast;
 pub mod compiler;
 pub mod cursor;
 #[cfg(feature = "query")]
+pub mod document_highlights;
+#[cfg(all(feature = "pure-rust", feature = "query"))]
 pub(crate) mod engine_search;
 pub mod highlights;
 pub mod matcher;
@@ -40,6 +42,10 @@ pub use ast::{Query, QueryError};
 pub use compiler::{DocumentQueryError, compile_query_for_document};
 pub use compiler::{compile_query, compile_query_validated};
 pub use cursor::QueryCursor;
+#[cfg(feature = "query")]
+pub use document_highlights::{
+    DocumentParser, HighlightEvent, HighlightLanguage, HighlightLanguageError,
+};
 pub use highlights::{Color, Highlight, Highlighter, Theme};
 pub use matcher::{QueryCapture, QueryMatch, QueryMatches};
 pub use pattern::{Pattern, Predicate};

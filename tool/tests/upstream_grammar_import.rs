@@ -83,7 +83,7 @@ unexpected_cfgs = {{ level = "allow", check-cfg = ["cfg(feature, values(\"go\"))
 [features]
 {go_feature}
 [dependencies]
-adze = {{ path = {:?}, default-features = false, features = ["pure-rust", "glr", "query", "ts-compat"] }}
+adze = {{ path = {:?}, default-features = false, features = ["pure-rust", "glr", "query", "ts-compat", "runtime-e2e"] }}
 tree-sitter = "0.25.10"
 tree-sitter-language = "0.1.7"
 tree-sitter-json = "0.24.8"

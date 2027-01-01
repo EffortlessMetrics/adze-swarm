@@ -1,0 +1,52 @@
+schema_version = "2.0"
+id = "adze.slice.879.parse-stop.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Let a caller end the generated parses that one closure starts on its own thread, at a deadline or by a flag. The LR engine, the streaming GLR engine, their recovery, document construction and typed extraction ask between their steps. A stopped parse returns the one error Stopped and no document, and leaves nothing behind for the next parse. Every parse without a limit is unchanged."
+non_goals = ["No default limit, memory limit, per-grammar setting, resumed parse, partial document, change to generated code or support-tier change. Parsers that a caller drives by hand keep their own settings."]
+return_conditions = ["Repeat the stop at every question, with a fresh parse after each, after adding an engine, a fallback or a repair search."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-parse-stop-v1.toml",
+    "runtime/src/parse_stop.rs",
+    "runtime/tests/parse_stop.rs",
+]
+shared_seams = [
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/recovery.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/__private/extraction.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/source_nodes.rs",
+    "runtime/src/document/tree_builder.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
+    "runtime/src/glr_streaming_runtime/packed.rs",
+    "runtime/src/glr_streaming_runtime/tree_sitter_order.rs",
+    "runtime/src/glr_streaming_runtime/tree_sitter_order/live.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/recovery.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "policy/api-facade.toml",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

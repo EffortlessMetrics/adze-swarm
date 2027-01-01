@@ -6,7 +6,8 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
-use crate::document::{AdzeDocument, DocumentPoint, Ids, NodeRef, TreeView};
+use crate::__private::{Input, parse_document_with_schema, parse_input};
+use crate::document::{AdzeDocument, DocumentFieldSchema, DocumentPoint, Ids, NodeRef, TreeView};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
 use crate::parser_v4::Parser as CoreParser;
@@ -14,6 +15,7 @@ use crate::pure_incremental::Edit as CoreEdit;
 use crate::pure_parser;
 use adze_glr_core::ParseTable;
 use adze_ir::Grammar;
+use std::borrow::Cow;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
@@ -22,10 +24,19 @@ mod tree_cursor_nav;
 use tree_cursor_nav::Walk;
 
 /// A position in a document, identified by row and column.
-#[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+///
+/// Both count from zero. The column counts bytes.
+#[derive(Copy, Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Point {
-    pub row: u32,
-    pub column: u32,
+    pub row: usize,
+    pub column: usize,
+}
+
+impl Point {
+    /// Create a position from a row and a column.
+    pub const fn new(row: usize, column: usize) -> Self {
+        Self { row, column }
+    }
 }
 
 /// Writes `(row, column)`, as Tree-sitter does.
@@ -38,26 +49,26 @@ impl std::fmt::Display for Point {
 impl From<DocumentPoint> for Point {
     fn from(value: DocumentPoint) -> Self {
         Self {
-            row: value.row,
-            column: value.column,
+            row: value.row as usize,
+            column: value.column as usize,
         }
     }
 }
 
-impl From<(u32, u32)> for Point {
-    fn from((row, column): (u32, u32)) -> Self {
+impl From<(usize, usize)> for Point {
+    fn from((row, column): (usize, usize)) -> Self {
         Point { row, column }
     }
 }
 
-impl From<Point> for (u32, u32) {
+impl From<Point> for (usize, usize) {
     fn from(p: Point) -> Self {
         (p.row, p.column)
     }
 }
 
 /// A byte and point range in a parsed document.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Range {
     pub start_byte: usize,
     pub end_byte: usize,
@@ -85,19 +96,18 @@ impl From<InputEdit> for CoreEdit {
             start_byte: e.start_byte,
             old_end_byte: e.old_end_byte,
             new_end_byte: e.new_end_byte,
-            start_point: pure_parser::Point {
-                row: e.start_position.row,
-                column: e.start_position.column,
-            },
-            old_end_point: pure_parser::Point {
-                row: e.old_end_position.row,
-                column: e.old_end_position.column,
-            },
-            new_end_point: pure_parser::Point {
-                row: e.new_end_position.row,
-                column: e.new_end_position.column,
-            },
+            start_point: core_point(e.start_position),
+            old_end_point: core_point(e.old_end_position),
+            new_end_point: core_point(e.new_end_position),
         }
+    }
+}
+
+fn core_point(point: Point) -> pure_parser::Point {
+    let narrow = |value| u32::try_from(value).unwrap_or(u32::MAX);
+    pure_parser::Point {
+        row: narrow(point.row),
+        column: narrow(point.column),
     }
 }
 
@@ -123,8 +133,15 @@ impl std::fmt::Debug for NativeSource {
 }
 
 /// A language definition containing grammar and parse tables.
+///
+/// A clone shares the tables, so it is cheap. The fields are those of
+/// [`LanguageData`]. Changing one of them copies shared data first.
 #[derive(Clone, Debug)]
-pub struct Language {
+pub struct Language(Arc<LanguageData>);
+
+/// The content of a [`Language`].
+#[derive(Clone, Debug)]
+pub struct LanguageData {
     pub name: String,
     pub grammar: Grammar,
     pub table: ParseTable,
@@ -132,14 +149,34 @@ pub struct Language {
     source: Option<NativeSource>,
 }
 
+impl std::ops::Deref for Language {
+    type Target = LanguageData;
+
+    fn deref(&self) -> &LanguageData {
+        &self.0
+    }
+}
+
+impl AsRef<Language> for Language {
+    fn as_ref(&self) -> &Language {
+        self
+    }
+}
+
+impl std::ops::DerefMut for Language {
+    fn deref_mut(&mut self) -> &mut LanguageData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 impl Language {
     pub fn new(name: impl Into<String>, grammar: Grammar, table: ParseTable) -> Self {
-        Self {
+        Self(Arc::new(LanguageData {
             name: name.into(),
             grammar,
             table,
             source: None,
-        }
+        }))
     }
 
     /// Build a language with the same start identity and field projection
@@ -158,7 +195,7 @@ impl Language {
             .decode_for(descriptor.language)
             .map_err(|error| error.to_string())?;
         let node_types = generated::node_types(&descriptor.field_schema, &table)?.into();
-        Ok(Self {
+        Ok(Self(Arc::new(LanguageData {
             name: name.into(),
             grammar: table.grammar.clone(),
             table,
@@ -167,7 +204,7 @@ impl Language {
                 identity: *identity,
                 node_types,
             }),
-        })
+        })))
     }
 
     /// Parse using only a raw `TSLanguage`. This retains native lexing,
@@ -178,12 +215,12 @@ impl Language {
         name: impl Into<String>,
         language: &'static pure_parser::TSLanguage,
     ) -> Self {
-        Self {
+        Self(Arc::new(LanguageData {
             name: name.into(),
             grammar: crate::decoder::decode_grammar(language),
             table: crate::decoder::decode_parse_table(language),
             source: Some(NativeSource::Raw(language)),
-        }
+        }))
     }
 
     fn symbol_metadata_for_id(&self, id: u16) -> Option<&adze_glr_core::SymbolMetadata> {
@@ -294,7 +331,41 @@ impl Language {
 /// need their own, and can share the [`Language`].
 pub struct Parser {
     core: Option<CoreParser>,
-    lang: Option<Arc<Language>>,
+    lang: Option<Language>,
+}
+
+/// The error of [`Parser::set_language`].
+///
+/// No language is refused today: [`Language::from_generated`] checks it before.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LanguageError(());
+
+impl std::fmt::Display for LanguageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the parser cannot use this language")
+    }
+}
+
+impl std::error::Error for LanguageError {}
+
+impl From<LanguageError> for String {
+    fn from(error: LanguageError) -> Self {
+        error.to_string()
+    }
+}
+
+/// The text with each byte that is not UTF-8 replaced by the control character
+/// SUBSTITUTE, so that all positions stay.
+fn as_utf8(text: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut valid = String::with_capacity(text.len());
+    for chunk in text.utf8_chunks() {
+        valid.push_str(chunk.valid());
+        valid.extend(chunk.invalid().iter().map(|_| '\u{1a}'));
+    }
+    Cow::Owned(valid)
 }
 
 impl Parser {
@@ -307,14 +378,21 @@ impl Parser {
     }
 
     /// Set the language for this parser.
-    pub fn set_language(&mut self, lang: Arc<Language>) -> Result<(), String> {
+    ///
+    /// The language can be a `&Language`, as in Tree-sitter, a `Language` or an
+    /// `Arc<Language>`.
+    pub fn set_language(&mut self, language: impl AsRef<Language>) -> Result<(), LanguageError> {
+        let language = language.as_ref();
         // Generated languages take the native document path. Building a
         // second parser would clone a table and grammar that are never used.
-        self.core = lang
-            .source
-            .is_none()
-            .then(|| CoreParser::new(lang.grammar.clone(), lang.table.clone(), lang.name.clone()));
-        self.lang = Some(lang);
+        self.core = language.source.is_none().then(|| {
+            CoreParser::new(
+                language.grammar.clone(),
+                language.table.clone(),
+                language.name.clone(),
+            )
+        });
+        self.lang = Some(language.clone());
         Ok(())
     }
 
@@ -322,38 +400,45 @@ impl Parser {
     ///
     /// Note: Incremental parsing is currently disabled and falls back to fresh parsing
     /// for consistency. The `old` parameter is accepted for API compatibility but ignored.
-    pub fn parse(&mut self, source: &str, _old: Option<&Tree>) -> Option<Tree> {
+    ///
+    /// Text that is not valid UTF-8 is read too. Each wrong byte counts as one
+    /// unknown character (U+001A).
+    pub fn parse(&mut self, source: impl AsRef<[u8]>, _old: Option<&Tree>) -> Option<Tree> {
+        let bytes = source.as_ref();
+        let source = &*as_utf8(bytes);
         let lang = self.lang.as_ref()?;
 
         if let Some(native) = &lang.source {
+            let input = Input {
+                text: source,
+                bytes,
+            };
             let document = match native {
-                NativeSource::Raw(language) => {
-                    crate::__private::parse_document(source, || *language, &lang.name)
-                }
+                NativeSource::Raw(language) => parse_document_with_schema(
+                    input,
+                    language,
+                    &lang.name,
+                    DocumentFieldSchema::Unavailable,
+                ),
                 NativeSource::Generated {
                     descriptor,
                     identity,
                     ..
-                } => crate::__private::parse_document_with_descriptor_v2_and_identity(
-                    source,
-                    descriptor,
-                    Some(identity),
-                    &lang.name,
-                ),
+                } => parse_input(input, descriptor, Some(identity), &lang.name),
             }
             .ok()?;
-            return Some(Tree::from_document(Arc::clone(lang), &document));
+            return Some(Tree::from_document(lang, &document));
         }
 
         let core_parser = self.core.as_mut()?;
         match core_parser.parse_document(source) {
-            Ok(document) => Some(Tree::from_document(Arc::clone(lang), &document)),
+            Ok(document) => Some(Tree::from_document(lang, &document)),
             Err(_) => None,
         }
     }
 
     /// Get the current language.
-    pub fn language(&self) -> Option<&Arc<Language>> {
+    pub fn language(&self) -> Option<&Language> {
         self.lang.as_ref()
     }
 }
@@ -369,7 +454,7 @@ impl Default for Parser {
 pub struct Tree {
     document: AdzeDocument,
     pub(crate) last_edit: Option<CoreEdit>,
-    pub(crate) language: Arc<Language>,
+    pub(crate) language: Language,
 }
 
 impl Tree {
@@ -383,11 +468,13 @@ impl Tree {
     /// place and their field. The document keeps every node. Hidden tokens and
     /// skipped whitespace stay as anonymous children, unlike in Tree-sitter.
     /// The first look at a node prepares this for all views of the document.
-    pub fn from_document(language: Arc<Language>, document: &AdzeDocument) -> Self {
+    ///
+    /// The language can be a `Language`, a `&Language` or an `Arc<Language>`.
+    pub fn from_document(language: impl AsRef<Language>, document: &AdzeDocument) -> Self {
         Self {
             document: document.clone(),
             last_edit: None,
-            language,
+            language: language.as_ref().clone(),
         }
     }
 
@@ -397,7 +484,7 @@ impl Tree {
 
     /// Get the language that was used to parse this tree.
     pub fn language(&self) -> &Language {
-        self.language.as_ref()
+        &self.language
     }
 
     /// Record an edit.
@@ -828,7 +915,7 @@ impl<'a> Node<'a> {
                 continue;
             };
             let child = Node::new(self.tree, edge.child());
-            if !child.is_named() && !child.is_error() {
+            if !child.is_named() && !child.is_error() && !child.is_missing() {
                 continue;
             }
             result.push(' ');
@@ -899,8 +986,11 @@ impl<'a> Node<'a> {
     }
 
     /// Check if this node is an error node.
+    ///
+    /// A missing node is not one. See [`Node::is_missing`].
     pub fn is_error(&self) -> bool {
-        self.view().flags(self.place).is_error()
+        let flags = self.view().flags(self.place);
+        flags.is_error() && !flags.is_missing()
     }
 
     /// Check if this node is missing (was expected but not found).
@@ -1388,7 +1478,7 @@ mod tests {
 
         assert!(!root.is_error());
         assert!(root.has_error());
-        assert!(child.is_error());
+        assert!(!child.is_error());
         assert!(child.is_missing());
         assert!(child.has_error());
     }
@@ -1452,7 +1542,7 @@ mod tests {
             .child(2)
             .expect("zero-width regular child should exist");
 
-        assert!(missing.is_error());
+        assert!(!missing.is_error());
         assert!(missing.is_missing());
         assert!(error.is_error());
         assert!(!error.is_missing());

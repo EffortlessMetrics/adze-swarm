@@ -2,7 +2,9 @@
 use super::ast::*;
 #[cfg(feature = "query")]
 use super::engine_search::{self, Captures, Hits};
-use super::predicate_eval::PredicateContext;
+use super::predicate_eval::{PredicateContext, SharedRegexes};
+#[cfg(feature = "query")]
+use super::predicate_eval::{compile_regexes, known_regexes};
 #[cfg(feature = "query")]
 use super::schema_identity;
 #[cfg(feature = "query")]
@@ -11,11 +13,19 @@ use super::schema_identity::QuerySchemaError;
 use crate::document::{AdzeDocument, NodeId};
 use crate::glr_query::FailedCursors;
 use crate::parser_v4::ParseNode;
+#[cfg(feature = "query")]
+use adze_engine::view::Node;
 use adze_glr_core::SymbolMetadata;
 use adze_ir::SymbolId;
+use regex::Regex;
 use std::cell::Cell;
+#[cfg(feature = "query")]
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
+
+mod candidates;
+use candidates::Candidates;
 
 /// A match of a query pattern
 #[derive(Debug, Clone)]
@@ -118,7 +128,12 @@ trait ViewNode<'s>: Clone + Copy {
     fn shown_named(self) -> Option<bool>;
     /// Whether this is the anonymous token written `"text"`. A token can have
     /// that name whatever text it covers.
-    fn is_token(self, text: &str) -> bool;
+    fn is_token(self, text: &str) -> bool {
+        self.token_texts().contains(&Some(text))
+    }
+    /// The texts that [`Self::is_token`] accepts: the name of an anonymous
+    /// token and the text that it covers.
+    fn token_texts(self) -> [Option<&'s str>; 2];
     /// Whether this node is extra (skipped while sequencing)
     fn is_extra(self) -> bool;
     /// Whether this is a token that Tree-sitter leaves out of the tree, for
@@ -135,6 +150,11 @@ trait ViewNode<'s>: Clone + Copy {
     /// can't tell.
     fn stands_for(self, _supertype: SymbolId) -> Option<bool> {
         None
+    }
+    /// Whether the grammar declares this kind as a supertype, so that
+    /// [`Self::stands_for`] can tell.
+    fn is_supertype(self, _kind: SymbolId) -> bool {
+        false
     }
     /// Source text covered by this node, if available and well-formed
     fn text(self) -> Option<&'s str>;
@@ -207,17 +227,17 @@ fn requested_fields(pattern: &PatternNode) -> Vec<Vec<FieldChoice<'_>>> {
 /// take over its field unless they are extras or have their own. `None` means that no sibling
 /// is hidden.
 fn without_hidden<'s, V: ViewNode<'s>>(siblings: Siblings<'_, V>) -> Option<Vec<V>> {
-    // A repetition can nest one helper per element, so keep them on the heap.
-    let mut pending: Vec<V> = (0..siblings.child_count())
-        .rev()
+    let children = || (0..siblings.child_count()).rev();
+    if !children()
         .filter_map(|index| siblings.child(index))
-        .collect();
-    if !pending
-        .iter()
         .any(|child| child.is_hidden() || child.is_hidden_token())
     {
         return None;
     }
+    // A repetition can nest one helper per element, so keep them on the heap.
+    let mut pending: Vec<V> = children()
+        .filter_map(|index| siblings.child(index))
+        .collect();
     let mut shown = Vec::new();
     while let Some(child) = pending.pop() {
         if child.is_hidden_token() {
@@ -338,16 +358,20 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
             .map(|_| self.visible().is_none_or(|metadata| metadata.is_named))
     }
 
-    fn is_token(self, text: &str) -> bool {
-        self.visible().is_some_and(|metadata| {
-            if metadata.is_named || self.source.is_none() {
-                false
-            } else if self.node.alias_symbol_id == Some(metadata.symbol_id) {
-                metadata.name == text
-            } else {
-                metadata.is_terminal && (metadata.name == text || self.text() == Some(text))
+    fn token_texts(self) -> [Option<&'s str>; 2] {
+        match self.visible() {
+            Some(metadata) if !metadata.is_named && self.source.is_some() => {
+                let name = Some(metadata.name.as_str());
+                if self.node.alias_symbol_id == Some(metadata.symbol_id) {
+                    [name, None]
+                } else if metadata.is_terminal {
+                    [name, self.text()]
+                } else {
+                    [None, None]
+                }
             }
-        })
+            _ => [None, None],
+        }
     }
 
     fn is_extra(self) -> bool {
@@ -475,18 +499,21 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
         Some(self.visible().is_none_or(|kind| kind.is_named()))
     }
 
-    fn is_token(self, text: &str) -> bool {
-        let alias = self.record().and_then(|record| record.alias_symbol_id());
-        self.visible().is_some_and(|kind| {
-            if kind.is_named() {
-                false
-            } else if alias == Some(kind.symbol_id()) {
-                kind.name() == text
-            } else {
-                // A token can always go by the name of an alias.
-                kind.is_terminal() && (kind.name() == text || self.text() == Some(text))
+    fn token_texts(self) -> [Option<&'s str>; 2] {
+        match self.visible() {
+            Some(kind) if !kind.is_named() => {
+                let alias = self.record().and_then(|record| record.alias_symbol_id());
+                if alias == Some(kind.symbol_id()) {
+                    [Some(kind.name()), None]
+                } else if kind.is_terminal() {
+                    // A token can always go by the name of an alias.
+                    [Some(kind.name()), self.text()]
+                } else {
+                    [None, None]
+                }
             }
-        })
+            _ => [None, None],
+        }
     }
 
     fn is_extra(self) -> bool {
@@ -502,12 +529,18 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_error(self) -> bool {
+        // A missing node carries the error flag too, but it covers no text.
         self.record()
-            .is_some_and(|record| record.flags().is_error())
+            .is_some_and(|record| record.flags().is_error() && !record.flags().is_missing())
     }
 
     fn stands_for(self, supertype: SymbolId) -> Option<bool> {
         self.document.stands_for(self.id, supertype)
+    }
+
+    fn is_supertype(self, kind: SymbolId) -> bool {
+        let kind = self.document.language().symbol(kind);
+        kind.is_some_and(|kind| kind.is_supertype())
     }
 
     fn text(self) -> Option<&'s str> {
@@ -518,6 +551,38 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     fn identity(self) -> usize {
         self.id.as_usize()
     }
+}
+
+/// The children of a node as Tree-sitter shows them: without hidden rules, whose
+/// children take their place, hidden tokens and skipped white space.
+#[cfg(feature = "query")]
+pub(super) fn shown_children(document: &AdzeDocument, node: NodeId) -> Vec<NodeId> {
+    let view = |id| FlatView {
+        document,
+        id,
+        field: None,
+        checked: false,
+    };
+    let children = |id| {
+        let node = view(id);
+        (0..node.child_count())
+            .rev()
+            .filter_map(move |index| node.child(index))
+    };
+    let mut pending: Vec<FlatView<'_>> = children(node).collect();
+    let mut shown = Vec::new();
+    while let Some(child) = pending.pop() {
+        if child.is_hidden() {
+            let inner = children(child.id).map(|inner| {
+                let outer = child.field_name().filter(|_| !inner.is_extra());
+                inner.with_field(inner.field_name().or(outer))
+            });
+            pending.extend(inner);
+        } else if child.is_error() || (child.fits_wildcard() && !child.is_hidden_token()) {
+            shown.push(child.id);
+        }
+    }
+    shown
 }
 
 /// State for matching a pattern
@@ -1219,7 +1284,7 @@ impl GenericMatch<FlatView<'_>> {
 }
 
 /// Cursor restrictions are shared by every backend, with legacy overlap policy.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct MatchOptions<'a> {
     byte_range: Option<&'a Range<usize>>,
     root_only: bool,
@@ -1238,6 +1303,8 @@ pub struct QueryMatcher<'a> {
     symbol_metadata: SymbolLookup<'a>,
     /// [`MATCH_LIMIT`], except in tests.
     match_limit: usize,
+    /// Regexes that the caller compiled before.
+    regexes: SharedRegexes,
 }
 
 impl<'a> QueryMatcher<'a> {
@@ -1248,7 +1315,15 @@ impl<'a> QueryMatcher<'a> {
             source: Some(source),
             symbol_metadata: SymbolLookup::new(symbol_metadata),
             match_limit: MATCH_LIMIT,
+            regexes: SharedRegexes::default(),
         }
+    }
+
+    /// Use these compiled regexes instead of compiling them in every run.
+    #[cfg(feature = "query")]
+    pub(super) fn with_regexes(mut self, regexes: SharedRegexes) -> Self {
+        self.regexes = regexes;
+        self
     }
 
     /// Compatibility construction with explicitly unavailable source/metadata.
@@ -1258,6 +1333,7 @@ impl<'a> QueryMatcher<'a> {
             source: None,
             symbol_metadata: SymbolLookup::Dense(&[]),
             match_limit: MATCH_LIMIT,
+            regexes: SharedRegexes::default(),
         }
     }
 
@@ -1441,6 +1517,18 @@ impl<'a> QueryMatcher<'a> {
         root_only: bool,
     ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         self.verify_document_schema(document)?;
+        self.matches_verified(document, root_id, byte_range, root_only)
+    }
+
+    /// Match a document whose schema is known to be the one of this query.
+    #[cfg(feature = "query")]
+    pub(super) fn matches_verified(
+        &self,
+        document: &AdzeDocument,
+        root_id: Option<NodeId>,
+        byte_range: Option<&Range<usize>>,
+        root_only: bool,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         let found = self.document_matches(document, root_id, byte_range, root_only, true);
         match found.stopped_at {
             None => Ok(found.matches),
@@ -1494,17 +1582,48 @@ impl<'a> QueryMatcher<'a> {
             byte_range,
             root_only,
         };
-        let searched =
-            engine_search::find(self.query, document, selected_root, byte_range, root_only);
+        // Without a caller who did it, compile them for this run.
+        let regexes = if self.regexes.is_empty() {
+            compile_regexes(self.query)
+        } else {
+            self.regexes.clone()
+        };
+        let context = PredicateContext::with_regexes(regexes.clone());
+        let known: Vec<_> = (self.query.patterns.iter())
+            .map(|pattern| known_regexes(&pattern.predicates, &regexes))
+            .collect();
+        let source = document.source_text();
+        let holds = |index: usize, captures: &[(u32, Node<'_>)]| {
+            let text = |node: &Node<'_>| source.get(node.start_byte()..node.end_byte());
+            let known = known.get(index).map(Vec::as_slice).unwrap_or_default();
+            (self.query.patterns.get(index)).is_some_and(|pattern| {
+                self.predicates_hold(pattern, known, captures, text, &context)
+            })
+        };
+        let searched = engine_search::find(
+            self.query,
+            &holds,
+            document,
+            selected_root,
+            byte_range,
+            root_only,
+        );
+        // The list of nodes is for the patterns that the engine did not run.
+        let nodes = OnceCell::new();
         let mut generic = Vec::new();
-        self.match_all(checked, |index, pattern, matches, limit| {
-            if let Some(Some(hits)) = searched.get(index) {
-                self.take_hits(index, pattern, view, options, hits, matches, limit);
-            } else {
-                self.match_pattern(index, pattern, view, options, &mut generic, limit);
-                matches.extend(generic.drain(..).map(GenericMatch::of_document));
-            }
-        })
+        self.match_all(
+            checked,
+            regexes.clone(),
+            |index, pattern, matches, limit| {
+                if let Some(Some(hits)) = searched.get(index) {
+                    self.take_hits(index, pattern, view, options, hits, matches, limit);
+                } else {
+                    let nodes = nodes.get_or_init(|| Candidates::new(view, options));
+                    self.match_pattern(index, pattern, nodes, options, &mut generic, limit);
+                    matches.extend(generic.drain(..).map(GenericMatch::of_document));
+                }
+            },
+        )
     }
 
     /// Like [`Self::match_pattern`], but the engine has already found the
@@ -1522,12 +1641,13 @@ impl<'a> QueryMatcher<'a> {
         limit: &MatchLimit,
     ) {
         let at = |id| FlatView { id, ..root };
-        let state = |captures: Captures<'_>| MatchState {
-            captures: captures
-                .iter()
-                .map(|(index, id)| (*index, at(*id)))
+        let own = |&(index, node): &(u32, u32)| (index, NodeId::new(node as usize));
+        let state = |(captures, _): (Captures<'_>, bool)| MatchState {
+            captures: (captures.iter().map(own))
+                .map(|(index, id)| (index, at(id)))
                 .collect(),
         };
+        matches.reserve(hits.len());
         for (top, mut found) in hits.groups() {
             let is_in_range = (options.byte_range)
                 .is_none_or(|range| ranges_overlap(&at(top).byte_range(), range));
@@ -1535,12 +1655,10 @@ impl<'a> QueryMatcher<'a> {
                 continue;
             }
             let (first, second) = (found.next(), found.next());
-            if let (Some(captures), None, None) = (first, second, options.byte_range) {
-                let text = |id: &NodeId| at(*id).text();
-                if self.predicates_hold(pattern, captures, text, &limit.predicates) {
-                    let captures = captures
-                        .iter()
-                        .map(|&(index, node_id)| DocumentQueryCapture { index, node_id });
+            if let (Some((captures, holds)), None, None) = (first, second, options.byte_range) {
+                if holds {
+                    let captures = (captures.iter().map(own))
+                        .map(|(index, node_id)| DocumentQueryCapture { index, node_id });
                     let mut captures: Vec<_> = captures.collect();
                     captures.sort_by_key(|capture| capture.index);
                     matches.push(DocumentQueryMatch {
@@ -1577,18 +1695,27 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        self.match_all(stop_at_limit, |index, pattern, matches, limit| {
-            self.match_pattern(index, pattern, root, options, matches, limit);
-        })
+        let nodes = Candidates::new(root, options);
+        self.match_all(
+            stop_at_limit,
+            self.regexes.clone(),
+            |index, pattern, matches, limit| {
+                self.match_pattern(index, pattern, &nodes, options, matches, limit);
+            },
+        )
     }
 
     fn match_all<T>(
         &self,
         stop_at_limit: bool,
+        regexes: SharedRegexes,
         mut run: impl FnMut(usize, &Pattern, &mut Vec<T>, &MatchLimit),
     ) -> Found<Vec<T>> {
         let mut matches = Vec::new();
-        let limit = MatchLimit::new(self.match_limit);
+        let limit = MatchLimit {
+            predicates: PredicateContext::with_regexes(regexes),
+            ..MatchLimit::new(self.match_limit)
+        };
         let mut stopped_at = None;
 
         // Try each pattern
@@ -1614,30 +1741,18 @@ impl<'a> QueryMatcher<'a> {
         &self,
         pattern_index: usize,
         pattern: &Pattern,
-        root: V,
+        nodes: &Candidates<'s, V>,
         options: MatchOptions<'_>,
         matches: &mut Vec<GenericMatch<V>>,
         limit: &MatchLimit,
     ) where
         V: ViewNode<'s>,
     {
-        // A generated repetition can nest one helper per list element.
-        // Visit in preorder without putting each level on the call stack.
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
+        let siblings = matches!(pattern.root.test, NodeTest::Siblings);
+        for (is_root, node) in nodes.of_pattern(self.query, &pattern.root, options) {
             if limit.exceeded.get().is_some() {
                 return;
             }
-            if options
-                .byte_range
-                .is_some_and(|range| !ranges_overlap(&node.byte_range(), range))
-            {
-                continue;
-            }
-            // A hidden rule is not part of the tree that a query sees. The
-            // root always is.
-            let is_root = node.identity() == root.identity();
-            let siblings = matches!(pattern.root.test, NodeTest::Siblings);
             if is_root && siblings {
                 // No parent lists the root, so it is a row of its own.
                 let row = Siblings {
@@ -1647,19 +1762,14 @@ impl<'a> QueryMatcher<'a> {
                 let found = self.row_matches(&pattern.root.children, row, limit);
                 self.record_matches(pattern_index, pattern, options, found, matches, limit);
             }
-            if is_root || !node.is_hidden() {
-                let found = if !siblings {
-                    self.node_matches(&pattern.root, pattern.root.quantifier, node, limit, false)
-                } else if options.root_only {
-                    Vec::new()
-                } else {
-                    self.siblings_matches(&pattern.root, node, limit)
-                };
-                self.record_matches(pattern_index, pattern, options, found, matches, limit);
-            }
-            if !options.root_only {
-                pending.extend((0..node.child_count()).rev().filter_map(|i| node.child(i)));
-            }
+            let found = if !siblings {
+                self.node_matches(&pattern.root, pattern.root.quantifier, node, limit, false)
+            } else if options.root_only {
+                Vec::new()
+            } else {
+                self.siblings_matches(&pattern.root, node, limit)
+            };
+            self.record_matches(pattern_index, pattern, options, found, matches, limit);
         }
     }
 
@@ -1687,6 +1797,7 @@ impl<'a> QueryMatcher<'a> {
             if !in_range
                 || !self.predicates_hold(
                     pattern,
+                    &[],
                     &state.captures,
                     |node| node.text(),
                     &limit.predicates,
@@ -1715,16 +1826,18 @@ impl<'a> QueryMatcher<'a> {
 
     /// Check predicates against every occurrence's text. A constraint holds
     /// only when all occurrences in this one match satisfy it. `text` reads a
-    /// captured node.
+    /// captured node. `known` has the regexes of the predicates, or nothing.
     fn predicates_hold<'t, N>(
         &self,
         pattern: &Pattern,
+        known: &[Option<&Regex>],
         captures: &[(u32, N)],
         text: impl Fn(&N) -> Option<&'t str>,
         predicates: &PredicateContext<'_>,
     ) -> bool {
         let text = &text;
-        pattern.predicates.iter().all(|pred| {
+        pattern.predicates.iter().enumerate().all(|(index, pred)| {
+            let known = known.get(index).copied().flatten();
             // Unsupported source-free property/custom predicates stay
             // unavailable. Text predicates use the same evaluator,
             // whose missing occurrence texts fail closed.
@@ -1734,7 +1847,7 @@ impl<'a> QueryMatcher<'a> {
                     Predicate::Is { .. } | Predicate::IsNot { .. } | Predicate::Custom { .. }
                 );
             !unavailable
-                && predicates.evaluate_each(pred, |id| {
+                && predicates.evaluate_each(pred, known, |id| {
                     let captures = captures.iter().filter(move |(other, _)| *other == id);
                     captures.map(move |(_, node)| text(node))
                 })
@@ -4104,15 +4217,10 @@ mod tests {
             symbol_metadata: &SymbolLookup::Dense(&[]),
         };
         let mut matches = Vec::new();
+        let options = MatchOptions::default();
+        let nodes = Candidates::new(view, options);
         for (index, pattern) in query.patterns.iter().enumerate() {
-            matcher.match_pattern(
-                index,
-                pattern,
-                view,
-                MatchOptions::default(),
-                &mut matches,
-                limit,
-            );
+            matcher.match_pattern(index, pattern, &nodes, options, &mut matches, limit);
         }
         matches.len()
     }
@@ -4210,6 +4318,82 @@ mod tests {
             let mut found = starts(&found);
             found.sort();
             assert_eq!(found, expected, "{query} on {source}");
+        }
+    }
+
+    #[test]
+    fn no_pattern_matches_at_a_node_that_is_left_out() {
+        let grammar = letter_grammar();
+        let source = "aabba";
+        // One row inside another, with letters on both sides.
+        let mut root = letter_row(source);
+        let mut inner = letter_row("bb");
+        for (child, at) in inner.children.iter_mut().zip(2..) {
+            (child.start_byte, child.end_byte) = (at, at + 1);
+        }
+        (inner.start_byte, inner.end_byte) = (2, 4);
+        root.children.splice(2..4, [inner]);
+        let part = 1..3;
+        let choices = [
+            (None, false, true),
+            (None, true, true),
+            (Some(&part), false, false),
+        ];
+        let queries = [
+            ("(a) @x", true),
+            ("(r (b) @x) @r", true),
+            ("[(a) (b)] @x", true),
+            ("(a)? @x", true),
+            ("(a)* @x", true),
+            ("\"a\" @x", true),
+            ("(ERROR) @x", true),
+            ("((a) @x . (a) @y)", true),
+            ("((a)? @x (b) @y)", true),
+            ("((a)? @x (b)? @y)", false),
+            ("[(a) (b)]? @x", false),
+            ("(_) @x", false),
+            ("[(a) (_)] @x", false),
+        ];
+        for (text, leaves_out) in queries {
+            let query = compile_query(text, &grammar).unwrap();
+            let matcher = QueryMatcher::new(&query, source, &[]);
+            let pattern = &query.patterns[0].root;
+            let view = ParsedView {
+                node: &root,
+                field: None,
+                source: Some(source),
+                symbol_metadata: &matcher.symbol_metadata,
+            };
+            for (byte_range, root_only, whole) in choices {
+                let options = MatchOptions {
+                    byte_range,
+                    root_only,
+                };
+                let limit = MatchLimit::new(MATCH_LIMIT);
+                let nodes = Candidates::new(view, options);
+                let tried: Vec<_> = nodes
+                    .of_pattern(&query, pattern, options)
+                    .map(|(_, node)| std::ptr::from_ref(node.node))
+                    .collect();
+                let all = nodes.all();
+                let others = all
+                    .iter()
+                    .filter(|it| !tried.contains(&std::ptr::from_ref(it.node)));
+                for node in others {
+                    let found = if matches!(pattern.test, NodeTest::Siblings) {
+                        matcher.siblings_matches(pattern, *node, &limit)
+                    } else {
+                        matcher.node_matches(pattern, pattern.quantifier, *node, &limit, false)
+                    };
+                    assert!(found.is_empty(), "{text} {options:?} left out a match");
+                }
+                let order: Vec<_> = all.iter().map(|it| std::ptr::from_ref(it.node)).collect();
+                let places = tried.iter().map(|it| order.iter().position(|at| at == it));
+                assert!(places.is_sorted(), "{text} {options:?}");
+                if whole && !root_only {
+                    assert_eq!(tried.len() < all.len(), leaves_out, "{text}");
+                }
+            }
         }
     }
 

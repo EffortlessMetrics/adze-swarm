@@ -794,25 +794,15 @@ fn assert_ts_node_matches_document(
             .utf8_text()
             .expect("document text should be UTF-8")
     );
-    assert_eq!(
-        ts_node.start_position().row,
-        document_node.point_range().start.row
-    );
-    assert_eq!(
-        ts_node.start_position().column,
-        document_node.point_range().start.column
-    );
-    assert_eq!(
-        ts_node.end_position().row,
-        document_node.point_range().end.row
-    );
-    assert_eq!(
-        ts_node.end_position().column,
-        document_node.point_range().end.column
-    );
+    let points = document_node.point_range();
+    assert_eq!(ts_node.start_position(), points.start.into());
+    assert_eq!(ts_node.end_position(), points.end.into());
     assert_eq!(ts_node.is_named(), document_node.is_named());
     assert_eq!(ts_node.is_extra(), document_node.is_extra());
-    assert_eq!(ts_node.is_error(), document_node.is_error());
+    assert_eq!(
+        ts_node.is_error(),
+        document_node.is_error() && !document_node.is_missing()
+    );
     assert_eq!(ts_node.is_missing(), document_node.is_missing());
     assert_eq!(ts_node.has_error(), document_node.has_error());
     let shown = shown_children(&document_node);
@@ -1294,7 +1284,7 @@ fn glr_ambiguous_expr_parser_parse_aligns_with_parse_document() {
 
     let mut ts_parser = TsParser::new();
     ts_parser
-        .set_language(Arc::clone(&lang))
+        .set_language(&lang)
         .expect("set_language should succeed");
     let ts_tree = ts_parser
         .parse(source, None)

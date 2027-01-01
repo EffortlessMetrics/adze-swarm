@@ -10,6 +10,10 @@ use crate::generated_identity::{NativeIdentityError, NativeLanguageIdentityV1};
 use crate::generated_schema::{GeneratedLanguageDescriptorV2, GeneratedSchemaError};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::ParseTable;
+use adze_glr_core::conflict_inspection::cell_has_conflict;
+use adze_glr_core::tables::PackedCells;
+#[cfg(feature = "glr")]
+use adze_glr_core::tables::Tables;
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
@@ -21,7 +25,10 @@ pub(super) struct DecodedLanguage {
     /// The table that the GLR driver runs. Empty when `dispatch` is
     /// deterministic, because that engine reads the generated tables directly.
     #[cfg(feature = "glr")]
-    pub(super) execution: ParseTable,
+    execution: ParseTable,
+    /// The cells of `execution`, unless it has its own.
+    #[cfg(feature = "glr")]
+    cells: Option<PackedCells>,
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
@@ -32,23 +39,12 @@ pub(super) struct DecodedLanguage {
 }
 
 /// How the GLR driver finds the other readings of a text whose tree the engine
-/// made. Few programs ask, so the table is decoded then.
+/// made. Few programs ask, so its tables are decoded then.
 #[cfg(feature = "glr")]
 struct Readings {
     language: &'static TSLanguage,
     identity: Option<NativeLanguageIdentityV1>,
-    /// Empty if the grammar has no conflict, so that no text has two readings.
-    search: OnceLock<Option<(EngineDispatch, ParseTable)>>,
-}
-
-fn decode(
-    language: &'static TSLanguage,
-    identity: Option<&NativeLanguageIdentityV1>,
-) -> ParseTable {
-    match identity {
-        Some(identity) => identity.decode_validated(language),
-        None => crate::decoder::decode_parse_table(language),
-    }
+    decoded: OnceLock<Box<DecodedLanguage>>,
 }
 
 /// Identifies one language and the facts supplied with it. All of them are
@@ -78,10 +74,13 @@ impl DecodedLanguage {
         language: &'static TSLanguage,
         identity: Option<&NativeLanguageIdentityV1>,
     ) -> Self {
-        let table = match identity {
-            // No engine reads the states of this table, and they are nearly
-            // all of it.
-            Some(identity) if language.engine().is_some() => {
+        let Some(engine) = language.engine() else {
+            return Self::for_tables(language, identity);
+        };
+        let mut table = match identity {
+            // Nobody reads the states of this table, and they are nearly all
+            // of it.
+            Some(identity) => {
                 let stateless = TSLanguage {
                     state_count: 0,
                     large_state_count: 0,
@@ -89,28 +88,49 @@ impl DecodedLanguage {
                 };
                 identity.decode_validated(Box::leak(Box::new(stateless)))
             }
-            _ => decode(language, identity),
+            None => crate::decoder::decode_parse_table(language),
         };
-        let decoded = Self::new(language, table);
-        #[cfg(feature = "glr")]
-        let decoded = Self {
-            readings: decoded.readings.map(|readings| Readings {
+        table.action_table = Vec::new();
+        table.goto_table = Vec::new();
+        table.external_scanner_states = Vec::new();
+        let kinds = LanguageMetadata::node_kinds(&table.grammar, &table, |id| {
+            super::public_table_symbol_id(language, &table, id)
+        });
+        Self {
+            engine: Some(EngineSymbols::new(engine, &kinds, &table.field_names)),
+            table,
+            #[cfg(feature = "glr")]
+            execution: ParseTable::default(),
+            #[cfg(feature = "glr")]
+            cells: None,
+            dispatch: EngineDispatch::TreeEngine,
+            metadata: SharedLanguageMetadata::default(),
+            #[cfg(feature = "glr")]
+            readings: Some(Readings {
+                language,
                 identity: identity.copied(),
-                ..readings
+                decoded: OnceLock::new(),
             }),
-            ..decoded
+        }
+    }
+
+    /// For the engines that run Adze's own tables.
+    fn for_tables(
+        language: &'static TSLanguage,
+        identity: Option<&NativeLanguageIdentityV1>,
+    ) -> Self {
+        let Some(identity) = identity else {
+            return Self::new(language, crate::decoder::decode_parse_table(language));
         };
-        decoded
+        match identity.decode_packed(language) {
+            Some((table, cells)) => Self::from_packed(language, table, cells),
+            None => Self::new(language, identity.decode_validated(language)),
+        }
     }
 
     fn new(language: &'static TSLanguage, mut table: ParseTable) -> Self {
-        let dispatch = super::choose_engine(language, &table);
-        let engine = language.engine().map(|engine| {
-            let kinds = LanguageMetadata::node_kinds(&table.grammar, &table, |id| {
-                super::public_table_symbol_id(language, &table, id)
-            });
-            EngineSymbols::new(engine, &kinds, &table.field_names)
-        });
+        let has_conflicts = super::parse_table_has_conflicts(&table);
+        let dispatch = super::choose_table_engine(language, table.state_count, has_conflicts);
         let cells = (
             std::mem::take(&mut table.action_table),
             std::mem::take(&mut table.goto_table),
@@ -119,10 +139,7 @@ impl DecodedLanguage {
         #[cfg(not(feature = "glr"))]
         drop(cells);
         #[cfg(feature = "glr")]
-        let execution = if matches!(
-            dispatch,
-            EngineDispatch::DeterministicLr | EngineDispatch::TreeEngine
-        ) {
+        let execution = if dispatch == EngineDispatch::DeterministicLr {
             ParseTable::default()
         } else {
             let mut execution = table.clone();
@@ -131,42 +148,85 @@ impl DecodedLanguage {
                 execution.goto_table,
                 execution.external_scanner_states,
             ) = cells;
-            crate::glr_streaming_runtime::prepare_dispatched_table(language, execution, dispatch)
+            crate::glr_streaming_runtime::prepare_dispatched_table(
+                language, execution, dispatch, None,
+            )
         };
         Self {
             table,
             #[cfg(feature = "glr")]
             execution,
+            #[cfg(feature = "glr")]
+            cells: None,
             dispatch,
             metadata: SharedLanguageMetadata::default(),
+            engine: None,
             #[cfg(feature = "glr")]
-            readings: engine.is_some().then(|| Readings {
-                language,
-                identity: None,
-                search: OnceLock::new(),
-            }),
-            engine,
+            readings: None,
         }
     }
 
-    /// The driver and table that find every reading of a text.
-    #[cfg(feature = "glr")]
-    pub(super) fn ambiguity_search(&self) -> Option<(EngineDispatch, &ParseTable)> {
-        let Some(readings) = &self.readings else {
-            return Some((self.dispatch, &self.execution));
+    /// As [`Self::new`], for a table with its cells apart.
+    #[cfg_attr(not(feature = "glr"), allow(unused_mut))]
+    fn from_packed(
+        language: &'static TSLanguage,
+        mut table: ParseTable,
+        mut cells: PackedCells,
+    ) -> Self {
+        let has_conflicts = cells.lists().any(cell_has_conflict);
+        let dispatch = super::choose_table_engine(language, table.state_count, has_conflicts);
+        let scanner_states = std::mem::take(&mut table.external_scanner_states);
+        #[cfg(not(feature = "glr"))]
+        drop((scanner_states, cells));
+        #[cfg(feature = "glr")]
+        let (execution, cells) = if dispatch == EngineDispatch::DeterministicLr {
+            (ParseTable::default(), None)
+        } else {
+            let mut execution = table.clone();
+            execution.external_scanner_states = scanner_states;
+            let execution = crate::glr_streaming_runtime::prepare_dispatched_table(
+                language,
+                execution,
+                dispatch,
+                Some(&mut cells),
+            );
+            cells.finish();
+            (execution, Some(cells))
         };
-        let search = readings.search.get_or_init(|| {
-            let language = readings.language;
-            let table = decode(language, readings.identity.as_ref());
-            let dispatch = super::choose_table_engine(language, &table);
-            (dispatch != EngineDispatch::DeterministicLr).then(|| {
-                let table = crate::glr_streaming_runtime::prepare_dispatched_table(
-                    language, table, dispatch,
-                );
-                (dispatch, table)
-            })
-        });
-        search.as_ref().map(|(dispatch, table)| (*dispatch, table))
+        Self {
+            table,
+            #[cfg(feature = "glr")]
+            execution,
+            #[cfg(feature = "glr")]
+            cells,
+            dispatch,
+            metadata: SharedLanguageMetadata::default(),
+            engine: None,
+            #[cfg(feature = "glr")]
+            readings: None,
+        }
+    }
+
+    /// The tables that find every reading of a text.
+    #[cfg(feature = "glr")]
+    pub(super) fn for_readings(&self) -> &Self {
+        match &self.readings {
+            None => self,
+            Some(Readings {
+                language,
+                identity,
+                decoded,
+            }) => decoded.get_or_init(|| Box::new(Self::for_tables(language, identity.as_ref()))),
+        }
+    }
+
+    /// The table that the GLR driver runs.
+    #[cfg(feature = "glr")]
+    pub(super) fn execution(&self) -> Tables<'_> {
+        match &self.cells {
+            Some(cells) => Tables::packed(&self.execution, cells),
+            None => (&self.execution).into(),
+        }
     }
 }
 

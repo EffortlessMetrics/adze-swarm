@@ -5,8 +5,7 @@
 
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
-    AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    compare_subtrees, selection_entries, subtree_selection_key,
+    AlternativeSummary, AmbiguitySummary, SelectionReason, compare_subtrees, selection_entries,
 };
 use crate::glr_streaming_internal_lexer::{
     CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate, driver_extra,
@@ -20,6 +19,7 @@ use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
+use adze_glr_core::tables::{PackedCells, Tables};
 use adze_glr_core::{
     Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
     driver::{GlrError, GlrUnexpectedToken, LexRefusal, PROBE},
@@ -94,8 +94,6 @@ pub(crate) enum Ambiguities {
     Summarize,
     /// Summarize, and name the tree with this [`TreeMark`] as the selected one.
     Around(TreeMark),
-    /// The caller can ask for the summary afterwards.
-    Later,
     Skip,
 }
 
@@ -135,13 +133,25 @@ pub fn prepare_streaming_parse_table(
     parse_table
 }
 
-/// Prepare a table for every parse that takes this `dispatch`.
+/// Prepare a table for every parse that takes this `dispatch`. Its cells can be
+/// in `cells` instead.
 pub(crate) fn prepare_dispatched_table(
     language: &'static TSLanguage,
     mut parse_table: ParseTable,
     dispatch: crate::__private::EngineDispatch,
+    cells: Option<&mut PackedCells>,
 ) -> ParseTable {
     if dispatch == crate::__private::EngineDispatch::StreamingGlr {
+        if let Some(cells) = cells {
+            // Their columns are the symbols of the aligned table.
+            let extras = ExtraReader::new(language);
+            let initial = parse_table.initial_state;
+            for column in 0..parse_table.terminal_boundary() {
+                if u16::try_from(column).is_ok_and(|symbol| extras.opens(symbol)) {
+                    cells.set(initial, column, &[Action::Shift(initial)]);
+                }
+            }
+        }
         return prepare_streaming_parse_table(language, parse_table);
     }
     crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
@@ -232,7 +242,7 @@ pub fn parse_with_streaming_driver(
     parse_streaming_inner(
         input,
         language,
-        &prepare_streaming_parse_table(language, parse_table),
+        (&prepare_streaming_parse_table(language, parse_table)).into(),
         Ambiguities::Summarize,
         &mut FailureContext::default(),
         Mistakes::Stop,
@@ -275,9 +285,6 @@ pub(crate) struct DispatchedParse {
     /// Empty for valid input, and for the routes that describe repairs only
     /// in their tree: fixed tokens and external scanners.
     pub(crate) repaired: Vec<StreamingFailure>,
-    /// Set after [`Ambiguities::Later`] if the parse did not look for other
-    /// readings. [`Ambiguities::Around`] finds them.
-    pub(crate) unsummarized: Option<TreeMark>,
 }
 
 /// Project the selected driver result once for both generated entry points.
@@ -287,7 +294,7 @@ pub(crate) struct DispatchedParse {
 pub(crate) fn parse_dispatched_glr(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     dispatch: crate::__private::EngineDispatch,
     ambiguities: Ambiguities,
 ) -> Result<DispatchedParse, Vec<StreamingFailure>> {
@@ -305,10 +312,17 @@ pub(crate) fn parse_dispatched_glr(
         mistakes.into_iter().map(describe).collect::<Vec<_>>()
     };
     if dispatch == EngineDispatch::StreamingGlr
-        && let Some(followed) = parse_as_tree_sitter(input, language, parse_table, ambiguities)
+        && ambiguities == Ambiguities::Skip
+        && follows_tree_sitter(language)
+        && let Ok(result) = parse_followed(input, language, parse_table, &mut failure)
     {
-        return Ok(followed);
+        note_streaming_parse();
+        return Ok(DispatchedParse {
+            result,
+            repaired: Vec::new(),
+        });
     }
+    failure = FailureContext::default();
     match dispatch {
         EngineDispatch::StreamingGlr => parse_streaming_inner(
             input,
@@ -337,7 +351,6 @@ pub(crate) fn parse_dispatched_glr(
     .map(|(result, mistakes)| DispatchedParse {
         result,
         repaired: describe(mistakes),
-        unsummarized: None,
     })
     .map_err(|error| {
         let mut failures = describe(std::mem::take(&mut failure.mistakes));
@@ -352,40 +365,61 @@ pub(crate) fn parse_dispatched_glr(
     })
 }
 
-/// Parse with Tree-sitter's own steps if the caller has no use for the other
-/// readings. It takes a fraction of the time that following all of them does.
+/// Whether a parse takes Tree-sitter's own steps if the caller has no use for
+/// the other readings. It takes a fraction of the time that following all of
+/// them does.
 ///
-/// `None` if the text has a mistake, if the caller wants a summary now or has
-/// lowered the ambiguity limit, or if Tree-sitter's steps cannot be repeated.
-/// The driver parses the text then, as it does for any other grammar.
-fn parse_as_tree_sitter(
+/// Not if the caller has lowered the ambiguity limit. The driver parses the
+/// text then, as it does for any other grammar. It also does so if the text has
+/// a mistake, or if Tree-sitter's steps cannot be repeated.
+fn follows_tree_sitter(language: &TSLanguage) -> bool {
+    language.is_imported()
+        && !language.is_followed()
+        && language.lex_fn.is_some()
+        && crate::ambiguity_budget::ambiguity_limit() == usize::MAX
+}
+
+/// The rows of a document for text without mistakes, if the parse can take
+/// Tree-sitter's own steps. [`Ambiguities::Around`] the [`followed_tree_mark`]
+/// finds the other readings.
+pub(crate) fn parse_followed_rows<'n>(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
-    ambiguities: Ambiguities,
-) -> Option<DispatchedParse> {
-    let summary = match ambiguities {
-        Ambiguities::Later => true,
-        Ambiguities::Skip => false,
-        Ambiguities::Summarize | Ambiguities::Around(_) => return None,
-    };
-    if !language.is_imported()
-        || language.is_followed()
-        || language.lex_fn.is_none()
-        || crate::ambiguity_budget::ambiguity_limit() != usize::MAX
-    {
+    parse_table: Tables<'_>,
+    field_names: &[Option<&'n str>],
+) -> Option<crate::document::SourceNodes<'n>> {
+    if !follows_tree_sitter(language) {
         return None;
     }
-    let driver = Driver::new(parse_table);
-    let mut failure = FailureContext::default();
-    let (result, mark) =
-        parse_followed(&driver, input, language, parse_table, &mut failure).ok()?;
+    let extras = ExtraReader::new(language).without_scans();
+    let rows = tree_sitter_order::live::follow(input, language, parse_table, &extras, |tree| {
+        let extras = extras.take_skipped();
+        tree.rows(language, &extras, input.len(), field_names)
+    });
+    let rows = rows.ok()?;
     note_streaming_parse();
-    Some(DispatchedParse {
-        result,
-        repaired: Vec::new(),
-        unsummarized: summary.then_some(mark),
-    })
+    Some(rows)
+}
+
+/// The mark of the tree that Tree-sitter's own steps find.
+pub(crate) fn followed_tree_mark(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+) -> Option<TreeMark> {
+    let mut failure = FailureContext::default();
+    let (forest, extras) = follow_to_forest(input, language, parse_table, &mut failure).ok()?;
+    let tree = selected_tree(&forest, &extras, language, parse_table).ok()?;
+    Some(TreeMark::of(selection_entries(&tree.root)))
+}
+
+/// Fail if the caller wants the parse to stop. Another engine or a repair must
+/// not begin then. `parse_stop::watched` replaces the error.
+fn check_stop() -> Result<(), GlrError> {
+    if crate::parse_stop::requested() {
+        return Err(GlrError::Parse("the parse was stopped".to_owned()));
+    }
+    Ok(())
 }
 
 fn note_streaming_parse() {
@@ -399,7 +433,7 @@ fn note_streaming_parse() {
 fn parse_streaming_inner(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
     mistakes: Mistakes,
@@ -409,9 +443,12 @@ fn parse_streaming_inner(
             "generated language is missing lex_fn for streaming driver".to_string(),
         ));
     }
+    // Tree-sitter's steps may have ended because of a stop.
+    check_stop()?;
 
     note_streaming_parse();
-    let mut driver = Driver::new(parse_table);
+    let mut driver = Driver::with_tables(parse_table);
+    driver.stop_when(Some(crate::parse_stop::requested));
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
         driver.read_tokens_per_stack();
@@ -430,6 +467,7 @@ fn parse_streaming_inner(
         ambiguities,
         failure,
     );
+    check_stop()?;
     if mistakes == Mistakes::Stop {
         return parsed.map(|result| (result, Vec::new()));
     }
@@ -512,7 +550,7 @@ fn parse_repairing(
     driver: &mut Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
     extras: &ExtraReader,
@@ -581,13 +619,12 @@ fn parse_unrepaired(
     driver: &mut Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     if language.is_followed() {
-        return parse_followed(driver, input, language, parse_table, failure)
-            .map(|(parsed, _)| parsed);
+        return parse_followed(input, language, parse_table, failure);
     }
     let extras = ExtraReader::new(language);
     let mut lex_failure_pos = None;
@@ -719,35 +756,53 @@ fn parse_unrepaired(
 
 /// Parse with Tree-sitter's own steps, which find one tree.
 fn parse_followed(
-    driver: &Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     failure: &mut FailureContext,
-) -> Result<(StreamingGlrParseResult, TreeMark), GlrError> {
+) -> Result<StreamingGlrParseResult, GlrError> {
+    let (forest, extras) = follow_to_forest(input, language, parse_table, failure)?;
+    let mut parsed = selected_tree(&forest, &extras, language, parse_table)?;
+    parsed.root = extras.around(language, parsed.root, input.len());
+    Ok(parsed)
+}
+
+fn follow_to_forest(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+    failure: &mut FailureContext,
+) -> Result<(Forest, SkippedExtras), GlrError> {
     let extras = ExtraReader::new(language).without_scans();
-    let scanner = (language.external_scanner.scan)
-        .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
-    let forest =
-        tree_sitter_order::live::follow(driver, input, language, parse_table, &extras, scanner)
-            .map_err(|(at, error)| {
-                failure.checkpoint = at;
-                error
-            })?;
+    let forest = tree_sitter_order::live::follow(input, language, parse_table, &extras, |tree| {
+        Driver::with_tables(parse_table).forest_of(tree.forest()?)
+    })
+    .map_err(|(at, error)| {
+        failure.checkpoint = at;
+        error
+    })?;
     let mut extras = extras.take_skipped();
     extras.text_end = input.len();
-    let mut parsed = materialize_roots_with_extras(
-        &forest,
+    Ok((forest, extras))
+}
+
+/// The one tree of a forest from [`follow_to_forest`], without the extras
+/// around it.
+fn selected_tree(
+    forest: &Forest,
+    extras: &SkippedExtras,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+) -> Result<StreamingGlrParseResult, GlrError> {
+    materialize_roots_with_extras(
+        forest,
         forest.view().roots(),
         language,
         parse_table,
         &parse_table.grammar,
-        &extras,
+        extras,
         Ambiguities::Skip,
-    )?;
-    let mark = TreeMark::of(selection_entries(&parsed.root));
-    parsed.root = extras.around(language, parsed.root, input.len());
-    Ok((parsed, mark))
+    )
 }
 
 /// The driver gets an extra with parts as one token, which every state skips.
@@ -786,7 +841,7 @@ pub fn materialize_streaming_forest(
         forest,
         forest.view().roots(),
         language,
-        parse_table,
+        parse_table.into(),
         grammar,
         Ambiguities::Summarize,
     )
@@ -802,7 +857,7 @@ fn materialize_roots(
     forest: &adze_glr_core::Forest,
     roots: &[u32],
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     grammar: &Grammar,
     ambiguities: Ambiguities,
 ) -> Result<StreamingGlrParseResult, GlrError> {
@@ -823,7 +878,7 @@ fn materialize_roots_with_extras(
     forest: &adze_glr_core::Forest,
     roots: &[u32],
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     grammar: &Grammar,
     extras: &SkippedExtras,
     ambiguities: Ambiguities,
@@ -877,14 +932,14 @@ fn materialize_roots_with_extras(
         // larger than the selected one. Always visit two.
         let mut visits = 0usize;
         let mut nodes = 0usize;
-        let mut alternatives = Vec::new();
-        // Keys can be long, so do not hash them again as the map grows.
-        let mut known =
-            std::collections::HashMap::with_capacity(trees.min(Driver::MAX_ACTIVE_STACKS));
+        // Different parses in canonical order, each with the order in which it
+        // was found. They share most of their subtrees, so comparing two of
+        // them is much faster than writing out what distinguishes them.
+        let mut known: Vec<(usize, Arc<Subtree>, AlternativeSummary)> = Vec::new();
         'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
             for index in 0..trees.count()? {
-                if alternatives.len() == Driver::MAX_ACTIVE_STACKS {
+                if known.len() == Driver::MAX_ACTIVE_STACKS {
                     break 'roots;
                 }
                 let Built { tree, stats } = trees.tree(index)?;
@@ -893,46 +948,52 @@ fn materialize_roots_with_extras(
                 if visits > 2 && nodes > MAX_SUMMARY_NODES {
                     break 'roots;
                 }
-                let entry = known.entry((
-                    subtree_selection_key(&tree),
-                    tree.dynamic_prec,
-                    (stats.in_error, stats.cost),
-                    (span.start, span.end),
-                ));
-                let std::collections::hash_map::Entry::Vacant(entry) = entry else {
-                    continue;
-                };
-                entry.insert(alternatives.len());
-                alternatives.push(AlternativeSummary {
-                    index: alternatives.len(),
+                let alternative = AlternativeSummary {
+                    index: 0,
                     root_symbol: tree.node.symbol_id,
                     span: span.start as usize..span.end as usize,
                     dynamic_precedence: tree.dynamic_prec,
                     in_error: stats.in_error,
                     cost: stats.cost,
                     node_count: stats.node_count,
+                };
+                let rank = |of: &AlternativeSummary| {
+                    let span = (of.span.start, of.span.end);
+                    (of.dynamic_precedence, of.cost, of.in_error, span)
+                };
+                let place = known.binary_search_by(|(_, other, summary)| {
+                    compare_subtrees(other, &tree, false)
+                        .then_with(|| rank(summary).cmp(&rank(&alternative)))
                 });
+                if let Err(place) = place {
+                    known.insert(place, (known.len(), tree, alternative));
+                }
             }
         }
-        let mut keys: Vec<_> = known.into_iter().collect();
-        keys.sort_unstable_by_key(|&(_, index)| index);
-        let structural_keys: Vec<_> = keys.into_iter().map(|((key, ..), _)| key).collect();
-        let selected = match ambiguities {
+        let first = match ambiguities {
             Ambiguities::Around(mark) => {
-                let own = |key: &Vec<_>| TreeMark::of(key.iter()) == mark;
-                structural_keys.iter().position(own)
+                let own = |(_, tree, _): &&(_, Arc<Subtree>, _)| {
+                    TreeMark::of(selection_entries(tree)) == mark
+                };
+                known.iter().filter(own).map(|known| known.0).min()
             }
             _ => Some(0),
         };
-        if selected != Some(0) {
+        if first != Some(0) {
             // Tree-sitter dropped the tree that is best here on the way.
             reason = Some(SelectionReason::TreeSitterOrder);
         }
+        let selected = known.iter().position(|known| Some(known.0) == first);
+        let alternatives = known.into_iter().enumerate();
+        let alternatives: Vec<_> = alternatives
+            .map(|(index, (_, _, alternative))| AlternativeSummary {
+                index,
+                ..alternative
+            })
+            .collect();
         let spans = || roots.iter().map(|&root| view.span(root));
         let start = spans().map(|span| span.start).min().unwrap_or(0) as usize;
         let end = spans().map(|span| span.end).max().unwrap_or(0) as usize;
-        let (alternatives, selected) =
-            canonicalize_alternatives(alternatives, structural_keys, selected);
         // Distinct derivations can still describe the same parse; that is
         // not an ambiguity worth reporting.
         (alternatives.len() > 1).then_some(AmbiguitySummary {
@@ -1097,7 +1158,7 @@ fn project_failure(
     input: &str,
     error: GlrError,
     language: &'static TSLanguage,
-    parse_table: &ParseTable,
+    parse_table: Tables<'_>,
     failure: FailureContext,
 ) -> StreamingFailure {
     use crate::errors::{ParseError, ParseErrorReason};
@@ -1229,7 +1290,7 @@ mod tests {
                 "a🦀",
                 error,
                 lang,
-                &table,
+                (&table).into(),
                 FailureContext {
                     checkpoint: 1,
                     stack_limit: None,
@@ -1256,7 +1317,13 @@ mod tests {
             repaired: true,
             ..FailureContext::default()
         };
-        let repaired = project_failure("a🦀", unexpected(0, 5, false), lang, &table, repaired);
+        let repaired = project_failure(
+            "a🦀",
+            unexpected(0, 5, false),
+            lang,
+            (&table).into(),
+            repaired,
+        );
         assert_eq!(repaired.found.as_deref(), Some("a🦀"));
         let eof = project(unexpected(5, 5, true));
         assert_eq!(eof.error.byte_span(), 5..5);
@@ -1308,7 +1375,7 @@ mod tests {
                 expected: vec![SymbolId(0)],
             })),
             lang,
-            &table,
+            (&table).into(),
             FailureContext::default(),
         );
         assert!(matches!(

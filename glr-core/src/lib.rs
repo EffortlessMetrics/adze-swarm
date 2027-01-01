@@ -327,6 +327,8 @@ mod conflicts;
 pub mod first_follow;
 mod lr_items;
 mod parse_table;
+#[doc(hidden)]
+pub mod tables;
 
 pub use conflicts::{Conflict, ConflictResolver, ConflictType};
 pub use first_follow::FirstFollowSets;

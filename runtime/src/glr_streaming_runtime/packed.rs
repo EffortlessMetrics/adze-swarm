@@ -155,7 +155,7 @@ impl<'a> NodeTrees<'a> {
 pub(super) struct RootTrees<'a> {
     forest: &'a Forest,
     language: &'static TSLanguage,
-    parse_table: &'a ParseTable,
+    parse_table: Tables<'a>,
     grammar: &'a Grammar,
     extras: &'a SkippedExtras,
     root: u32,
@@ -181,7 +181,7 @@ impl<'a> RootTrees<'a> {
         forest: &'a Forest,
         root: u32,
         language: &'static TSLanguage,
-        parse_table: &'a ParseTable,
+        parse_table: Tables<'a>,
         grammar: &'a Grammar,
         extras: &'a SkippedExtras,
         ambiguities: Ambiguities,
@@ -208,7 +208,7 @@ impl<'a> RootTrees<'a> {
         trees.table_symbols = !recorded
             && root_uses_table_symbols(
                 language,
-                parse_table,
+                &parse_table,
                 symbol,
                 view.best_children(root)
                     .iter()
@@ -256,10 +256,11 @@ impl<'a> RootTrees<'a> {
     }
 
     /// How many derivations use each node below the root.
-    fn uses(&self) -> HashMap<u32, usize> {
+    fn uses(&self) -> Result<HashMap<u32, usize>, GlrError> {
         let mut uses = HashMap::new();
         let mut pending = vec![self.root];
         while let Some(id) = pending.pop() {
+            check_stop()?;
             for (children, _) in self.derivations(id) {
                 for &child in children {
                     let count = uses.entry(child).or_insert(0);
@@ -270,7 +271,7 @@ impl<'a> RootTrees<'a> {
                 }
             }
         }
-        uses
+        Ok(uses)
     }
 
     /// The tree of a forest in which every node has one derivation. There is
@@ -284,6 +285,7 @@ impl<'a> RootTrees<'a> {
         let mut empty: HashMap<u32, Built> = HashMap::new();
         let mut pending = vec![(self.root, None)];
         while let Some((id, derivation)) = pending.pop() {
+            check_stop()?;
             if let Some(tree) = empty.get(&id) {
                 built.push(tree.clone());
                 continue;
@@ -333,11 +335,12 @@ impl<'a> RootTrees<'a> {
         // An ambiguous forest has far more nodes than its best tree. Unless
         // a summary lists the others, forget a node after its last use.
         let mut uses = match self.ambiguities {
-            Ambiguities::Skip if self.forest.is_packed() => Some(self.uses()),
+            Ambiguities::Skip if self.forest.is_packed() => Some(self.uses()?),
             _ => None,
         };
         let mut pending = vec![(self.root, false)];
         while let Some((id, expanded)) = pending.pop() {
+            check_stop()?;
             if self.nodes.contains_key(&id) {
                 continue;
             }
@@ -413,6 +416,7 @@ impl<'a> RootTrees<'a> {
         let mut reason: Option<SelectionReason> = None;
         let mut aliased = false;
         for &(child_ids, rule) in derivations.iter() {
+            check_stop()?;
             let (built, follows) = self.derive(id, child_ids, rule, aliases_follow)?;
             aliased |= built.stats.aliased;
             // Over the same children, equal keys mean equal fields, aliases
@@ -482,7 +486,7 @@ impl<'a> RootTrees<'a> {
         let (forest, table, root) = (self.forest, self.parse_table, self.root);
         let (language, extras) = (self.language, self.extras);
         let order = self.tree_sitter.get_or_insert_with(|| {
-            let primary_states = primary_states(language, table)?;
+            let primary_states = primary_states(language, &table)?;
             TreeSitterOrder::new(forest, root, language, table, primary_states, extras)
         });
         order.as_ref().map_or(Fit::None, |order| {
@@ -593,6 +597,7 @@ impl<'a> RootTrees<'a> {
         }];
         let mut built: Vec<Built> = Vec::new();
         while let Some(mut item) = pending.pop() {
+            check_stop()?;
             if let Some((child_ids, rule)) = item.expanded {
                 let first = built.len().saturating_sub(child_ids.len());
                 let tree = self.node(item.id, child_ids, rule, built.drain(first..))?;
@@ -715,7 +720,7 @@ impl<'a> RootTrees<'a> {
             // Only a constructed forest can lack the driver's rule witness.
             forest_rule_id(
                 self.language,
-                self.parse_table,
+                &self.parse_table,
                 self.grammar,
                 symbol,
                 child_subtrees
@@ -740,7 +745,7 @@ impl<'a> RootTrees<'a> {
             }
             let fields: &[(u16, usize)] = match self.fields.get_mut(rule_id) {
                 Some(known) => known.get_or_insert_with(|| {
-                    fields_for_production(self.language, self.parse_table, rule_id)
+                    fields_for_production(self.language, &self.parse_table, rule_id)
                 }),
                 None => &[],
             };
@@ -769,7 +774,7 @@ impl<'a> RootTrees<'a> {
                             .map(|id| {
                                 crate::__private::public_table_symbol_id(
                                     self.language,
-                                    self.parse_table,
+                                    &self.parse_table,
                                     id,
                                 )
                             })
@@ -795,7 +800,7 @@ impl<'a> RootTrees<'a> {
         };
 
         let own = children.len();
-        let children = self.extras.between(self.language, children);
+        let children = self.extras.between_edges(self.language, children);
         stats.node_count += children.len() - own;
 
         stats.aliased |= children.iter().any(|edge| edge.display_alias().is_some());
@@ -906,7 +911,7 @@ mod tests {
                     &forest,
                     root,
                     language,
-                    &table,
+                    (&table).into(),
                     &table.grammar,
                     extras,
                     Ambiguities::Summarize,
@@ -967,7 +972,7 @@ mod tests {
                 &forest,
                 root,
                 language,
-                &table,
+                (&table).into(),
                 &table.grammar,
                 &extras,
                 ambiguities,
@@ -1016,7 +1021,7 @@ mod tests {
             &forest,
             *forest.view().roots().first().unwrap(),
             crate::pure_parser::work_budget_tests::eof_unwind_language(),
-            &table,
+            (&table).into(),
             &table.grammar,
             &extras,
             Ambiguities::Skip,

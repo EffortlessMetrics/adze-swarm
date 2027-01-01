@@ -70,15 +70,21 @@ impl AdzeDocument {
         };
         let kept = kept_pieces(self.source().len(), new_source.len(), edits);
         if let Some(kept) = &kept
-            && let Some(engine) = self.engine()
+            && let Some(engine) = self.engine().filter(|engine| engine.is_of_text)
             && !has_ambiguity_limit()
         {
-            let same = whole_characters(self.source(), new_source, kept);
-            if let Some(source) = self.source().with_edits(new_source, &same) {
-                let edits = engine_edits(self.source(), &engine.tree, new_source, &same);
-                if let Some(document) = self.reparse_engine(new_source, source, &edits) {
-                    return Ok(document);
-                }
+            let reparsed = crate::parse_stop::watched_parse(|| {
+                let same = whole_characters(self.source(), new_source, kept);
+                Ok(self
+                    .source()
+                    .with_edits(new_source, &same)
+                    .and_then(|source| {
+                        let edits = engine_edits(self.source(), &engine.tree, new_source, &same);
+                        self.reparse_engine(new_source, source, &edits)
+                    }))
+            })?;
+            if let Some(document) = reparsed {
+                return Ok(document);
             }
         }
         let (old, new) = (self.source_bytes(), new_source.as_bytes());

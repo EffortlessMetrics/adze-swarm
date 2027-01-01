@@ -10,6 +10,10 @@ use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceNode {
+    /// Every row of a large text is one of these, so its children take up no
+    /// more than needed.
+    first_child: usize,
+    child_count: u32,
     pub(crate) symbol_id: SymbolId,
     pub(crate) alias_symbol_id: Option<SymbolId>,
     pub(crate) is_error: bool,
@@ -17,8 +21,7 @@ pub(crate) struct SourceNode {
     pub(crate) is_extra: Option<bool>,
     pub(crate) bytes: Range<usize>,
     /// Position in [`SourceNodes::field_names`].
-    pub(crate) field: Option<usize>,
-    children: Range<usize>,
+    pub(crate) field: Option<u32>,
 }
 
 impl SourceNode {
@@ -30,12 +33,24 @@ impl SourceNode {
             is_extra: None,
             bytes,
             field: None,
-            children: 0..0,
+            first_child: 0,
+            child_count: 0,
         }
     }
 
+    /// Take the children in these places of the table's child list.
+    pub(crate) fn with_children(mut self, places: Range<usize>) -> Self {
+        self.first_child = places.start;
+        self.child_count = u32::try_from(places.len()).unwrap_or(u32::MAX);
+        self
+    }
+
+    pub(crate) fn child_slots(&self) -> Range<usize> {
+        self.first_child..self.first_child + self.child_count as usize
+    }
+
     pub(super) fn is_leaf(&self) -> bool {
-        self.children.is_empty()
+        self.child_count == 0
     }
 }
 
@@ -48,12 +63,32 @@ pub(crate) struct SourceNodes<'a> {
 }
 
 impl<'a> SourceNodes<'a> {
-    /// Copy a tree in preorder. `describe` returns a node and its children.
-    pub(crate) fn collect<'n, T>(
-        root: &'n T,
+    /// Take rows in any order. `children` holds the row numbers that
+    /// [`SourceNode::with_children`] refers to.
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn from_rows(
+        root: usize,
+        nodes: Vec<SourceNode>,
+        children: Vec<usize>,
         field_names: Vec<&'a str>,
-        mut describe: impl FnMut(&'n T) -> (SourceNode, &'n [T]),
     ) -> Self {
+        Self {
+            root,
+            nodes,
+            children,
+            field_names,
+        }
+    }
+
+    /// Copy a tree in preorder. `describe` returns a node and its children.
+    fn collect<T, I>(
+        root: T,
+        field_names: Vec<&'a str>,
+        mut describe: impl FnMut(T) -> (SourceNode, I),
+    ) -> Self
+    where
+        I: DoubleEndedIterator<Item = T> + ExactSizeIterator,
+    {
         let mut nodes = Vec::new();
         let mut children: Vec<usize> = Vec::new();
         let mut pending = vec![(root, None::<usize>)];
@@ -61,20 +96,27 @@ impl<'a> SourceNodes<'a> {
             if let Some(child) = slot.and_then(|slot| children.get_mut(slot)) {
                 *child = nodes.len();
             }
-            let (mut row, below) = describe(node);
+            let (row, below) = describe(node);
             // Reserve the parent's slots together. Each child fills in its
             // own row on arrival, after all preceding subtrees.
-            let first = children.len();
-            row.children = first..first + below.len();
-            children.resize(row.children.end, 0);
-            nodes.push(row);
+            let slots = children.len()..children.len() + below.len();
+            children.resize(slots.end, 0);
+            nodes.push(row.with_children(slots.clone()));
             pending.extend(
                 below
-                    .iter()
-                    .enumerate()
+                    .zip(slots)
                     .rev()
-                    .map(|(index, child)| (child, Some(first + index))),
+                    .map(|(child, slot)| (child, Some(slot))),
             );
+            if crate::parse_stop::requested() {
+                // Nobody gets to see the tree, so the root is enough.
+                nodes.truncate(1);
+                children.clear();
+                if let Some(root) = nodes.first_mut() {
+                    *root = root.clone().with_children(0..0);
+                }
+                break;
+            }
         }
         Self {
             root: 0,
@@ -82,6 +124,21 @@ impl<'a> SourceNodes<'a> {
             children,
             field_names,
         }
+    }
+
+    /// Leave out rows that are not below the root. The LR engine keeps the
+    /// nodes that it gives up.
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn without_spares(self) -> Self {
+        let children = self.nodes.iter().map(|node| node.child_slots().len());
+        if children.sum::<usize>() + 1 == self.nodes.len() {
+            return self;
+        }
+        Self::collect(self.root, self.field_names.clone(), |row| {
+            let node = self.nodes.get(row).cloned();
+            let node = node.unwrap_or_else(|| SourceNode::new(SymbolId(0), 0..0, true));
+            (node, self.children(row).iter().copied())
+        })
     }
 
     pub(crate) fn from_parse_node(root: &'a ParseNode) -> Self {
@@ -99,21 +156,21 @@ impl<'a> SourceNodes<'a> {
             row.field = node.field_name.as_deref().map(|name| {
                 *known.entry(name).or_insert_with(|| {
                     field_names.push(name);
-                    field_names.len() - 1
+                    field_names.len() as u32 - 1
                 })
             });
-            (row, &node.children)
+            (row, node.children.iter())
         });
         tree.field_names = field_names;
         tree
     }
 
     /// Put `row` above the current root.
-    pub(crate) fn wrap_root(&mut self, mut row: SourceNode) {
-        row.children = self.children.len()..self.children.len() + 1;
+    pub(crate) fn wrap_root(&mut self, row: SourceNode) {
+        let slot = self.children.len();
         self.children.push(self.root);
         self.root = self.nodes.len();
-        self.nodes.push(row);
+        self.nodes.push(row.with_children(slot..slot + 1));
     }
 
     pub(crate) fn root(&self) -> usize {
@@ -131,7 +188,7 @@ impl<'a> SourceNodes<'a> {
 
     pub(crate) fn children(&self, row: usize) -> &[usize] {
         self.node(row)
-            .and_then(|node| self.children.get(node.children.clone()))
+            .and_then(|node| self.children.get(node.child_slots()))
             .unwrap_or_default()
     }
 
@@ -139,7 +196,7 @@ impl<'a> SourceNodes<'a> {
         let first = self.children.len();
         self.children.extend(children);
         if let Some(node) = self.nodes.get_mut(row) {
-            node.children = first..self.children.len();
+            *node = node.clone().with_children(first..self.children.len());
         }
     }
 
@@ -148,18 +205,20 @@ impl<'a> SourceNodes<'a> {
     }
 
     pub(crate) fn field_name(&self, row: usize) -> Option<&'a str> {
-        self.field_names.get(self.node(row)?.field?).copied()
+        self.field_names
+            .get(self.node(row)?.field? as usize)
+            .copied()
     }
 
     /// The position of `name` in the field names, adding it if it is new.
-    pub(super) fn field(&mut self, name: &'a str) -> usize {
+    pub(super) fn field(&mut self, name: &'a str) -> u32 {
         self.field_names
             .iter()
             .position(|known| *known == name)
             .unwrap_or_else(|| {
                 self.field_names.push(name);
                 self.field_names.len() - 1
-            })
+            }) as u32
     }
 
     /// Mark the rows that the parser skipped. `extras` tells it for the last
@@ -173,7 +232,7 @@ impl<'a> SourceNodes<'a> {
         }
     }
 
-    pub(super) fn set_field(&mut self, row: usize, field: usize) {
+    pub(super) fn set_field(&mut self, row: usize, field: u32) {
         if let Some(node) = self.nodes.get_mut(row) {
             node.field = Some(field);
         }

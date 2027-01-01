@@ -11,7 +11,8 @@ use crate::language::Lang;
 use crate::language_api::{field_name, symbol_name};
 use crate::length::Length;
 use crate::parser::{
-    TSParser, ts_parser_delete, ts_parser_new, ts_parser_parse_string, ts_parser_set_language,
+    StringInput, TSParser, ts_parser_delete, ts_parser_new, ts_parser_parse_with_options,
+    ts_parser_set_language,
 };
 use crate::subtree::{Subtree, flag};
 use std::collections::HashMap;
@@ -21,7 +22,10 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 mod mistakes;
+mod parsers;
 mod search;
+
+use parsers::Parser;
 
 pub use crate::query::Passing;
 pub use mistakes::{Found, Mistake};
@@ -139,41 +143,77 @@ impl std::fmt::Debug for Tree {
     }
 }
 
-/// Parse a text. With the edited tree of an older text, only the parts that
-/// changed are read again. `None` if the text is longer than `u32::MAX` bytes
-/// or if the engine does not know the version of the language.
+/// Parse a text, which need not be valid UTF-8. With the edited tree of an
+/// older text, only the parts that changed are read again. `None` if the text is
+/// longer than `u32::MAX` bytes or if the engine does not know the version of
+/// the language.
 #[must_use]
-pub fn parse(language: Lang, text: &str, old: Option<&Tree>) -> Option<Tree> {
-    // SAFETY: the parser and the language are valid.
-    let set = |parser: &mut TSParser| unsafe { ts_parser_set_language(parser, language.as_ptr()) };
-    parse_with(set, text, old)
-}
-
-/// The same as [`parse`] for a language that Adze generated, which is faster.
-#[must_use]
-pub fn parse_generated(language: Generated, text: &str, old: Option<&Tree>) -> Option<Tree> {
-    // SAFETY: whoever made the value vouches for the language.
-    let set = |parser: &mut TSParser| unsafe { parser.set_generated_language(language.language()) };
-    parse_with(set, text, old)
-}
-
-fn parse_with(
-    set_language: impl FnOnce(&mut TSParser) -> bool,
-    text: &str,
-    old: Option<&Tree>,
-) -> Option<Tree> {
-    let length = u32::try_from(text.len()).ok()?;
-    let old = old.map_or(null(), |old| &raw const old.tree);
-    // SAFETY: the parser lives until it is deleted here, and the language and
-    // the old tree are valid. The text has `length` bytes.
+pub fn parse(language: Lang, text: impl AsRef<[u8]>, old: Option<&Tree>) -> Option<Tree> {
+    // SAFETY: the parser and the language are valid, and nobody uses the parser
+    // after it is deleted.
     unsafe {
         let parser = ts_parser_new();
-        let tree = if set_language(&mut *parser) {
-            ts_parser_parse_string(parser, old, text.as_ptr().cast(), length)
-        } else {
-            std::ptr::null_mut()
-        };
+        let tree = (ts_parser_set_language(parser, language.as_ptr()))
+            .then(|| parse_with(parser, text.as_ref(), old, None));
         ts_parser_delete(parser);
+        tree?
+    }
+}
+
+/// Tells whether to stop. Once the answer is yes, it has to stay so.
+pub type Stop = fn() -> bool;
+
+/// The same as [`parse`] for a language that Adze generated, which is faster.
+///
+/// The parser asks `stop` between its steps, and returns `None` once that says
+/// so. It is the progress callback of Tree-sitter.
+#[must_use]
+pub fn parse_generated(
+    language: Generated,
+    text: impl AsRef<[u8]>,
+    old: Option<&Tree>,
+    stop: Option<Stop>,
+) -> Option<Tree> {
+    let parser = Parser::of(language)?;
+    // SAFETY: the parser is valid and has a language.
+    let tree = unsafe { parse_with(parser.as_ptr(), text.as_ref(), old, stop) };
+    // It is gone if the parse panicked.
+    parser.wait();
+    tree
+}
+
+/// # Safety
+///
+/// The parser is valid, and nobody else uses it.
+unsafe fn parse_with(
+    parser: *mut TSParser,
+    text: &[u8],
+    old: Option<&Tree>,
+    stop: Option<Stop>,
+) -> Option<Tree> {
+    /// Asks the function that the payload points to.
+    unsafe extern "C" fn ask(state: *mut TSParseState) -> bool {
+        // SAFETY: the payload is the one below.
+        unsafe { (*(*state).payload.cast::<Stop>())() }
+    }
+    let options = TSParseOptions {
+        payload: stop
+            .as_ref()
+            .map_or(null(), std::ptr::from_ref)
+            .cast_mut()
+            .cast(),
+        progress_callback: stop.is_some().then_some(ask),
+    };
+    let mut input = StringInput {
+        text: text.as_ptr().cast(),
+        length: u32::try_from(text.len()).ok()?,
+    };
+    let old = old.map_or(null(), |old| &raw const old.tree);
+    // SAFETY: the parser, its language and the old tree are valid. The input
+    // reads the text, which has that length.
+    unsafe {
+        let input = input.as_input(ENCODING_UTF8);
+        let tree = ts_parser_parse_with_options(parser, old, input, options);
         NonNull::new(tree).map(|tree| Tree::new(*Box::from_raw(tree.as_ptr())))
     }
 }

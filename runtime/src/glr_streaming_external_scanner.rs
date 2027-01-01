@@ -166,6 +166,12 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         self.scan_for(input, pos, valid_symbols, mode, unasked)
     }
 
+    /// The symbols that this scanner can give, one for each slot.
+    pub(crate) fn symbols(&self) -> Vec<u16> {
+        let slots = 0..self.scanner.language().external_token_count as usize;
+        slots.map(|slot| self.scanner.column(slot)).collect()
+    }
+
     fn scan_for(
         &mut self,
         input: &str,

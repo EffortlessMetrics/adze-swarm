@@ -80,6 +80,7 @@ impl<'a> ScanCursor<'a> {
         }
     }
 
+    #[inline]
     fn step(&mut self, width: usize, skip: bool) {
         self.position = self.position.saturating_add(width).min(self.input.len());
         if skip {
@@ -154,12 +155,16 @@ pub(crate) enum StateError {
     Unsupported,
 }
 
+/// One flag per slot. Most languages have few slots.
+pub(crate) type Slots = smallvec::SmallVec<[bool; 32]>;
+
 /// One scanner instance of a generated language.
 #[derive(Debug)]
 pub(crate) struct LanguageScanner<'a> {
     language: &'a TSLanguage,
     pub(crate) instance: *mut c_void,
     line: LinePosition,
+    bytes_read: usize,
     /// Every lexer state of the language, once.
     lex_states: OnceLock<Vec<u16>>,
 }
@@ -175,6 +180,7 @@ impl<'a> LanguageScanner<'a> {
             language,
             instance,
             line: LinePosition::default(),
+            bytes_read: 0,
             lex_states: OnceLock::new(),
         };
         // Tree-sitter resets a new scanner before its first scan, and some
@@ -206,7 +212,7 @@ impl<'a> LanguageScanner<'a> {
     ) -> Option<ScannedToken> {
         let scan = self.language.external_scanner.scan?;
         // Native result symbols start at one, so slot zero is reserved.
-        let mut native_valid = Vec::with_capacity(valid.len() + 1);
+        let mut native_valid = Slots::with_capacity(valid.len() + 1);
         native_valid.push(false);
         native_valid.extend_from_slice(valid);
         let mut cursor = ScanCursor::new(input, position.min(input.len()), self.line);
@@ -227,12 +233,18 @@ impl<'a> LanguageScanner<'a> {
             )
         };
         self.line = cursor.line.get();
+        self.bytes_read = cursor.position.saturating_sub(position);
         if !found || lexer.result_symbol == u16::MAX {
             return None;
         }
         let slot = usize::from(lexer.result_symbol).checked_sub(1)?;
         let (start, end) = cursor.range();
         Some(ScannedToken { slot, start, end })
+    }
+
+    /// How far the last scan went, past the end that it marked too.
+    pub(crate) fn bytes_read(&self) -> usize {
+        self.bytes_read
     }
 
     /// Whether a token over `span` that the parser has not asked for can stand.
@@ -275,7 +287,7 @@ impl<'a> LanguageScanner<'a> {
 
     /// Slots that the parser can use in a state. Up to 16 slots, the lex
     /// mode is their mask. With more, the language has a row for each state.
-    pub(crate) fn valid_slots(&self, state: u16, external_lex_state: u16) -> Vec<bool> {
+    pub(crate) fn valid_slots(&self, state: u16, external_lex_state: u16) -> Slots {
         let count = self.language.external_token_count as usize;
         if count <= u16::BITS as usize {
             return (0..count)
@@ -287,7 +299,7 @@ impl<'a> LanguageScanner<'a> {
             || rows.is_null()
             || u32::from(state) >= self.language.state_count
         {
-            return vec![false; count];
+            return Slots::from_elem(false, count);
         }
         // SAFETY: the table has `count` entries for each of the
         // `state_count` states, and `state` is one of them.
@@ -439,7 +451,14 @@ pub mod hooks {
         // the first field of a live `Bridge`.
         let bridge = unsafe { &mut *lexer.cast::<Bridge<'_>>() };
         bridge.cursor.step(bridge.width, skip);
-        bridge.read();
+        // Some scanners read far ahead, and mostly characters of one byte.
+        match bridge.cursor.input.get(bridge.cursor.position) {
+            Some(&byte) if byte.is_ascii() => {
+                bridge.lexer.lookahead = i32::from(byte);
+                bridge.width = 1;
+            }
+            _ => bridge.read(),
+        }
     }
 
     unsafe extern "C" fn mark_end(lexer: *mut CLexer) {

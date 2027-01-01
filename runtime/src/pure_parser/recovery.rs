@@ -8,6 +8,7 @@
 #[cfg(feature = "glr")]
 use super::Lexer;
 use super::helpers::{advance_point, append_sentinel};
+use super::types::{Children, Nodes};
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 use crate::lex::native_callback::Adjacency;
 use adze_glr_core::driver::{FREE_WORDS, after_lone_quote, free_text_sample};
@@ -37,6 +38,12 @@ const GUESS_TOKENS: usize = 8;
 /// out the token, if leaving it out only leads to another mistake before that.
 /// Without its `)`, a call takes the whole next line as more arguments.
 const FAR_TOKENS: usize = 24;
+/// How many stack entries below a mistake a missing symbol may lie, if it
+/// explains the mistake. Without `match`, its `{` is the first surprise.
+const MAX_EARLIER_ENTRIES: usize = 12;
+/// Steps one error may spend on that, and one parse if nothing comes of it.
+const EARLIER_STEPS: usize = 1 << 12;
+const FRUITLESS_EARLIER_STEPS: usize = 1 << 15;
 /// What guessing a missing symbol costs next to discarding one token, when
 /// the guess explains only part of what follows.
 const INSERTION_COST: usize = 2;
@@ -83,10 +90,25 @@ pub(super) enum Repair {
         resume: usize,
         adjacency: Adjacency,
     },
+    /// Something was left out further back, at this place. Read the text from
+    /// there again, on the stack entries before `keep`.
+    Earlier {
+        keep: usize,
+        symbol: TSSymbol,
+        at: (usize, Point),
+    },
     /// The input would be finished without the separator that ends it.
     DropSeparator,
     /// Nothing helps at the end of input.
     Stop,
+}
+
+/// Whether the first leaf of `node` covers no text, as a scanner's token can.
+fn starts_empty<'a>(nodes: &'a Nodes, mut node: &'a Subtree) -> bool {
+    while let Some(first) = nodes.children(node.children).first() {
+        node = first;
+    }
+    node.start_byte == node.end_byte
 }
 
 /// Search allowance and what was learned about the language.
@@ -95,6 +117,11 @@ pub(super) struct Recovery {
     spent: usize,
     /// Bytes read while naming whole tokens.
     scanned: usize,
+    /// Steps spent on symbols missing further back that explained nothing.
+    fruitless_earlier: usize,
+    /// The first byte that can be read again. The text before it has another
+    /// mistake, or a scanner has changed its state there.
+    pub(super) settled: usize,
     /// Every distinct way this language reads text, found at the first error.
     lex_modes: Option<Vec<TSStateId>>,
 }
@@ -189,6 +216,7 @@ impl Parser {
         let spaces = self.is_space(position);
         let mut length = token.length;
         while position + length < source_len
+            && !crate::parse_stop::requested()
             && self.is_space(position + length) == spaces
             // Without any allowance left, the whole word is one mistake.
             && (recovery.exhausted()
@@ -270,17 +298,32 @@ impl Parser {
         symbol: TSSymbol,
         sample: &[u8],
     ) -> bool {
-        let Some(lexer) = self.lexer.as_mut() else {
-            return false;
-        };
+        self.reads_alone(language, state, sample)
+            .is_some_and(|read| read.symbol == symbol && read.length == sample.len())
+    }
+
+    /// The token that `state` reads at the start of `sample`.
+    fn reads_alone(
+        &mut self,
+        language: &TSLanguage,
+        state: TSStateId,
+        sample: &[u8],
+    ) -> Option<Token> {
+        let lexer = self.lexer.as_mut()?;
         let input = std::mem::replace(&mut lexer.input, append_sentinel(sample));
+        // What the scanner has found in the real input says nothing here.
+        let external = lexer.external.as_mut();
+        let known = external.map(|external| std::mem::take(&mut external.long_scans));
         let mut steps = usize::MAX;
         // A broken result here says nothing about the real input.
         let read = self.try_lex(language, state, 0, &mut steps);
         if let Some(lexer) = self.lexer.as_mut() {
             lexer.input = input;
+            if let Some((external, known)) = lexer.external.as_mut().zip(known) {
+                external.long_scans = known;
+            }
         }
-        matches!(read, Ok(Some(read)) if read.symbol == symbol && read.length == sample.len())
+        read.ok().flatten()
     }
 
     /// Whether `trial` takes the rest of the line at `position` as free text, as
@@ -327,7 +370,7 @@ impl Parser {
             .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
-            if !recovery.may_scan() {
+            if !recovery.may_scan() || crate::parse_stop::requested() {
                 break;
             }
             let mut unread = usize::MAX;
@@ -425,7 +468,17 @@ impl Parser {
         let allowance = STEPS_PER_ERROR.min(SEARCH_STEPS.saturating_sub(recovery.spent));
         let mut steps = allowance;
         let repair = if end > position {
-            self.repair_token(language, expected, position, end, point, &mut steps)
+            let whole = Trial {
+                kept: self.stack.len(),
+                added: Vec::new(),
+            };
+            let end_point = self.point_after(point, position, end);
+            let (from, to) = ((position, point), (end, end_point));
+            self.far_repair(language, expected, &whole, from, to, &mut steps)
+                .or_else(|| self.earlier_repair(language, recovery, position))
+                .unwrap_or_else(|| {
+                    self.repair_token(language, expected, whole, from, to, &mut steps)
+                })
         } else {
             self.repair_end(language, position, point, &mut steps)
         };
@@ -437,20 +490,11 @@ impl Parser {
         &mut self,
         language: &TSLanguage,
         expected: &[TSSymbol],
-        position: usize,
-        end: usize,
-        point: Point,
+        whole: Trial,
+        (position, point): (usize, Point),
+        (end, end_point): (usize, Point),
         steps: &mut usize,
     ) -> Repair {
-        let whole = Trial {
-            kept: self.stack.len(),
-            added: Vec::new(),
-        };
-        let end_point = self.point_after(point, position, end);
-        let (from, to) = ((position, point), (end, end_point));
-        if let Some(repair) = self.far_repair(language, expected, &whole, from, to, steps) {
-            return repair;
-        }
         let skipped = self.progress(language, whole.clone(), end, end_point, steps);
         if skipped == PROOF {
             return Repair::Skip;
@@ -610,10 +654,10 @@ impl Parser {
         if far(self.advance(language, whole.clone(), end, FAR_TOKENS, steps)) {
             return Some(Repair::Skip);
         }
-        // A line break can be a token for the scanner once a missing bracket is
-        // there. So a symbol may also belong before the white space.
+        // A line break can be a token once a missing bracket is there. So a
+        // symbol may also belong before the white space.
         let adjacency = self.adjacency();
-        let line_end = self.line_end(start.0);
+        let line_end = self.line_end(whole.kept, start.0);
         for from in line_end.into_iter().chain([start]) {
             for &symbol in expected {
                 let mut trial = whole.clone();
@@ -622,6 +666,7 @@ impl Parser {
                         self.trial_step(language, &mut trial, symbol, steps),
                         Step::Shifted
                     )
+                    || !self.reads_gap(language, &trial, (from.0, start.0), steps)
                     || self.opens_free_text(language, &trial, from.0, steps)
                     // Between the quotes, white space can still be skipped.
                     || (from.0 < start.0
@@ -661,12 +706,144 @@ impl Parser {
         })
     }
 
+    /// One symbol left out further back, after which the parser reads the text
+    /// up to `start` in another way and then [`FAR_TOKENS`] or the rest.
+    fn earlier_repair(
+        &mut self,
+        language: &TSLanguage,
+        recovery: &mut Recovery,
+        start: usize,
+    ) -> Option<Repair> {
+        let allowance =
+            EARLIER_STEPS.min(FRUITLESS_EARLIER_STEPS.saturating_sub(recovery.fruitless_earlier));
+        let mut steps = allowance;
+        let adjacency = self.adjacency();
+        let declined = self.declined();
+        let depth = self.stack.len();
+        let mut found = None;
+        'search: for keep in (1..depth).rev().take(MAX_EARLIER_ENTRIES) {
+            let Some(node) = self
+                .stack
+                .get(keep)
+                .and_then(|entry| entry.subtree.as_ref())
+            else {
+                break;
+            };
+            let first = (node.start_byte, node.start_point);
+            // An empty token can change the scanner's state at this very place.
+            if first.0 < recovery.settled
+                || first.0 == recovery.settled && starts_empty(&self.nodes, node)
+            {
+                break;
+            }
+            if first.0 >= start {
+                continue;
+            }
+            let whole = Trial {
+                kept: keep,
+                added: Vec::new(),
+            };
+            let Some(state) = whole.state(&self.stack) else {
+                break;
+            };
+            let quotes = [b"\"", b"'", b"`"].map(|quote| {
+                let read = self.reads_alone(language, state, quote);
+                read.map(|read| read.symbol)
+            });
+            let mut expected = self.get_expected_symbols(language, state);
+            expected
+                .retain(|&symbol| symbol != language.eof_symbol && !quotes.contains(&Some(symbol)));
+            for at in self.line_end(keep, first.0).into_iter().chain([first]) {
+                for &symbol in &expected {
+                    if steps == 0 {
+                        break 'search;
+                    }
+                    let mut trial = whole.clone();
+                    if !matches!(
+                        self.trial_step(language, &mut trial, symbol, &mut steps),
+                        Step::Shifted
+                    ) || self.takes_anything(language, &trial)
+                    {
+                        continue;
+                    }
+                    self.go_back(language, at.0);
+                    let limits = (start, FAR_TOKENS);
+                    let read = self.advance_from(language, trial, at, limits, &mut steps);
+                    if read.finished || read.tokens == FAR_TOKENS {
+                        found = Some(Repair::Earlier { keep, symbol, at });
+                        break 'search;
+                    }
+                }
+            }
+        }
+        self.set_adjacency(adjacency);
+        self.set_declined(declined);
+        if found.is_none() {
+            recovery.fruitless_earlier += allowance - steps;
+        }
+        found
+    }
+
+    /// Let the lexer read from `position` again.
+    pub(super) fn go_back(&mut self, language: &TSLanguage, position: usize) {
+        let spaces = position.checked_sub(1).is_some_and(|at| self.is_space(at));
+        let mut adjacency = Adjacency::new(language);
+        adjacency.restart(position, spaces);
+        self.set_adjacency(adjacency);
+        self.set_declined(None);
+    }
+
+    /// Where the scanner has declined the white space that was skipped last.
+    fn declined(&self) -> Option<usize> {
+        self.lexer.as_ref()?.external.as_ref()?.declined
+    }
+
+    fn set_declined(&mut self, declined: Option<usize>) {
+        let lexer = self.lexer.as_mut();
+        if let Some(external) = lexer.and_then(|lexer| lexer.external.as_mut()) {
+            external.declined = declined;
+        }
+    }
+
+    /// Whether `trial` reads anything at all, as the text of a quotation.
+    fn takes_anything(&mut self, language: &TSLanguage, trial: &Trial) -> bool {
+        let Some(state) = trial.state(&self.stack) else {
+            return false;
+        };
+        ["\u{1}", "x x"].into_iter().any(|sample| {
+            self.reads_alone(language, state, sample.as_bytes())
+                .is_some_and(|read| read.length == sample.len() && !read.is_extra)
+        })
+    }
+
+    /// Whether the white space from `at` to `start` can be a token for `trial`.
+    /// Only then does it matter on which side of it a symbol is missing.
+    fn reads_gap(
+        &mut self,
+        language: &TSLanguage,
+        trial: &Trial,
+        (at, start): (usize, usize),
+        steps: &mut usize,
+    ) -> bool {
+        if self
+            .lexer
+            .as_ref()
+            .is_some_and(|lexer| lexer.external.is_some())
+        {
+            return true;
+        }
+        let Some(state) = trial.state(&self.stack) else {
+            return false;
+        };
+        at == start
+            || matches!(self.try_lex(language, state, at, steps), Ok(Some(read)) if !read.is_extra)
+    }
+
     /// Where the white space in front of `position` starts, if it breaks the
-    /// line and a scanner could read it.
-    fn line_end(&self, position: usize) -> Option<(usize, Point)> {
+    /// line. The stack entry before `keep` has skipped it.
+    fn line_end(&self, keep: usize, position: usize) -> Option<(usize, Point)> {
         let lexer = self.lexer.as_ref()?;
-        lexer.external.as_ref()?;
-        let skipped = &self.stack.last()?.pending;
+        let skipped = &self.stack.get(keep.checked_sub(1)?)?.pending;
         let mut from = None;
         let mut end = position;
         for node in skipped.iter().rev() {
@@ -1004,10 +1181,23 @@ impl Parser {
         limit: usize,
         steps: &mut usize,
     ) -> Advance {
+        self.advance_from(language, trial, from, (from.0, limit), steps)
+    }
+
+    /// As [`Self::advance`], but count only the tokens from the place in
+    /// `limits` on. No token may hide that place.
+    fn advance_from(
+        &mut self,
+        language: &TSLanguage,
+        trial: Trial,
+        from: (usize, Point),
+        limits: (usize, usize),
+        steps: &mut usize,
+    ) -> Advance {
         // A scanner reads each trial from the state it has now.
         let scanned = self.external_state().cloned();
         let adjacency = self.adjacency();
-        let read = self.read_on(language, trial, from, limit, steps);
+        let read = self.read_on(language, trial, from, limits, steps);
         self.set_adjacency(adjacency);
         if let Some(state) = self.external_state() {
             *state = scanned.unwrap_or_default();
@@ -1039,7 +1229,7 @@ impl Parser {
         language: &TSLanguage,
         mut trial: Trial,
         (position, point): (usize, Point),
-        limit: usize,
+        (counted, limit): (usize, usize),
         steps: &mut usize,
     ) -> Advance {
         let mut read = Advance {
@@ -1068,6 +1258,11 @@ impl Parser {
                     self.commit_external_state(token);
                 }
                 match found {
+                    Ok(Some(token))
+                        if self.hides(read.position, counted, read.position + token.length) =>
+                    {
+                        break;
+                    }
                     Ok(Some(token)) if token.is_extra => {
                         let end = read.position + token.length;
                         self.skip_extra(language, token.symbol, read.position..end);
@@ -1089,7 +1284,7 @@ impl Parser {
                 Step::Shifted => {
                     // A token without text, such as an automatic semicolon,
                     // fits anywhere and proves nothing about the input.
-                    read.tokens += usize::from(length > 0);
+                    read.tokens += usize::from(length > 0 && read.position >= counted);
                     let end = read.position + length;
                     read.point = self.point_after(read.point, read.position, end);
                     read.position = end;
@@ -1100,6 +1295,16 @@ impl Parser {
         read
     }
 
+    /// Whether a token from `position` to `end` covers `place` with text in front.
+    fn hides(&self, position: usize, place: usize, end: usize) -> bool {
+        end > place
+            && self
+                .lexer
+                .as_ref()
+                .and_then(|lexer| lexer.input.get(position..place))
+                .is_some_and(|text| !text.trim_ascii().is_empty())
+    }
+
     /// Reduce as the table asks and then shift `symbol`.
     fn trial_step(
         &self,
@@ -1108,6 +1313,9 @@ impl Parser {
         symbol: TSSymbol,
         steps: &mut usize,
     ) -> Step {
+        if crate::parse_stop::requested() {
+            *steps = 0;
+        }
         while *steps > 0 {
             *steps -= 1;
             let Some(state) = trial.state(&self.stack) else {
@@ -1227,7 +1435,7 @@ impl Parser {
                 0,
                 Subtree {
                     is_missing: false,
-                    children,
+                    children: self.nodes.add(children),
                     ..node
                 },
             );
@@ -1270,7 +1478,7 @@ pub(super) fn error_node(
 ) -> Subtree {
     Subtree {
         symbol,
-        children: Vec::new(),
+        children: Children::NONE,
         start_byte: bytes.start,
         end_byte: bytes.end,
         start_point: points.start,

@@ -14,6 +14,13 @@ Changes for the release after 0.10.0.
   compared with the C library for JSON only. By default a tree after an edit is the
   one of a fresh parse; `ts_parser_set_exact_reuse` gives C's own. See its
   [README](./engine/README.md) (#876).
+- `adze::parse_stop` ends a parse that takes too long or that nobody needs any
+  more. `with_time_limit` sets a deadline, and `with_stop_flag` lets another
+  thread stop the parse. All engines and the search for mistakes respect them.
+  A stopped parse returns the one error `ParseErrorReason::Stopped` and no
+  document, and parses after the closure are not affected. Nothing changes without a limit.
+  `Driver::stop_when` in `adze-glr-core` does the same for direct users of the
+  driver (#879).
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
   ambiguity that a parse with the `glr` feature may keep, for text that you do
   not trust. Input over the limit returns `GlrStackLimit`. The default is
@@ -39,6 +46,14 @@ Changes for the release after 0.10.0.
   caller to apply. `#any-eq?`, `#any-not-eq?`, `#any-match?` and
   `#any-not-match?` are still refused (#876).
 
+- `HighlightLanguage` in `adze::query` colors a document with the
+  `highlights.scm`, `injections.scm` and `locals.scm` of a published grammar, for
+  example the JavaScript in an HTML page or the code blocks of a Markdown file.
+  Local names get the color of their definition. On real files without syntax
+  errors the result equals that of the `tree-sitter-highlight` crate. See
+  [Highlight a document](./docs/reference/query-compatibility.md#highlight-a-document)
+  (#876).
+
 - `adze::ts_compat` has the node methods that programs for the Tree-sitter Rust
   binding use most and that were missing: `Node::children`, `named_children`,
   `children_by_field_name`, `children_by_field_id`, `child_with_descendant`,
@@ -47,6 +62,12 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- Queries with many patterns run faster. A pattern that names the kind or text of
+  its outermost node is tried only on such nodes, and only a pattern such as
+  `(_)` still on every node. The matches and their order are unchanged.
+  On real files in 15 languages, the slowest eight published highlight queries
+  ran 3 to 8 times as fast, and coloring all the files with `HighlightLanguage`
+  took about 10 seconds instead of 18 (#876).
 - Error messages name more tokens. The usual patterns for quoted text, numbers
   with separators, fractions or exponents, and mixed-case names are listed as
   `string`, `number`, `decimal number` and `identifier` instead of the regular
@@ -66,6 +87,18 @@ Changes for the release after 0.10.0.
   A grammar that `tree-sitter generate` refuses, or for which Tree-sitter's
   parser would not end, still builds with a warning and runs on the previous
   engine (#876).
+- `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
+  Tree-sitter. Remove the casts where you build one (#878).
+- `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use
+  `is_error() || is_missing()` to find both. Nodes of `adze::document` are
+  unchanged (#878).
+- `ts_compat::Parser::set_language` takes a `&Language`, and still an
+  `Arc<Language>`. It returns a `LanguageError` instead of a `String`.
+  `Parser::parse` takes text or bytes, also bytes that are not UTF-8.
+  `Parser::language()` returns an `Option<&Language>`, and a clone of a `Language`
+  shares its tables. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#tree-sitter-compatible-api) lists what to
+  change for these three entries (#878).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
   It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
@@ -80,9 +113,19 @@ Changes for the release after 0.10.0.
   `with_ambiguity_limit` nothing changes. A few texts get another tree, the one
   that Tree-sitter has, because it drops the reading with the higher score: a Go
   parameter list with ten or more entries, and some nested C++ templates (#876).
-- Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
-  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
-  The trees, messages and ambiguities are the same (#876).
+- Parsing and `reparse` with an imported grammar take 60 to 80 % less time on
+  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds,
+  and need about half the memory on the way. A document takes a quarter less. Apart
+  from the exceptions above, trees, messages and ambiguities are the same (#876).
+- Parsers without `glr`, and imported grammars that do not need it, such as CSS,
+  HTML, JSON, Lua and Ruby, take about 30 % less time in optimized builds and a
+  fifth to a third less memory on the way. Trees and messages are the same (#876).
+- Lua files with errors parse in about half the time. While a mistake is repaired,
+  the parser remembers what an external scanner found when it read far ahead and
+  does not ask it again for the same place. Results are the same (#876).
+- Files with syntax errors in an ambiguous imported grammar parse faster. Large C
+  files full of macros take less than half the time, some an eighth. Results are
+  the same (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
@@ -90,11 +133,12 @@ Changes for the release after 0.10.0.
   optimized build script. The parsers and the typed accessors are the same. The
   [import guide](docs/how-to/import-a-tree-sitter-grammar.md) now also optimizes
   the build script of release builds, which Cargo does not do by default (#876).
-- With the `glr` feature, an imported grammar keeps less memory once it is
-  loaded, and loads in about half the time: 149 MB instead of 440 for Haskell, 110
-  instead of 246 for C++, and 19 instead of 39 for Python. The rows of
-  `ParseTable::action_table` in a decoded table now end with the last terminal,
-  because a nonterminal never has an action (#876).
+- With the `glr` feature, a generated parser keeps far less memory once its
+  language is loaded, and loads in a quarter to half of the time: 31 MB instead
+  of 440 for Haskell, 21 instead of 246 for C++, 16 instead of 305 for Ruby, and 8
+  instead of 39 for Python. It keeps equal table cells and rows once. Results are
+  the same. The rows of `ParseTable::action_table` from `decode_parse_table` now
+  end with the last terminal, because a nonterminal never has an action (#876).
 - `NODE_TYPES.json` lists the names that `alias` gives to nodes, as Tree-sitter's
   file does. An alias has its own row, parents name it among their types, and a
   rule or token that only appears under an alias is no longer listed under its
@@ -257,6 +301,10 @@ Changes for the release after 0.10.0.
   checkout. The README also says when another tool fits better, and that
   rust-sitter, which Adze grew out of, is a separate project. `adze-cli` links to
   its command reference, because docs.rs has no page for it (#873).
+- `PropertySetting` and `PropertyPredicate` in `adze::query::ast` have a new
+  field `pattern_index`. Before, a query with several patterns did not tell which
+  one a `#set!` or `#is-not?` belongs to (#876).
+- In checked queries `(ERROR)` no longer matches a missing node (#876).
 
 ### Fixed
 
@@ -341,6 +389,15 @@ Changes for the release after 0.10.0.
   `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
   parse failed with the internal error "too many zero-width tokens" and kept no
   tree (#875).
+- A missing keyword gives one error where it gave one on each later line. If
+  `match` is missing in front of `x { 1 => 2, 3 => 4 }`, the text reads like a
+  record until the first arm. The parser now also looks for one missing token in
+  front of the last 12 entries on its stack. In 566 files of 14 languages with one keyword removed,
+  the errors fell from 1,431 to 727, and the files with more than five errors
+  from 44 to 6. Heavily damaged files take about 6 % longer (#875).
+- Broken input in an imported grammar with a scanner, such as Python text with
+  two of the three quotes that start a string, no longer fails with the internal
+  error "missing stack vertex" (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
   its siblings. The parser could refuse valid input when they were merged
   (#876).

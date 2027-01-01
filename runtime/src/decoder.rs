@@ -28,7 +28,7 @@ use adze_glr_core::{Action, RuleId, StateId};
 #[cfg(test)]
 use parse_table::decode_action;
 pub use parse_table::decode_parse_table;
-pub(crate) use parse_table::decode_parse_table_with_start;
+pub(crate) use parse_table::{decode_packed_parse_table, decode_parse_table_with_start};
 #[cfg(feature = "glr")]
 pub(crate) use symbols::remap_grammar_to_table_columns;
 

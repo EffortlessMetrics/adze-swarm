@@ -1,5 +1,6 @@
 //! Parses with `adze-engine`.
 
+use super::Input;
 use super::decoded_language::DecodedLanguage;
 use crate::Extract;
 use crate::document::{AdzeDocument, DocumentFieldSchema, DocumentRuntime, EngineTree};
@@ -11,11 +12,17 @@ pub(super) fn parse<T: Extract<T>>(
     lang: &'static TSLanguage,
     decoded: &'static DecodedLanguage,
 ) -> Result<T, Vec<ParseError>> {
-    parse_document(input, lang, "", decoded, DocumentFieldSchema::Unavailable)?.ast()
+    let input = Input::from(input);
+    let document = parse_document(input, lang, "", decoded, DocumentFieldSchema::Unavailable)?;
+    document.prepare_tables();
+    if let Some(stopped) = crate::parse_stop::requested_error() {
+        return Err(vec![stopped]);
+    }
+    document.ast()
 }
 
 pub(super) fn parse_document(
-    input: &str,
+    input: Input<'_>,
     lang: &'static TSLanguage,
     grammar_name: &str,
     decoded: &'static DecodedLanguage,
@@ -32,14 +39,17 @@ pub(super) fn parse_document(
     let symbols = (decoded.engine.as_ref())
         .ok_or_else(|| refuse("the language has no tables for its engine"))?;
     #[cfg(feature = "glr")]
-    if let Some(refused) = beyond_ambiguity_limit(input, lang, grammar_name, field_schema, decoded)
+    if let Some(refused) =
+        beyond_ambiguity_limit(input.text, lang, grammar_name, field_schema, decoded)
     {
         return Ok(refused);
     }
-    let tree = EngineTree::parse(input, symbols, None)
+    // After a stop, `parse_stop::watched` replaces this error.
+    let mut tree = EngineTree::parse(input.bytes, symbols, None)
         .ok_or_else(|| refuse("the text is longer than 4 GiB"))?;
+    tree.is_of_text = input.text.as_bytes() == input.bytes;
     let document = AdzeDocument::from_engine(
-        input.to_owned(),
+        input.text.to_owned(),
         tree,
         DocumentRuntime {
             language_name: grammar_name,
@@ -54,7 +64,6 @@ pub(super) fn parse_document(
     let document = document.with_later_ambiguities(super::LaterAmbiguities {
         language: lang,
         decoded,
-        selected: None,
     });
     Ok(document)
 }
@@ -72,7 +81,11 @@ fn beyond_ambiguity_limit(
     if crate::ambiguity_budget::ambiguity_limit() == usize::MAX {
         return None;
     }
-    let (dispatch, execution) = decoded.ambiguity_search()?;
+    let readings = decoded.for_readings();
+    if readings.dispatch == super::EngineDispatch::DeterministicLr {
+        return None;
+    }
+    let (dispatch, execution) = (readings.dispatch, readings.execution());
     let failures = crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         lang,

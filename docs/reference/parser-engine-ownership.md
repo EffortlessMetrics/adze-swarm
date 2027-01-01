@@ -113,6 +113,7 @@ ends the attempt. A diagnostic must never require a second parser.
 | Conflicting generated table without compatible streaming configuration | `UnsupportedConflictedTable` at `0..0` | Same hard error before any engine reads input |
 | Streaming driver invariant failure or invalid token range | `GlrRuntimeFailure` at a bounded input checkpoint | Same hard error before document construction |
 | GLR active stack limit | `GlrStackLimit { limit }` at the refused stack's byte cursor | `Failed`, one zero-width diagnostic, no found token or expected tokens. Both retained extraction paths report the same reason. |
+| A limit from `adze::parse_stop` ends the parse | `Stopped(StopCause)` at `0..0` | Same hard error, whatever the engine had found. No fallback engine and no repair starts after the stop. |
 | Generated typed depth exceeded after a complete parse | `RecursionLimit` | `Complete` syntax stays available. The typed projection refuses at the same depth. |
 
 An internal lexer may report no match on malformed source. A callback

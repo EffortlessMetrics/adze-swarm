@@ -10,18 +10,18 @@ use super::source_text::Source;
 use super::{
     AdzeDocument, DocumentPoint, DocumentRuntime, DocumentSnapshot, EdgeRange, EdgeRecord, FieldId,
     LanguageMetadata, NodeFlags, NodeId, NodeKind, NodeLinks, NodeRecord, NodeRef, ParseDiagnostic,
-    ParseMetadata, ParseOutcome, PointRange, SyntaxTree,
+    ParseMetadata, ParseOutcome, PointRange, Short, SyntaxTree,
 };
 use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
 use crate::errors::{ParseError, ParseErrorReason};
+use crate::parse_stop::{is_limited, requested};
 use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSPoint, TSSymbol};
 use adze_engine::generated::Generated;
-use adze_engine::view::{self, Found, Node, Shape, Tree};
+use adze_engine::view::{self, Found, Node, Shape, Stop, Tree};
 use adze_ir::SymbolId;
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 /// The public number of Tree-sitter's `ERROR`, which is the same there.
@@ -255,7 +255,7 @@ impl AdzeDocument {
             None => Arc::new(build()),
         };
         let metadata = ParseMetadata::new(tree.mistake_count());
-        Self {
+        let document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.into(),
                 projection: Projection::default(),
@@ -275,7 +275,26 @@ impl AdzeDocument {
             metadata,
             pure_language: runtime.pure_language,
             parser: None,
+        };
+        document.find_mistakes_in_time();
+        document
+    }
+
+    /// A caller who limits the time of a parse does not expect that the first
+    /// look at the diagnostics takes long. So find them as a part of the parse.
+    fn find_mistakes_in_time(&self) {
+        if is_limited()
+            && self.metadata.error_count > 0
+            && let Some(engine) = self.engine()
+            && let Some(list) = engine.diagnostics(self, requested)
+        {
+            self.snapshot.diagnostics.get_or_init(|| list.into());
         }
+    }
+
+    /// Build the tables that typed values are read from.
+    pub(crate) fn prepare_tables(&self) {
+        self.snapshot.syntax.prepare();
     }
 
     /// The document for the text after `edits`, if this one has an engine tree.
@@ -289,7 +308,7 @@ impl AdzeDocument {
     ) -> Option<Self> {
         let old = self.engine()?;
         let edited = old.tree.edited(edits);
-        let tree = EngineTree::parse(text, old.symbols, Some(&edited))?;
+        let tree = EngineTree::parse(text.as_bytes(), old.symbols, Some(&edited))?;
         let mut metadata = ParseMetadata::new(tree.mistake_count());
         metadata.incremental_requested = true;
         metadata.incremental_used = true;
@@ -315,6 +334,7 @@ impl AdzeDocument {
             pure_language: self.pure_language,
             parser: self.parser,
         };
+        document.find_mistakes_in_time();
         #[cfg(feature = "glr")]
         if let Some(later) = &snapshot.later_ambiguities {
             return Some(document.with_later_ambiguities(later.search));
@@ -328,6 +348,9 @@ impl AdzeDocument {
 pub(crate) struct EngineTree {
     pub(super) tree: Arc<Tree>,
     pub(super) symbols: &'static EngineSymbols,
+    /// Whether the text of the document is what the engine read. It is not if
+    /// that was no valid UTF-8.
+    pub(crate) is_of_text: bool,
 }
 
 impl std::fmt::Debug for EngineTree {
@@ -344,17 +367,23 @@ fn point(point: TSPoint) -> DocumentPoint {
 }
 
 impl EngineTree {
-    /// Parse a text that fits the engine's numbers. `old` is the tree of an
-    /// earlier text with its edits.
+    /// Parse a text that fits the engine's numbers, unless the parse on this
+    /// thread has to stop. `old` is the tree of an earlier text with its edits.
     pub(crate) fn parse(
-        text: &str,
+        text: &[u8],
         symbols: &'static EngineSymbols,
         old: Option<&Tree>,
     ) -> Option<Self> {
-        let tree = view::parse_generated(symbols.link.language, text, old)?;
+        let stop = is_limited().then_some(requested as Stop);
+        let tree = view::parse_generated(symbols.link.language, text, old, stop)?;
+        // The engine does not ask about a short text.
+        if requested() {
+            return None;
+        }
         Some(Self {
             tree: Arc::new(tree),
             symbols,
+            is_of_text: true,
         })
     }
 
@@ -451,31 +480,34 @@ impl EngineTree {
             .copied()?
     }
 
-    /// The tree as tables.
-    pub(super) fn flat(&self, shape: Shape) -> SyntaxTree {
+    /// The tree as tables. `None` if `stop` says so on the way.
+    pub(super) fn flat(&self, shape: Shape, stop: Stop) -> Option<SyntaxTree> {
         let mut nodes: Vec<NodeRecord> = Vec::new();
         let mut edges: Vec<EdgeRecord> = Vec::new();
         let mut links: Vec<NodeLinks> = Vec::new();
-        let mut pending = vec![(self.tree.root(), None::<NonZeroUsize>)];
+        let mut pending = vec![(self.tree.root(), 0_usize)];
         while let Some((node, incoming)) = pending.pop() {
-            let id = NodeId::new(nodes.len());
-            if let Some(edge) = incoming.and_then(|index| edges.get_mut(index.get() - 1)) {
+            if stop() {
+                return None;
+            }
+            let id = Short::new(nodes.len());
+            if let Some(edge) = (incoming.checked_sub(1)).and_then(|index| edges.get_mut(index)) {
                 edge.child_id = id;
             }
             links.push(NodeLinks {
-                incoming,
-                subtree_end: nodes.len() + 1,
+                incoming: Short::new(incoming),
+                subtree_end: Short::new(nodes.len() + 1),
             });
             let (first, base) = (edges.len(), pending.len());
             for (child_index, child) in node.children(shape).enumerate() {
                 edges.push(EdgeRecord {
                     parent_id: id,
-                    child_id: NodeId::new(0),
-                    child_index,
+                    child_id: Short::new(0),
+                    child_index: Short::new(child_index),
                     field_id: self.field(child),
                     unresolved_field_name: None,
                 });
-                pending.push((child, NonZeroUsize::new(edges.len())));
+                pending.push((child, edges.len()));
             }
             if let Some(children) = pending.get_mut(base..) {
                 children.reverse();
@@ -483,12 +515,12 @@ impl EngineTree {
             nodes.push(self.record(node, EdgeRange::new(first, edges.len() - first)));
         }
         for edge in edges.iter().rev() {
-            let (parent, child) = (edge.parent_id.as_usize(), edge.child_id.as_usize());
+            let (parent, child) = (edge.parent_id.get(), edge.child_id.get());
             let Some(end) = links.get(child).map(|link| link.subtree_end) else {
                 continue;
             };
             if let Some(parent) = links.get_mut(parent) {
-                parent.subtree_end = parent.subtree_end.max(end);
+                parent.subtree_end = Short::new(parent.subtree_end.get().max(end.get()));
             }
         }
         nodes.shrink_to_fit();
@@ -502,11 +534,16 @@ impl EngineTree {
             vectors: Default::default(),
         };
         debug_assert_eq!(tree.validate(), Ok(()));
-        tree
+        Some(tree)
     }
 
-    /// The mistakes in the text of the document that has this tree.
-    pub(super) fn diagnostics(&self, document: &AdzeDocument) -> Vec<ParseDiagnostic> {
+    /// The mistakes in the text of the document that has this tree. `None` if
+    /// `stop` says so on the way.
+    pub(super) fn diagnostics(
+        &self,
+        document: &AdzeDocument,
+        stop: Stop,
+    ) -> Option<Vec<ParseDiagnostic>> {
         let (source, language) = (document.source_text(), document.language());
         let positions = super::SourceLineIndex::new(source);
         let name = |symbol: &TSSymbol| {
@@ -565,6 +602,8 @@ impl EngineTree {
                 related_nodes: vec![document.view().id(NodeRef::Engine(mistake.node))],
             }
         };
-        self.tree.mistakes().into_iter().map(describe).collect()
+        let mistakes = self.tree.mistakes(stop).into_iter();
+        let all = mistakes.map(|mistake| (!stop()).then(|| describe(mistake)));
+        all.collect::<Option<Vec<_>>>().filter(|_| !stop())
     }
 }

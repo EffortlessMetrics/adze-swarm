@@ -241,7 +241,7 @@ impl<'doc> TreeView<'doc> {
     }
 
     fn label(self, edge: &'doc EdgeRecord) -> Field<'doc> {
-        let own = edge.unresolved_field_name.as_deref();
+        let own = edge.unresolved_field_name.as_deref().map(AsRef::as_ref);
         let id = edge.field_id();
         (id, own.or_else(|| self.field_name(id)))
     }

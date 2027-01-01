@@ -3925,9 +3925,21 @@ pub unsafe extern "C" fn ts_parser_take_wasm_store(self_: *mut TSParser) -> *mut
 }
 
 /// `TSStringInput`.
-struct StringInput {
-    text: *const c_char,
-    length: u32,
+pub(crate) struct StringInput {
+    pub(crate) text: *const c_char,
+    pub(crate) length: u32,
+}
+
+impl StringInput {
+    /// The input, which reads from this place for as long as it is in use.
+    pub(crate) fn as_input(&mut self, encoding: TSInputEncoding) -> TSInput {
+        TSInput {
+            payload: (&raw mut *self).cast(),
+            read: Some(read_string),
+            encoding,
+            decode: None,
+        }
+    }
 }
 
 /// `ts_string_input_read`.
@@ -3983,12 +3995,7 @@ pub unsafe extern "C" fn ts_parser_parse_string_encoding(
         text: string,
         length,
     };
-    let input = TSInput {
-        payload: (&raw mut input).cast(),
-        read: Some(read_string),
-        encoding,
-        decode: None,
-    };
+    let input = input.as_input(encoding);
     // SAFETY: see above. The payload lives until the end of the call.
     unsafe { ts_parser_parse(self_, old_tree, input) }
 }

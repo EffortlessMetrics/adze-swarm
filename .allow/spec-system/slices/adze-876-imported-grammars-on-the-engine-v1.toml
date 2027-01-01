@@ -10,6 +10,7 @@ return_conditions = ["Rerun the imported grammar comparison, the compatibility d
 owned_seams = [
     "engine/src/view.rs",
     "engine/src/view/mistakes.rs",
+    "engine/src/view/parsers.rs",
     "engine/src/view/search.rs",
     "runtime/src/__private/tree_engine.rs",
     "runtime/src/document/engine_tree.rs",

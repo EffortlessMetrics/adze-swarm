@@ -4,6 +4,36 @@ use crate::parser_v4::ParseNode;
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// The compiled regexes of a query by their text, for use in many runs.
+pub(super) type SharedRegexes = Arc<HashMap<String, Regex>>;
+
+/// Compile the regexes of a query once.
+#[cfg(feature = "query")]
+pub(super) fn compile_regexes(query: &super::ast::Query) -> SharedRegexes {
+    let predicates = query.patterns.iter().flat_map(|it| &it.predicates);
+    let texts = predicates.filter_map(|predicate| match predicate {
+        Predicate::Match { regex, .. } | Predicate::NotMatch { regex, .. } => Some(regex),
+        _ => None,
+    });
+    // The matcher treats a regex that does not compile as unavailable.
+    let compiled = texts.filter_map(|text| Some((text.clone(), Regex::new(text).ok()?)));
+    Arc::new(compiled.collect())
+}
+
+/// The regex of each predicate that has one.
+#[cfg(feature = "query")]
+pub(super) fn known_regexes<'r>(
+    predicates: &[Predicate],
+    regexes: &'r SharedRegexes,
+) -> Vec<Option<&'r Regex>> {
+    let find = |predicate: &Predicate| match predicate {
+        Predicate::Match { regex, .. } | Predicate::NotMatch { regex, .. } => regexes.get(regex),
+        _ => None,
+    };
+    predicates.iter().map(find).collect()
+}
 
 /// Context for predicate evaluation
 pub struct PredicateContext<'a> {
@@ -11,6 +41,8 @@ pub struct PredicateContext<'a> {
     pub source: &'a str,
     /// Regex cache
     regex_cache: RefCell<HashMap<String, Regex>>,
+    /// Regexes that were compiled before.
+    shared: SharedRegexes,
 }
 
 impl<'a> PredicateContext<'a> {
@@ -19,6 +51,7 @@ impl<'a> PredicateContext<'a> {
         PredicateContext {
             source,
             regex_cache: RefCell::new(HashMap::new()),
+            shared: SharedRegexes::default(),
         }
     }
 
@@ -27,9 +60,15 @@ impl<'a> PredicateContext<'a> {
     /// The shared engine resolves capture texts itself (recursive nodes or
     /// flat records); only the regex cache needs context state.
     pub fn for_resolved_texts() -> PredicateContext<'static> {
+        Self::with_regexes(SharedRegexes::default())
+    }
+
+    /// A context for resolved texts that already has these regexes.
+    pub(super) fn with_regexes(shared: SharedRegexes) -> PredicateContext<'static> {
         PredicateContext {
             source: "",
             regex_cache: RefCell::new(HashMap::new()),
+            shared,
         }
     }
 
@@ -48,15 +87,17 @@ impl<'a> PredicateContext<'a> {
         predicate: &Predicate,
         texts: &HashMap<u32, Vec<Option<&str>>>,
     ) -> bool {
-        self.evaluate_each(predicate, |capture| {
+        self.evaluate_each(predicate, None, |capture| {
             texts.get(&capture).into_iter().flatten().copied()
         })
     }
 
-    /// The same, with the texts of a capture as `texts` lists them.
+    /// The same, with the texts of a capture as `texts` lists them. A caller who
+    /// asks often passes the regex of the predicate, if it is known.
     pub(super) fn evaluate_each<'t, I>(
         &self,
         predicate: &Predicate,
+        known: Option<&Regex>,
         texts: impl Fn(u32) -> I,
     ) -> bool
     where
@@ -98,12 +139,12 @@ impl<'a> PredicateContext<'a> {
             } => all(*capture1, &|text| text != value),
             Predicate::Eq { .. } | Predicate::NotEq { .. } => false,
             // The regex can match anywhere in a text, as in Tree-sitter.
-            Predicate::Match { capture, regex } => {
-                self.with_regex(regex, |regex| all(*capture, &|text| regex.is_match(text)))
-            }
-            Predicate::NotMatch { capture, regex } => {
-                self.with_regex(regex, |regex| all(*capture, &|text| !regex.is_match(text)))
-            }
+            Predicate::Match { capture, regex } => self.with_regex(regex, known, |regex| {
+                all(*capture, &|text| regex.is_match(text))
+            }),
+            Predicate::NotMatch { capture, regex } => self.with_regex(regex, known, |regex| {
+                all(*capture, &|text| !regex.is_match(text))
+            }),
             Predicate::AnyOf { capture, values } => {
                 all(*capture, &|text| values.iter().any(|value| value == text))
             }
@@ -117,7 +158,15 @@ impl<'a> PredicateContext<'a> {
 
     /// Patterns made by hand bypass the checks of the query compiler. An invalid
     /// one is unavailable, never a match.
-    fn with_regex(&self, pattern: &str, test: impl FnOnce(&Regex) -> bool) -> bool {
+    fn with_regex(
+        &self,
+        pattern: &str,
+        known: Option<&Regex>,
+        test: impl FnOnce(&Regex) -> bool,
+    ) -> bool {
+        if let Some(regex) = known.or_else(|| self.shared.get(pattern)) {
+            return test(regex);
+        }
         let mut cache = self.regex_cache.borrow_mut();
         if !cache.contains_key(pattern) {
             let Ok(regex) = Regex::new(pattern) else {

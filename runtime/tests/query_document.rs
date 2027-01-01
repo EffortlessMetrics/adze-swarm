@@ -577,6 +577,23 @@ fn a_group_holds_one_pattern_and_its_predicates() {
 }
 
 #[test]
+fn an_anchor_at_the_end_of_a_repeated_group_has_no_effect() {
+    let document = adze_example::json_like::grammar::parse_document(r#"{"a":1,"b":2}"#).unwrap();
+    let count = |pattern: &str| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        let matches = query.matches_document(&document).unwrap();
+        matches.iter().map(|m| m.captures.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("(Object ((Entry) .)* @e)"),
+        count("(Object (Entry)* @e)")
+    );
+    assert_eq!(count("(Object ((Entry) .) @e)"), [1, 1]);
+    // At the top of a query an anchor needs a pattern on both sides.
+    assert!(compile_query_for_document("((Entry) .)+ @e", &document).is_err());
+}
+
+#[test]
 fn alternatives_and_wildcards_work_in_a_grammar_written_in_rust() {
     for (pattern, expected) in [
         ("(Expr_Add left: (_) @l right: _ @r)", vec!["1 2"]),
@@ -665,4 +682,27 @@ fn neighbours_before_a_repeated_capture_do_not_multiply_the_list() {
     )
     .unwrap();
     assert_eq!(query.matches_document(&document).unwrap().len(), count - 2);
+}
+
+/// The parser adds a node without text where something is missing. That node is
+/// flagged as an error too, but `(ERROR)` names only text that was not read.
+#[cfg(feature = "glr")]
+#[test]
+fn an_error_pattern_leaves_out_missing_nodes() {
+    let document = adze_example::ambiguous_expr::grammar::parse_document("1 + @").unwrap();
+    let mut missing = 0;
+    let mut pending = vec![document.tree().root()];
+    while let Some(node) = pending.pop() {
+        missing += usize::from(node.is_missing());
+        pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+    assert_eq!(missing, 1);
+
+    let query = compile_query_for_document("(ERROR) @e", &document).unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    let found: Vec<_> = (matches.iter().flat_map(|found| &found.captures))
+        .map(|capture| document.tree().node(capture.node_id).unwrap().byte_range())
+        .map(|range| (range.start, range.end))
+        .collect();
+    assert_eq!(found, [(4, 5)]);
 }

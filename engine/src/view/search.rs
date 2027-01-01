@@ -190,6 +190,10 @@ impl Numbers<'_> {
     /// The number of a node, unless the shape leaves it out. This is fast for a
     /// node close to the last one.
     pub fn of(&mut self, node: Node<'_>) -> Option<usize> {
+        let is_same = |place: &Place| place.place.as_ptr().addr() == node.id();
+        if self.order.get(self.last).is_some_and(is_same) {
+            return Some(self.last);
+        }
         let start = node.start.bytes;
         let is_before =
             |index: usize| (self.order.get(index)).is_some_and(|place| place.start.bytes < start);
@@ -211,7 +215,7 @@ impl Numbers<'_> {
         let first = low + between.partition_point(|place| place.start.bytes < start);
         let index = (self.order.get(first..)?.iter())
             .take_while(|place| place.start.bytes == start)
-            .position(|place| place.place.as_ptr().addr() == node.id())?;
+            .position(is_same)?;
         self.last = first + index;
         Some(self.last)
     }

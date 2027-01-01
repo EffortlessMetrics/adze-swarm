@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.876.query-candidates.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "The query matcher lists the tree once and tries each pattern only on the nodes that can pass the test at its root. HighlightLanguage compiles the regular expressions of its queries once. Matches, captures, their order and the search limits are unchanged."
+non_goals = ["No change to query meaning, parsing, public API or support tiers."]
+return_conditions = ["Revisit the choice of nodes when a new kind of pattern root, hidden rule or supertype rule is added to the matcher."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-query-candidates-v1.toml",
+    "runtime/src/query/matcher_v2/candidates.rs",
+]
+shared_seams = [
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/src/query/predicate_eval.rs",
+    "runtime/src/query/document_highlights.rs",
+    "runtime/tests/query_search_memory.rs",
+    "docs/reference/query-compatibility.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "tablegen/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

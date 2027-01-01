@@ -51,7 +51,7 @@ Compatibility node identity maps to native visible and grammar identity:
 | `grammar_id()` | grammar/original kind ID |
 | `is_named()` | language metadata plus node flags |
 | `is_extra()` | node flags |
-| `is_error()` | local error flag |
+| `is_error()` | local error flag, unless the node is missing |
 | `has_error()` | aggregate subtree flag |
 | `is_missing()` | missing/recovery flag |
 | `to_sexp()` | selected document tree |
