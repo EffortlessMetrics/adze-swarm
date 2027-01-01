@@ -8,6 +8,8 @@ mod analysis;
 mod cursor;
 mod parse;
 mod tables;
+#[cfg(test)]
+mod tests;
 mod walk;
 
 pub use cursor::*;

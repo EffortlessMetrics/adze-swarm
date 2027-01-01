@@ -97,10 +97,11 @@ pub(super) fn symbol_for_name(lang: Lang, name: &[u8], is_named: bool) -> TSSymb
     (0..symbol_count(lang) as u16)
         .find(|symbol| {
             let metadata = lang.metadata(*symbol);
+            let symbol_name = at!(names, usize::from(*symbol));
             (metadata.visible || metadata.supertype)
                 && metadata.named == is_named
                 // SAFETY: each symbol has a name.
-                && unsafe { text(at!(names, usize::from(*symbol))) } == name
+                && unsafe { text(symbol_name) } == name
         })
         .map_or(0, |symbol| lang.public_symbol(symbol))
 }
@@ -109,8 +110,11 @@ pub(super) fn symbol_for_name(lang: Lang, name: &[u8], is_named: bool) -> TSSymb
 pub(super) fn field_for_name(lang: Lang, name: &[u8]) -> TSFieldId {
     let names = field!(lang.field_names);
     (1..=lang.field_count() as u16)
-        // SAFETY: each field has a name.
-        .find(|field| unsafe { text(at!(names, usize::from(*field))) } == name)
+        .find(|field| {
+            let field_name = at!(names, usize::from(*field));
+            // SAFETY: each field has a name.
+            unsafe { text(field_name) == name }
+        })
         .unwrap_or(0)
 }
 
