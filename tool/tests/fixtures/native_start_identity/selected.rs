@@ -354,8 +354,8 @@ fn compare_sum(input: &str, ambiguous: bool) {
 macro_rules! program {
     ($module:ident, $binding:path) => {
         mod $module {
-            use $binding::{Node, Tree};
             use std::collections::HashMap;
+            use $binding::{Node, Tree};
 
             // The text outlives the node, and the nodes outlive the cursor.
             fn kind<'tree>(node: Node<'tree>) -> &'tree str {
