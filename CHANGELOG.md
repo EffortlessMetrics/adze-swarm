@@ -272,6 +272,9 @@ Changes for the release after 0.10.0.
   Direct users of `adze-glr-core` can call `Driver::parse_with_recovery` (#875).
 - `display_with_source` no longer shows only an empty line when unfinished input
   ends in a line break. It shows the last text above that line (#875).
+- With `glr`, a missing part gives a normal error and keeps the tree when an
+  external scanner finds an empty token every time it is asked. The parse failed
+  with "too many zero-width tokens" (#931).
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
 - A comment that consists of several tokens, as in imported Rust, C# and PHP

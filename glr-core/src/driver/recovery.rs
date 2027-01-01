@@ -685,6 +685,7 @@ impl Driver<'_> {
             }
             in_skipped_run = matches!(repair, Repair::Skip);
             state.tried_insertions = true;
+            let before = pos;
             pos = match repair {
                 Repair::Skip | Repair::Stop => {
                     let chunk = state.nodes.push_skipped((start, end));
@@ -719,7 +720,10 @@ impl Driver<'_> {
                     resume
                 }
             };
-            zero_width = 0;
+            // A scanner can put back an empty token that a repair took away.
+            if pos > before {
+                zero_width = 0;
+            }
         }
         self.complete_eof_phase(state)
     }

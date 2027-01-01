@@ -97,7 +97,7 @@ fn rust_backend_runs_the_scanner() -> anyhow::Result<()> {
 
 #[test]
 fn glr_engine_runs_the_scanner() -> anyhow::Result<()> {
-    run("glr", "glr", "scanner.c", 13)
+    run("glr", "glr", "scanner.c", 14)
 }
 
 #[test]
