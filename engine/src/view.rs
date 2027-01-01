@@ -6,7 +6,7 @@
 //! place in it, and a [`Cursor`] knows the way there.
 
 use crate::abi::*;
-use crate::generated::GeneratedLanguage;
+use crate::generated::Generated;
 use crate::language::Lang;
 use crate::language_api::{field_name, symbol_name};
 use crate::length::Length;
@@ -151,12 +151,10 @@ pub fn parse(language: Lang, text: &str, old: Option<&Tree>) -> Option<Tree> {
 
 /// The same as [`parse`] for a language that Adze generated, which is faster.
 #[must_use]
-pub fn parse_generated(
-    language: &'static GeneratedLanguage,
-    text: &str,
-    old: Option<&Tree>,
-) -> Option<Tree> {
-    parse_with(|parser| parser.set_generated_language(language), text, old)
+pub fn parse_generated(language: Generated, text: &str, old: Option<&Tree>) -> Option<Tree> {
+    // SAFETY: whoever made the value vouches for the language.
+    let set = |parser: &mut TSParser| unsafe { parser.set_generated_language(language.language()) };
+    parse_with(set, text, old)
 }
 
 fn parse_with(

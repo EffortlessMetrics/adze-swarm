@@ -2,6 +2,7 @@
 #![cfg(feature = "build_parsers")]
 
 use adze_engine::abi::{TSInputEdit, TSPoint};
+use adze_engine::generated::Generated;
 use adze_engine::view::{self, Found, Node, Shape, Tree};
 
 #[expect(dead_code, reason = "the other test of this language needs its pointer")]
@@ -9,8 +10,13 @@ use adze_engine::view::{self, Found, Node, Shape, Tree};
 #[path = "engine_language/json.rs"]
 mod json;
 
+fn language() -> Generated {
+    // SAFETY: Adze's generator wrote this language.
+    unsafe { Generated::new(&json::LANGUAGE) }
+}
+
 fn parse(text: &str) -> Tree {
-    view::parse_generated(&json::LANGUAGE.0, text, None).unwrap()
+    view::parse_generated(language(), text, None).unwrap()
 }
 
 type Facts = (usize, u16, u16, u16, usize, usize);
@@ -166,7 +172,7 @@ fn an_edited_tree_gives_the_tree_of_the_new_text() {
         new_end_point: point(8),
     }]);
     let text = "[1, null, 3]";
-    let new = view::parse_generated(&json::LANGUAGE.0, text, Some(&edited)).unwrap();
+    let new = view::parse_generated(language(), text, Some(&edited)).unwrap();
     let list = |tree: &Tree| -> Vec<_> {
         (walk(tree, Shape::Rules).iter())
             .map(|(node, _)| (node.symbol(), node.start_byte(), node.end_byte()))

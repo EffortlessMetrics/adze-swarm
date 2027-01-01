@@ -16,8 +16,7 @@ use crate::__private::END_OF_INPUT;
 use crate::diagnostic_format::{diagnostic_symbol_name, unexpected_token_message};
 use crate::errors::{ParseError, ParseErrorReason};
 use adze_engine::abi::{SYM_ERROR, TSInputEdit, TSPoint, TSSymbol};
-use adze_engine::generated::{GeneratedLanguage, Shared};
-use adze_engine::language::Lang;
+use adze_engine::generated::Generated;
 use adze_engine::view::{self, Found, Node, Shape, Tree};
 use adze_ir::SymbolId;
 use std::cmp::Reverse;
@@ -31,17 +30,10 @@ pub(crate) const ERROR_ID: SymbolId = SymbolId(SYM_ERROR);
 /// What a generated parser says about its engine. Generated code makes this.
 pub struct EngineLink {
     /// The language with Tree-sitter's tables.
-    pub language: &'static Shared<GeneratedLanguage>,
+    pub language: Generated,
     /// The symbols that Adze's tables name in another way: the engine's number,
     /// the name there, and whether a visible node of this name is named.
     pub names: &'static [(u16, &'static str, bool)],
-}
-
-impl EngineLink {
-    fn language(&self) -> Lang {
-        // SAFETY: a generated language is valid and lives forever.
-        unsafe { Lang::new(&raw const self.language.0.language) }
-    }
 }
 
 /// What a document tells about the symbols of an engine language.
@@ -127,7 +119,7 @@ impl EngineSymbols {
     /// Find the kind of each symbol by its name. `kinds` are in the order of
     /// their numbers.
     pub(crate) fn new(link: &'static EngineLink, kinds: &[NodeKind], fields: &[String]) -> Self {
-        let language = link.language();
+        let language = link.language.lang();
         let mut by_name: HashMap<&str, Vec<&NodeKind>> = HashMap::new();
         for kind in kinds {
             by_name.entry(kind.name()).or_default().push(kind);
@@ -359,7 +351,7 @@ impl EngineTree {
         symbols: &'static EngineSymbols,
         old: Option<&Tree>,
     ) -> Option<Self> {
-        let tree = view::parse_generated(&symbols.link.language.0, text, old)?;
+        let tree = view::parse_generated(symbols.link.language, text, old)?;
         Some(Self {
             tree: Arc::new(tree),
             symbols,

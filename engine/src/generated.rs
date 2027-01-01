@@ -10,6 +10,7 @@
 use core::ffi::c_char;
 
 use crate::abi::{TSLanguage, TSLexer, TSStateId, TSSymbol};
+use crate::language::Lang;
 
 /// Lets a constant with pointers to other constants be a `static`.
 #[derive(Debug)]
@@ -34,6 +35,40 @@ pub struct GeneratedLanguage {
     pub lexer: &'static LexTable,
     /// The automaton behind `keyword_lex_fn`.
     pub keyword_lexer: Option<&'static LexTable>,
+}
+
+/// A [`GeneratedLanguage`] that is what its type says.
+///
+/// Anybody can write the fields of such a language. To run it, the engine has to
+/// trust all of its pointers and numbers, so whoever makes this value vouches
+/// for them.
+#[derive(Clone, Copy)]
+pub struct Generated(&'static Shared<GeneratedLanguage>);
+
+impl Generated {
+    /// Trust a generated language.
+    ///
+    /// # Safety
+    ///
+    /// Adze's generator wrote the language with all that it points to, and
+    /// nobody changed it. Its scanner, if it has one, is the one of the grammar.
+    #[must_use]
+    pub const unsafe fn new(language: &'static Shared<GeneratedLanguage>) -> Self {
+        Self(language)
+    }
+
+    /// The language with its tables.
+    #[must_use]
+    pub const fn language(self) -> &'static GeneratedLanguage {
+        &self.0.0
+    }
+
+    /// The language as other functions of the engine take it.
+    #[must_use]
+    pub const fn lang(self) -> Lang {
+        // SAFETY: see `Self::new`. The language lives forever.
+        unsafe { Lang::new(&raw const self.0.0.language) }
+    }
 }
 
 /// What a lexer does with one character: stop, or advance to another state.

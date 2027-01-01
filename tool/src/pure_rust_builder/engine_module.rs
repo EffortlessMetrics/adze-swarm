@@ -34,7 +34,9 @@ pub(super) fn write(origin: &Origin) -> Result<String> {
          #[rustfmt::skip]\n\
          mod {MODULE} {{\n{tables}\n\
          pub static LINK: {SUPPORT}::EngineLink = {SUPPORT}::EngineLink {{\n    \
-         language: &LANGUAGE,\n    names: &[{names}],\n}};\n}}\n"
+         // SAFETY: the generator wrote this language.\n    \
+         language: unsafe {{ {SUPPORT}::engine::generated::Generated::new(&LANGUAGE) }},\n    \
+         names: &[{names}],\n}};\n}}\n"
     ))
 }
 
