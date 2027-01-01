@@ -245,6 +245,8 @@ pub(crate) struct Stack {
     with_node: Vec<u32>,
     /// The first entry whose node has got more links.
     first_changed: u32,
+    /// The node that stopped [`Self::flatten`] the last time.
+    barrier: usize,
 }
 
 /// `stack__subtree_node_count`.
@@ -307,6 +309,7 @@ impl Stack {
             flat_nodes: List::new(NONE),
             with_node: Vec::new(),
             first_changed: NONE,
+            barrier: usize::MAX,
         };
         stack.flat.push(base);
         stack.sums.push(Sums::default());
@@ -352,6 +355,7 @@ impl Stack {
             self.release_node(node, arena);
         }
         self.first_changed = NONE;
+        self.barrier = usize::MAX;
     }
 
     /// The index in `nodes` of a node. Makes the node of a flat entry.
@@ -430,10 +434,18 @@ impl Stack {
         let is_flat = |this: &Self, node: u32| {
             node & FLAT != 0 && (this.first_changed == NONE || node & !FLAT < this.first_changed)
         };
+        // All nodes in use are below the only version, so the one that stopped
+        // the last try still does if it is one of them.
+        let stops = |node: &Node| node.link_count != 1 || node.first.subtree.is_null();
+        let barrier = self.nodes.get(self.barrier);
+        if barrier.is_some_and(|node| node.ref_count > 0 && stops(node)) {
+            return false;
+        }
         while !is_flat(self, node) {
             let index = self.index(node, arena);
             let node_data = self.nodes.at(index);
-            if node_data.link_count != 1 || node_data.first.subtree.is_null() {
+            if stops(node_data) {
+                self.barrier = index;
                 return false;
             }
             node = node_data.first.node;

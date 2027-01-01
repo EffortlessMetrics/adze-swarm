@@ -207,6 +207,8 @@ pub struct TSParser {
     has_new_change: bool,
     /// How often the scanner ran during this parse.
     scan_count: u32,
+    /// Up to this count the scans are early ones, see [`Self::check_memory`].
+    early_scans: u32,
     /// How many of these `check_memory` repeated.
     check_count: u32,
     /// Whether `check_memory` found something.
@@ -562,6 +564,7 @@ impl TSParser {
             last_state: 0,
             has_new_change: false,
             scan_count: 0,
+            early_scans: 0,
             check_count: 0,
             did_miss_memory: false,
             saved_state: Vec::new(),
@@ -772,45 +775,73 @@ impl TSParser {
     }
 
     /// `ts_parser__external_scanner_deserialize`.
+    #[inline(always)]
     fn deserialize_scanner(&mut self, language: &Tables, token: Subtree) {
         let Some(deserialize) = language.external_scanner().deserialize else {
             return;
         };
-        let bytes = token.scanner_state().map(ScannerState::bytes);
-        let (data, length) = bytes.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         // The same state again tells nothing new, and neither does a change that
         // `check_memory` has seen before.
-        let mut is_sure =
-            self.exact_reuse || token == self.checked_state || self.has_pure_scanner();
-        if !is_sure && !self.is_after_edit && !language.is_new_scanner(self.scan_count) {
-            is_sure = !std::mem::take(&mut self.has_new_change);
-            if self.stack.version_count() > 1 {
-                let hash = hash_of(0, bytes.unwrap_or_default());
-                let change = self.last_state.rotate_left(21) ^ hash;
-                self.last_state = hash;
-                is_sure &= !self.is_new(change);
-            }
+        let is_sure = self.exact_reuse
+            || token == self.checked_state
+            || self.has_pure_scanner()
+            || self.scan_count >= self.early_scans
+                && !self.has_new_change
+                && self.stack.version_count() == 1;
+        if !is_sure && !self.is_known_change(token) {
+            self.deserialize_and_check(language, deserialize, token);
+            return;
         }
         self.checked_state = token;
-        if !is_sure {
-            self.saved_state.clear();
-            self.saved_state.extend(bytes.unwrap_or_default());
-        }
+        let bytes = token.scanner_state().map(ScannerState::bytes);
+        let (data, length) = bytes.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         // SAFETY: the bytes come from `serialize` of the same scanner.
         unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
         self.did_scan = false;
-        if !is_sure {
-            // That of reStructuredText writes to them instead.
-            let now = token.scanner_state().map(ScannerState::bytes);
-            if now.unwrap_or_default() != self.saved_state {
-                self.lexer.hold.get().has_forgetful_scanner = true;
-                return;
-            }
-            self.check_scanner(language, token);
-            // That of XML drops what it saves.
-            // SAFETY: as above.
-            unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+    }
+
+    /// Whether the scanner went from the last state to this one before.
+    fn is_known_change(&mut self, token: Subtree) -> bool {
+        if self.scan_count < self.early_scans {
+            return false;
         }
+        let mut is_known = !std::mem::take(&mut self.has_new_change);
+        if self.stack.version_count() > 1 {
+            let bytes = token.scanner_state().map(ScannerState::bytes);
+            let hash = hash_of(0, bytes.unwrap_or_default());
+            let change = self.last_state.rotate_left(21) ^ hash;
+            self.last_state = hash;
+            is_known &= !self.is_new(change);
+        }
+        is_known
+    }
+
+    /// The rest of [`Self::deserialize_scanner`].
+    #[cold]
+    fn deserialize_and_check(
+        &mut self,
+        language: &Tables,
+        deserialize: unsafe extern "C" fn(*mut c_void, *const c_char, u32),
+        token: Subtree,
+    ) {
+        let bytes = token.scanner_state().map(ScannerState::bytes);
+        let (data, length) = bytes.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
+        self.checked_state = token;
+        self.saved_state.clear();
+        self.saved_state.extend(bytes.unwrap_or_default());
+        // SAFETY: the bytes come from `serialize` of the same scanner.
+        unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
+        self.did_scan = false;
+        // That of reStructuredText writes to them instead.
+        let now = token.scanner_state().map(ScannerState::bytes);
+        if now.unwrap_or_default() != self.saved_state {
+            self.lexer.hold.get().has_forgetful_scanner = true;
+            return;
+        }
+        self.check_scanner(language, token);
+        // That of XML drops what it saves.
+        // SAFETY: as above.
+        unsafe { deserialize(self.scanner_payload(), data.cast(), length as u32) };
     }
 
     /// See whether the scanner knows more than it has read from this token. For
@@ -848,6 +879,7 @@ impl TSParser {
     /// state of the scanner before and after it, at all tokens of a parse after
     /// an edit and of the first parses with a language, and then at some.
     /// `length` is that of the new state if the scanner found a token.
+    #[inline(always)]
     fn check_memory(
         &mut self,
         language: &Tables,
@@ -857,30 +889,37 @@ impl TSParser {
         length: Option<usize>,
     ) {
         self.scan_count = self.scan_count.wrapping_add(1);
-        let is_early = self.is_after_edit || language.is_new_scanner(self.scan_count);
+        let is_early = self.scan_count < self.early_scans;
         // Some scans read up to the end of the text, and there can be many.
         let is_long = self.lexer.position().bytes.wrapping_sub(place.0.bytes) > LONG_SCAN;
         let mut must_check = !is_long
             && (self.scan_count.is_multiple_of(CHECK_ONE_IN)
-                || self.scan_count <= MAX_CHECKS && is_early);
+                || is_early && self.scan_count <= MAX_CHECKS);
         // That of YAML saves the place in the text, so each of its changes is a
         // new one.
         let can_check = is_early || self.check_count <= self.scan_count / CHECK_ONE_NEW_IN;
         if can_check && !must_check && (is_long || length.is_some()) {
-            let old = last.scanner_state().map(ScannerState::bytes);
-            let new = length.and_then(|length| self.scanner_buffer.get(..length));
-            let symbol = length.map_or(TSSymbol::MAX, |_| self.lexer.data.result_symbol);
-            let first = u64::from(symbol) << 48
-                | u64::from(mode.external_lex_state) << 32
-                | length.unwrap_or_default() as u64;
-            let hash = hash_of(first, old.unwrap_or_default());
-            must_check = self.is_new(hash_of(hash, new.unwrap_or_default()));
+            must_check = self.is_new_scan(mode, last, length);
         }
-        self.has_new_change |= must_check;
-        self.check_count += u32::from(must_check);
-        if must_check && !self.has_forgetful_scanner() {
-            self.scan_again(language, mode, last, place, length);
+        if must_check {
+            self.has_new_change = true;
+            self.check_count += 1;
+            if !self.has_forgetful_scanner() {
+                self.scan_again(language, mode, last, place, length);
+            }
         }
+    }
+
+    /// Whether the scanner did not find this token in this state before.
+    fn is_new_scan(&mut self, mode: TSLexerMode, last: Subtree, length: Option<usize>) -> bool {
+        let old = last.scanner_state().map(ScannerState::bytes);
+        let new = length.and_then(|length| self.scanner_buffer.get(..length));
+        let symbol = length.map_or(TSSymbol::MAX, |_| self.lexer.data.result_symbol);
+        let first = u64::from(symbol) << 48
+            | u64::from(mode.external_lex_state) << 32
+            | length.unwrap_or_default() as u64;
+        let hash = hash_of(first, old.unwrap_or_default());
+        self.is_new(hash_of(hash, new.unwrap_or_default()))
     }
 
     /// The rest of [`Self::check_memory`].
@@ -1789,7 +1828,11 @@ impl TSParser {
                     "reusable_node_has_different_external_scanner_state symbol:{}",
                     name()
                 );
-                self.reusable_node.advance();
+                // C passes over the whole node, which can be the rest of the
+                // text. The state can be the same again after one of its tokens.
+                if self.exact_reuse || !self.reusable_node.descend() {
+                    self.reusable_node.advance();
+                }
                 continue;
             }
             let range_end = if tree.is_eof() {
@@ -2730,10 +2773,14 @@ impl TSParser {
         let last_external_token = self.stack.last_external_token(version);
         // Only an old tree gives nodes that a parse from the start may not have.
         let has_old_nodes = self.is_after_edit && !self.exact_reuse;
+        // The lookahead that `fork_reach` has already.
+        let mut noted = Subtree::NULL;
         loop {
             if needs_lex {
                 needs_lex = false;
                 lookahead = self.lex(language, version, lex_state.take().unwrap_or(state));
+                // It can be where a released one was.
+                noted = Subtree::NULL;
                 let mut symbol = SYM_END;
                 // At the end of an extra rule there is no lookahead, and the
                 // action is that of the end of the text.
@@ -2753,7 +2800,8 @@ impl TSParser {
                 });
                 return Err(stopped);
             }
-            if self.stack.version_count() > 1 && !self.exact_reuse && !lookahead.is_null() {
+            if lookahead != noted && self.stack.version_count() > 1 && !self.exact_reuse {
+                noted = lookahead;
                 let end = position.wrapping_add(lookahead.total_bytes());
                 let reach = end.saturating_add(lookahead.reach());
                 self.fork_reach = self.fork_reach.max(reach);
@@ -3241,6 +3289,11 @@ impl TSParser {
             self.is_from_start = old_tree.is_none() || !self.exact_reuse;
             self.begin(language, old_tree);
         }
+        self.early_scans = if self.is_after_edit {
+            u32::MAX
+        } else {
+            language.new_scans()
+        };
         let mut result = self.run(language);
         self.learn_from_scans(language);
         if result.is_ok() && !self.old_tree.is_null() && self.must_start_again() {

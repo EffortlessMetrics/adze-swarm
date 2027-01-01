@@ -148,12 +148,9 @@ impl Tables {
         unsafe { self.states.add(usize::from(state)).as_ref() }
     }
 
-    /// Whether there were few scans yet.
-    pub(crate) fn is_new_scanner(&self, count: u32) -> bool {
-        self.scan_count
-            .load(Ordering::Relaxed)
-            .saturating_add(count)
-            < NEW_SCANS
+    /// How many of the next scans are among the first ones with this language.
+    pub(crate) fn new_scans(&self) -> u32 {
+        NEW_SCANS.saturating_sub(self.scan_count.load(Ordering::Relaxed))
     }
 
     pub(crate) fn count_scans(&self, count: u32) {
