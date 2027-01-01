@@ -708,6 +708,13 @@ impl Lexer {
         end.max(lookahead_end)
     }
 
+    /// Have this token again after another one was read.
+    pub(crate) fn set_token(&mut self, start: Length, end: Length, symbol: TSSymbol) {
+        self.start = self.mark(start);
+        self.end = self.mark(end);
+        self.data.result_symbol = symbol;
+    }
+
     /// `ts_lexer_set_included_ranges`.
     pub(crate) fn set_ranges(&mut self, ranges: &[TSRange]) -> bool {
         let mut last = 0;

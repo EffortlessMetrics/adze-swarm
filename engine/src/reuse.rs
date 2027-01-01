@@ -86,6 +86,27 @@ impl ReusableNode {
         self.advance();
     }
 
+    /// Go to the first token of a node, which begins at this offset. Returns
+    /// whether the node is there. Needs a call of [`Self::reset`].
+    pub(crate) fn go_to(&mut self, node: Subtree, offset: u32) -> bool {
+        let size = node.total_bytes();
+        loop {
+            let tree = self.tree();
+            let start = self.byte_offset();
+            if tree.is_null() || start > offset {
+                return false;
+            }
+            let end = start.wrapping_add(tree.total_bytes());
+            if start == offset && tree.total_bytes() == size && tree.symbol() == node.symbol() {
+                while self.descend() {}
+                return true;
+            }
+            if end <= offset || !self.descend() {
+                self.advance();
+            }
+        }
+    }
+
     /// `reusable_node_reset`. It never gives the root, for that has another
     /// structure than the nodes that the parser makes.
     pub(crate) fn reset(&mut self, tree: Subtree) {
