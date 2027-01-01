@@ -129,7 +129,7 @@ pub(crate) fn parse(input: &str) -> Result<ParseResult> {
         None
     };
     let language = Language::from_ts_language(document.language().name(), grammar::language());
-    let tree = Tree::from_document(language.into(), &document)
+    let tree = Tree::from_document(language, &document)
         .root_node()
         .to_sexp();
     let inspection = Inspection {

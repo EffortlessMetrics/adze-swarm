@@ -15,7 +15,10 @@ fn public_methods() -> BTreeSet<String> {
         if let Some(header) = line.strip_prefix("impl") {
             let header = header.trim_start_matches("<'a>").trim_start();
             owner = header.split([' ', '<']).next().unwrap();
-        } else if let Some(signature) = line.strip_prefix("    pub fn ") {
+        } else if let Some(signature) = line
+            .strip_prefix("    pub ")
+            .and_then(|rest| rest.trim_start_matches("const ").strip_prefix("fn "))
+        {
             let name = signature.split(['(', '<']).next().unwrap();
             methods.insert(format!("{owner}::{name}"));
         }

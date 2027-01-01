@@ -1242,6 +1242,8 @@ impl<'t> Driver<'t> {
                     }
                     if let Some(original) = checkpoint.take() {
                         original.restore(&mut state, &mut pos);
+                        // These stacks may stand on entries that are gone now.
+                        rejected = None;
                         if self.try_skip_character(&mut state, input, &mut pos)? {
                             inserts_at_pos = 0;
                             zero_width_shifts = 0;

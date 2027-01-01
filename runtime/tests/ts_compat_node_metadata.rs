@@ -7,7 +7,6 @@ use adze::{
     adze_ir::{RuleId, SymbolId},
     ts_compat::{Language, Parser},
 };
-use std::sync::Arc;
 
 fn symbol_named(lang: &Language, name: &str) -> SymbolId {
     let index = lang
@@ -50,9 +49,8 @@ fn push_alias_symbol_with_supertype(
         .table
         .symbol_count
         .max(lang.table.symbol_metadata.len());
-    lang.table
-        .index_to_symbol
-        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    let symbols = lang.table.symbol_metadata.len();
+    lang.table.index_to_symbol.resize(symbols, SymbolId(0));
     lang.table.index_to_symbol[alias_symbol.0 as usize] = alias_symbol;
 
     alias_symbol
@@ -145,9 +143,7 @@ fn generated_tree_exposes_tree_and_node_language_metadata() {
     lang.name = "arithmetic_language_probe".to_string();
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");
@@ -177,7 +173,7 @@ fn generated_tree_exposes_node_kind_ids() {
     let number_symbol = symbol_named(&lang, "number");
 
     let mut parser = Parser::new();
-    parser.set_language(lang).expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");
@@ -206,7 +202,7 @@ fn generated_tree_exposes_node_grammar_metadata() {
     let lang = adze_example::ts_langs::arithmetic();
 
     let mut parser = Parser::new();
-    parser.set_language(lang).expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");
@@ -238,9 +234,7 @@ fn alias_visible_kind_and_grammar_identity_are_distinct() {
         arithmetic_with_expression_child_alias("binary_expression", true);
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let tree = parser.parse("1-2", None).expect("Parse failed");
     let expression = tree
@@ -271,9 +265,7 @@ fn nested_aliases_preserve_visible_and_grammar_identity() {
         arithmetic_with_nested_expression_aliases();
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let tree = parser.parse("1-2", None).expect("Parse failed");
     let outer = tree
@@ -321,9 +313,7 @@ fn supertype_alias_preserves_visible_identity_and_metadata() {
         arithmetic_with_expression_child_supertype_alias("expression_supertype");
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let tree = parser.parse("1-2", None).expect("Parse failed");
     let expression = tree
@@ -354,9 +344,7 @@ fn anonymous_alias_controls_named_child_filtering() {
         arithmetic_with_expression_child_alias("binary_expression", false);
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let tree = parser.parse("1-2", None).expect("Parse failed");
     let root = tree.root_node();
@@ -397,9 +385,7 @@ fn generated_tree_exposes_extra_node_metadata() {
     lang.table.symbol_metadata[operator_symbol.0 as usize].is_extra = true;
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");
@@ -435,9 +421,7 @@ fn generated_tree_extra_node_metadata_falls_back_to_extras_list() {
         .truncate(operator_symbol.0 as usize);
 
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::new(lang))
-        .expect("Failed to set language");
+    parser.set_language(&lang).expect("Failed to set language");
 
     let source = "1-2";
     let tree = parser.parse(source, None).expect("Parse failed");

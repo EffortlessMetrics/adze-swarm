@@ -289,7 +289,11 @@ fn assert_views_reach_every_record(document: &AdzeDocument, language: Language0,
         assert_eq!(node.kind(), record.kind_name().unwrap_or(""), "{label}");
         assert_eq!(node.byte_range(), record.byte_range(), "{label}");
         assert_eq!(node.child_count(), record.child_count(), "{label}");
-        assert_eq!(node.is_error(), record.is_error(), "{label}");
+        assert_eq!(
+            node.is_error(),
+            record.is_error() && !record.is_missing(),
+            "{label}"
+        );
         position += 1;
         pending.extend(
             (0..node.child_count())

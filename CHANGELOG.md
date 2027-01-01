@@ -65,6 +65,18 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- `ts_compat::Point` has `usize` fields instead of `u32`, and `Point::new`, as in
+  Tree-sitter. Remove the casts where you build one (#878).
+- `ts_compat::Node::is_error()` is false for a missing node, as in Tree-sitter. Use
+  `is_error() || is_missing()` to find both. Nodes of `adze::document` are
+  unchanged (#878).
+- `ts_compat::Parser::set_language` takes a `&Language`, and still an
+  `Arc<Language>`. It returns a `LanguageError` instead of a `String`.
+  `Parser::parse` takes text or bytes, also bytes that are not UTF-8.
+  `Parser::language()` returns an `Option<&Language>`, and a clone of a `Language`
+  shares its tables. The [upgrade
+  guide](docs/how-to/upgrade-a-parser.md#tree-sitter-compatible-api) lists what to
+  change for these three entries (#878).
 - `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
   It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
@@ -345,6 +357,15 @@ Changes for the release after 0.10.0.
   `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
   parse failed with the internal error "too many zero-width tokens" and kept no
   tree (#875).
+- A missing keyword gives one error where it gave one on each later line. If
+  `match` is missing in front of `x { 1 => 2, 3 => 4 }`, the text reads like a
+  record until the first arm. The parser now also looks for one missing token in
+  front of the last 12 entries on its stack. In 566 files of 14 languages with one keyword removed,
+  the errors fell from 1,431 to 727, and the files with more than five errors
+  from 44 to 6. Heavily damaged files take about 6 % longer (#875).
+- Broken input in an imported grammar with a scanner, such as Python text with
+  two of the three quotes that start a string, no longer fails with the internal
+  error "missing stack vertex" (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
   its siblings. The parser could refuse valid input when they were merged
   (#876).

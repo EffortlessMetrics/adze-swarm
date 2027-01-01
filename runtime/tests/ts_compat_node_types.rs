@@ -108,9 +108,8 @@ fn arithmetic_with_expression_child_alias(alias_name: &str) -> Language {
         .table
         .symbol_count
         .max(lang.table.symbol_metadata.len());
-    lang.table
-        .index_to_symbol
-        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    let symbols = lang.table.symbol_metadata.len();
+    lang.table.index_to_symbol.resize(symbols, SymbolId(0));
     lang.table.index_to_symbol[alias_symbol.0 as usize] = alias_symbol;
 
     let source_file_rule = lang

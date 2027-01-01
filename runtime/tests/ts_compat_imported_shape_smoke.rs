@@ -55,9 +55,8 @@ fn push_symbol(
         .table
         .symbol_count
         .max(lang.table.symbol_metadata.len());
-    lang.table
-        .index_to_symbol
-        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    let symbols = lang.table.symbol_metadata.len();
+    lang.table.index_to_symbol.resize(symbols, SymbolId(0));
     lang.table.index_to_symbol[symbol.0 as usize] = symbol;
     symbol
 }
@@ -138,9 +137,7 @@ fn imported_shape_smoke_covers_aliases_fields_hidden_anonymous_extra_and_missing
         imported_shape_language();
     let lang = Arc::new(lang);
     let mut parser = Parser::new();
-    parser
-        .set_language(Arc::clone(&lang))
-        .expect("language should install");
+    parser.set_language(&lang).expect("language should install");
 
     assert_eq!(
         lang.node_kind_for_id(hidden_symbol.0),
