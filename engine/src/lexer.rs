@@ -299,6 +299,24 @@ impl Lexer {
         self.set_fast_end();
     }
 
+    /// The text at a position, if the chunk and its range go on for `margin`
+    /// bytes from there.
+    #[inline]
+    pub(crate) fn text_at(&self, position: u32, margin: usize) -> Option<*const u8> {
+        let at = self.base.wrapping_add(position as usize);
+        let offset = position.wrapping_sub(self.chunk_start) as usize;
+        (position >= self.chunk_start && at.wrapping_add(margin) <= self.fast_end)
+            .then(|| self.chunk.wrapping_add(offset))
+    }
+
+    /// Whether the text is plain UTF-8 and the only range is all of it.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.input.encoding == ENCODING_UTF8
+            && self.logger.log.is_none()
+            && self.ranges.len() == 1
+            && self.ranges[0] == DEFAULT_RANGE
+    }
+
     /// The text from the current position to the end of the chunk.
     fn rest_of_chunk(&self) -> &[u8] {
         let offset = self.byte().wrapping_sub(self.chunk_start);

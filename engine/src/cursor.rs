@@ -72,7 +72,7 @@ const _: () = assert!(
         && align_of::<TreeCursor>() == align_of::<TSTreeCursor>()
 );
 
-/// Enough for most trees, in one page of memory.
+/// Enough for most trees.
 const FIRST_CAPACITY: u32 = 32;
 
 /// `CursorChildIterator`. It works out the place of a child only when somebody
@@ -277,9 +277,15 @@ impl TreeCursor {
         self.tree = other.tree;
         self.root_alias = other.root_alias;
         self.size = 0;
-        for entry in other.entries() {
-            self.push(*entry);
+        if self.capacity < other.size {
+            self.grow_to(other.size);
         }
+        if other.size > 0 {
+            // SAFETY: there is room for so many, and they are not those of
+            // this cursor.
+            unsafe { (self.entries).copy_from_nonoverlapping(other.entries, other.size as usize) };
+        }
+        self.size = other.size;
     }
 
     #[inline]
@@ -302,19 +308,23 @@ impl TreeCursor {
     }
 
     fn layout(capacity: u32) -> Layout {
-        // `grow` checks that this fits.
+        // `grow_to` checks that this fits.
         Layout::array::<Entry>(capacity as usize).unwrap_or(Layout::new::<Entry>())
     }
 
     #[cold]
     fn grow(&mut self) {
-        let capacity = self.capacity.saturating_mul(2).max(FIRST_CAPACITY);
+        self.grow_to(self.capacity.saturating_mul(2).max(FIRST_CAPACITY));
+    }
+
+    /// Get a larger block, for so many entries.
+    fn grow_to(&mut self, capacity: u32) {
         let layout = Self::layout(capacity);
-        if layout.size() / size_of::<Entry>() <= self.size as usize {
+        if capacity <= self.size || layout.size() / size_of::<Entry>() != capacity as usize {
             handle_alloc_error(layout);
         }
-        // SAFETY: the new block is larger than the old one, which `grow` made
-        // with its capacity.
+        // SAFETY: the new block is larger than the old one, which has room for
+        // `capacity` entries.
         unsafe {
             let entries = alloc(layout).cast::<Entry>();
             if entries.is_null() {
@@ -758,7 +768,7 @@ fn own_field(map: &[TSFieldMapEntry], structural_index: u32) -> TSFieldId {
 impl Drop for TreeCursor {
     fn drop(&mut self) {
         if !self.entries.is_null() {
-            // SAFETY: `grow` made the block with this capacity.
+            // SAFETY: `grow_to` made the block with this capacity.
             unsafe { dealloc(self.entries.cast(), Self::layout(self.capacity)) };
         }
     }

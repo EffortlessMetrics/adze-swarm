@@ -6,10 +6,11 @@
 //!
 //! # Rules
 //!
-//! - Nodes count their references without atomics. Whoever makes a node,
-//!   changes one or changes its count holds the lock of the arena. Reading the
-//!   nodes below a tree needs no lock: a node that a tree can reach never
-//!   changes, except in `ts_tree_edit`, whose caller owns the tree.
+//! - Whoever makes a node, changes one, or reads or changes its count of
+//!   references holds the lock of the arena, so a count needs no locked
+//!   instruction. Reading the rest of the nodes below a tree needs no lock: a
+//!   node that a tree can reach never changes, except in `ts_tree_edit`, whose
+//!   caller owns the tree.
 //! - The last owner of an arena drops it as a whole. Nobody has to walk the
 //!   nodes then. See [`SharedArena::is_last`].
 
@@ -142,6 +143,12 @@ impl Arena {
     /// The block has this size, comes from this arena, and is not in use.
     #[inline]
     pub unsafe fn free(&mut self, block: *mut u64, words: usize) {
+        if cfg!(debug_assertions) {
+            // Keep it out of use, with a value that is easy to notice.
+            // SAFETY: nobody uses the block.
+            unsafe { block.write_bytes(0xee, words) };
+            return;
+        }
         if words <= SMALL_WORDS {
             // SAFETY: the block has at least one word, and nobody uses it.
             unsafe { block.cast::<*mut u64>().write(self.free[words]) };

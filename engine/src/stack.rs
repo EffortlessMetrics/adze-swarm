@@ -3,6 +3,10 @@
 //!
 //! Each reading, a version, has a head that points to its top node. Versions
 //! share the nodes below the place where they parted.
+//!
+//! While there is only one version, the stack is just the array `flat`. When a
+//! second one opens, the array stays as it is and all versions begin at its
+//! top. A node for an entry of the array is made when somebody looks at it.
 
 use crate::abi::{SYM_ERROR_REPEAT, TSStateId};
 use crate::arena::Arena;
@@ -15,9 +19,32 @@ const MAX_LINK_COUNT: usize = 8;
 const MAX_ITERATOR_COUNT: usize = 64;
 /// No node.
 const NONE: u32 = u32::MAX;
+/// The number of a node is its index in `Stack::nodes`, or this bit and its
+/// index in `Stack::flat`. A node has only one number.
+const FLAT: u32 = 1 << 31;
 
 /// The index of a head.
 pub(crate) type Version = usize;
+
+/// An entry of the flat stack: a subtree, and where it leads to. It owns one
+/// reference to the subtree. The first entry has none.
+#[derive(Clone, Copy)]
+pub(crate) struct Entry {
+    pub(crate) tree: Subtree,
+    /// The position behind the subtree.
+    pub(crate) end: Length,
+    pub(crate) state: TSStateId,
+    pub(crate) is_extra: bool,
+    pub(crate) is_pending: bool,
+}
+
+/// Sums over the flat stack up to an entry.
+#[derive(Clone, Copy, Default)]
+struct Sums {
+    error_cost: u32,
+    node_count: u32,
+    dynamic_precedence: i32,
+}
 
 /// `StackLink`. The link owns one reference to the node and one to the
 /// subtree.
@@ -49,6 +76,24 @@ struct Node {
 }
 
 impl Node {
+    fn set(&mut self, link: Link, position: Length, sums: Sums, state: TSStateId) {
+        self.first = link;
+        self.position = position;
+        self.ref_count = 1;
+        self.error_cost = sums.error_cost;
+        self.node_count = sums.node_count;
+        self.dynamic_precedence = sums.dynamic_precedence;
+        self.link_count = u16::from(link.node != NONE);
+        self.state = state;
+    }
+
+    /// Whether two nodes can be merged, apart from the external scanner.
+    fn is_like(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.position.bytes == other.position.bytes
+            && self.error_cost == other.error_cost
+    }
+
     fn link(&self, index: usize) -> Link {
         if index == 0 {
             self.first
@@ -128,7 +173,19 @@ pub(crate) struct Stack {
     /// Empty vectors, kept for their memory.
     spare: Vec<Vec<Subtree>>,
     spare_slices: Vec<Slice>,
-    base: u32,
+    /// The stack of the only version, or the common bottom of all versions.
+    pub(crate) flat: Vec<Entry>,
+    spare_entries: Vec<Entry>,
+    /// The smallest length that `flat` had since its sums were computed.
+    pub(crate) lowest: usize,
+    /// The sums for the first entries. The rest is not computed yet.
+    sums: Vec<Sums>,
+    /// For each entry its node, or [`NONE`].
+    flat_nodes: Vec<u32>,
+    /// The entries that have a node.
+    with_node: Vec<u32>,
+    /// The first entry whose node has got more links.
+    first_changed: u32,
 }
 
 /// `stack__subtree_node_count`.
@@ -171,6 +228,13 @@ fn precedence(tree: Subtree) -> i32 {
 impl Stack {
     /// `ts_stack_new`.
     pub(crate) fn new() -> Self {
+        let base = Entry {
+            tree: Subtree::NULL,
+            end: Length::ZERO,
+            state: 1,
+            is_extra: false,
+            is_pending: false,
+        };
         let mut stack = Self {
             heads: Vec::with_capacity(4),
             nodes: Vec::new(),
@@ -178,23 +242,34 @@ impl Stack {
             walks: Vec::new(),
             spare: Vec::new(),
             spare_slices: Vec::new(),
-            base: 0,
+            flat: vec![base],
+            spare_entries: Vec::new(),
+            lowest: 1,
+            sums: vec![Sums::default()],
+            flat_nodes: vec![NONE],
+            with_node: Vec::new(),
+            first_changed: NONE,
         };
-        stack.base = stack.new_node(NONE, Subtree::NULL, false, 1);
         stack.push_base_head();
         stack
     }
 
     fn push_base_head(&mut self) {
-        self.nodes[self.base as usize].ref_count += 1;
         self.heads.push(Head {
-            node: self.base,
+            node: FLAT,
             node_count_at_last_error: 0,
             last_external_token: Subtree::NULL,
             lookahead_when_paused: Subtree::NULL,
             summary: None,
             status: Status::Active,
         });
+        // The first entry has no subtree, so its node needs no arena.
+        if self.flat_nodes[0] == NONE {
+            let node = self.free_node();
+            self.nodes[node as usize].set(NO_LINK, Length::ZERO, Sums::default(), 1);
+            self.flat_nodes[0] = node;
+            self.with_node.push(0);
+        }
     }
 
     /// `ts_stack_clear`.
@@ -202,7 +277,155 @@ impl Stack {
         while let Some(head) = self.heads.pop() {
             self.delete_head(head, arena);
         }
+        self.drop_flat_nodes(arena);
+        self.truncate_flat(1, arena);
+        self.sums.truncate(1);
         self.push_base_head();
+    }
+
+    fn truncate_flat(&mut self, length: usize, arena: &mut Arena) {
+        for entry in self.flat.drain(length..) {
+            entry.tree.release(arena);
+        }
+    }
+
+    /// Drop the nodes of flat entries, which nobody uses any more.
+    fn drop_flat_nodes(&mut self, arena: &mut Arena) {
+        while let Some(entry) = self.with_node.pop() {
+            let node = std::mem::replace(&mut self.flat_nodes[entry as usize], NONE);
+            self.release_node(node, arena);
+        }
+        self.first_changed = NONE;
+    }
+
+    /// The index in `nodes` of a node. Makes the node of a flat entry.
+    #[inline]
+    fn index(&mut self, node: u32, arena: &mut Arena) -> usize {
+        if node & FLAT == 0 {
+            return node as usize;
+        }
+        let entry = (node & !FLAT) as usize;
+        match self.flat_nodes.get(entry) {
+            Some(&index) if index != NONE => index as usize,
+            _ => self.make_flat_node(entry, arena),
+        }
+    }
+
+    /// The same for a node that is known to be there.
+    #[inline]
+    fn known_index(&self, node: u32) -> usize {
+        if node & FLAT == 0 {
+            node as usize
+        } else {
+            self.flat_nodes[(node & !FLAT) as usize] as usize
+        }
+    }
+
+    /// Compute the sums up to an entry.
+    fn sum_up(&mut self, index: usize) {
+        while self.sums.len() <= index {
+            let entry = self.flat[self.sums.len()];
+            let mut sums = self.sums.last().copied().unwrap_or_default();
+            sums.error_cost = sums.error_cost.wrapping_add(entry.tree.error_cost());
+            sums.node_count = sums.node_count.wrapping_add(node_count(entry.tree));
+            sums.dynamic_precedence += entry.tree.dynamic_precedence();
+            self.sums.push(sums);
+        }
+    }
+
+    fn make_flat_node(&mut self, index: usize, arena: &mut Arena) -> usize {
+        self.sum_up(index);
+        if self.flat_nodes.len() < self.flat.len() {
+            self.flat_nodes.resize(self.flat.len(), NONE);
+        }
+        let (entry, sums) = (self.flat[index], self.sums[index]);
+        entry.tree.retain(arena);
+        let node = self.free_node();
+        let previous = if index == 0 {
+            NONE
+        } else {
+            FLAT | (index as u32 - 1)
+        };
+        self.nodes[node as usize].set(
+            Link {
+                node: previous,
+                is_pending: entry.is_pending,
+                subtree: entry.tree,
+            },
+            entry.end,
+            sums,
+            entry.state,
+        );
+        self.flat_nodes[index] = node;
+        self.with_node.push(index as u32);
+        node as usize
+    }
+
+    /// Whether there is only one version, and it is active.
+    #[inline]
+    pub(crate) fn is_single(&self) -> bool {
+        self.heads.len() == 1 && self.heads[0].status == Status::Active
+    }
+
+    /// Put the whole stack of the only version into `flat`, if there is only
+    /// one way through it. The version must not be used until [`Self::unflatten`].
+    pub(crate) fn flatten(&mut self, arena: &mut Arena) -> bool {
+        let mut node = self.heads[0].node;
+        let mut depth = 0;
+        let is_flat = |this: &Self, node: u32| {
+            node & FLAT != 0 && (this.first_changed == NONE || node & !FLAT < this.first_changed)
+        };
+        while !is_flat(self, node) {
+            let index = self.index(node, arena);
+            let node_data = &self.nodes[index];
+            if node_data.link_count != 1 || node_data.first.subtree.is_null() {
+                return false;
+            }
+            node = node_data.first.node;
+            depth += 1;
+        }
+        let base = (node & !FLAT) as usize + 1;
+        let mut entries = std::mem::take(&mut self.spare_entries);
+        entries.resize(depth, self.flat[0]);
+        // A merge can change the sums of a node but not those of the nodes
+        // above it, so take the sums as they are.
+        self.sums.truncate(base);
+        self.sums.resize(base + depth, Sums::default());
+        let mut above = self.heads[0].node;
+        for (place, entry) in entries.iter_mut().enumerate().rev() {
+            let node = &self.nodes[self.known_index(above)];
+            self.sums[base + place] = Sums {
+                error_cost: node.error_cost,
+                node_count: node.node_count,
+                dynamic_precedence: node.dynamic_precedence,
+            };
+            let tree = node.first.subtree;
+            tree.retain(arena);
+            *entry = Entry {
+                tree,
+                end: node.position,
+                state: node.state,
+                is_extra: tree.is_extra(),
+                is_pending: node.first.is_pending,
+            };
+            above = node.first.node;
+        }
+        self.truncate_flat(base, arena);
+        self.flat.append(&mut entries);
+        self.lowest = self.flat.len();
+        self.spare_entries = entries;
+        let head = std::mem::replace(&mut self.heads[0].node, NONE);
+        self.release_node(head, arena);
+        self.drop_flat_nodes(arena);
+        true
+    }
+
+    /// Make the only version point to the top of `flat` again.
+    pub(crate) fn unflatten(&mut self, arena: &mut Arena) {
+        self.sums.truncate(self.lowest);
+        let top = FLAT | (self.flat.len() as u32 - 1);
+        self.heads[0].node = top;
+        self.index(top, arena);
     }
 
     /// An empty vector, with memory if possible.
@@ -224,19 +447,19 @@ impl Stack {
         self.spare_slices = slices;
     }
 
+    /// The top node. The heads only point to nodes that exist.
     fn top(&self, version: Version) -> &Node {
-        &self.nodes[self.heads[version].node as usize]
+        &self.nodes[self.known_index(self.heads[version].node)]
     }
 
-    /// `stack_node_new`. Takes over the references to both.
-    fn new_node(
-        &mut self,
-        previous: u32,
-        subtree: Subtree,
-        is_pending: bool,
-        state: TSStateId,
-    ) -> u32 {
-        let index = self.free.pop().unwrap_or_else(|| {
+    fn retain_node(&mut self, node: u32) {
+        if node & FLAT == 0 {
+            self.nodes[node as usize].ref_count += 1;
+        }
+    }
+
+    fn free_node(&mut self) -> u32 {
+        self.free.pop().unwrap_or_else(|| {
             self.nodes.push(Node {
                 first: NO_LINK,
                 position: Length::ZERO,
@@ -249,41 +472,45 @@ impl Stack {
                 more: [NO_LINK; MAX_LINK_COUNT - 1],
             });
             self.nodes.len() as u32 - 1
-        });
-        let (mut position, mut error_cost, mut count, mut dynamic) = (Length::ZERO, 0u32, 0u32, 0);
-        if previous != NONE {
-            let before = &self.nodes[previous as usize];
-            position = before.position;
-            error_cost = before.error_cost;
-            count = before.node_count;
-            dynamic = before.dynamic_precedence;
-            if !subtree.is_null() {
-                position = position.plus(subtree.total_size());
-                error_cost = error_cost.wrapping_add(subtree.error_cost());
-                count = count.wrapping_add(node_count(subtree));
-                dynamic += subtree.dynamic_precedence();
-            }
+        })
+    }
+
+    /// `stack_node_new`. Takes over the references to both.
+    fn new_node(
+        &mut self,
+        previous: u32,
+        subtree: Subtree,
+        is_pending: bool,
+        state: TSStateId,
+    ) -> u32 {
+        let index = self.free_node();
+        let before_index = self.known_index(previous);
+        let before = &self.nodes[before_index];
+        let mut position = before.position;
+        let mut sums = Sums {
+            error_cost: before.error_cost,
+            node_count: before.node_count,
+            dynamic_precedence: before.dynamic_precedence,
+        };
+        if !subtree.is_null() {
+            position = position.plus(subtree.total_size());
+            sums.error_cost = sums.error_cost.wrapping_add(subtree.error_cost());
+            sums.node_count = sums.node_count.wrapping_add(node_count(subtree));
+            sums.dynamic_precedence += subtree.dynamic_precedence();
         }
-        let node = &mut self.nodes[index as usize];
-        node.first = Link {
+        let link = Link {
             node: previous,
             is_pending,
             subtree,
         };
-        node.position = position;
-        node.ref_count = 1;
-        node.error_cost = error_cost;
-        node.node_count = count;
-        node.dynamic_precedence = dynamic;
-        node.link_count = u16::from(previous != NONE);
-        node.state = state;
+        self.nodes[index as usize].set(link, position, sums, state);
         index
     }
 
     /// `stack_node_release`.
     fn release_node(&mut self, index: u32, arena: &mut Arena) {
         let mut index = index;
-        while index != NONE {
+        while index & FLAT == 0 {
             let node = &mut self.nodes[index as usize];
             node.ref_count -= 1;
             if node.ref_count > 0 {
@@ -305,13 +532,14 @@ impl Stack {
     }
 
     /// `stack_node_last_external_token`.
-    fn last_external_token_before(&self, index: u32) -> Subtree {
-        let mut node = &self.nodes[index as usize];
-        while node.link_count > 0 {
-            if has_external(node.first.subtree) {
-                return node.first.subtree.last_external_token();
+    fn last_external_token_before(&mut self, node: u32, arena: &mut Arena) -> Subtree {
+        let mut index = self.index(node, arena);
+        while self.nodes[index].link_count > 0 {
+            let link = self.nodes[index].first;
+            if has_external(link.subtree) {
+                return link.subtree.last_external_token();
             }
-            node = &self.nodes[node.first.node as usize];
+            index = self.index(link.node, arena);
         }
         Subtree::NULL
     }
@@ -321,10 +549,14 @@ impl Stack {
         if link.node == target {
             return;
         }
-        let from = &self.nodes[link.node as usize];
-        let link_precedence = from.dynamic_precedence + precedence(link.subtree);
-        for index in 0..usize::from(self.nodes[target as usize].link_count) {
-            let existing = self.nodes[target as usize].link(index);
+        let target_index = self.index(target, arena);
+        let from = self.index(link.node, arena);
+        let link_precedence = self.nodes[from].dynamic_precedence + precedence(link.subtree);
+        if target & FLAT != 0 {
+            self.first_changed = self.first_changed.min(target & !FLAT);
+        }
+        for index in 0..usize::from(self.nodes[target_index].link_count) {
+            let existing = self.nodes[target_index].link(index);
             if !is_equivalent(existing.subtree, link.subtree) {
                 continue;
             }
@@ -333,45 +565,40 @@ impl Stack {
                 if precedence(link.subtree) > precedence(existing.subtree) {
                     link.subtree.retain(arena);
                     existing.subtree.release(arena);
-                    let node = &mut self.nodes[target as usize];
+                    let node = &mut self.nodes[target_index];
                     node.link_mut(index).subtree = link.subtree;
                     node.dynamic_precedence = link_precedence;
                 }
                 return;
             }
-            let ours = &self.nodes[existing.node as usize];
-            let theirs = &self.nodes[link.node as usize];
-            if ours.state == theirs.state
-                && ours.position.bytes == theirs.position.bytes
-                && ours.error_cost == theirs.error_cost
+            let ours = self.index(existing.node, arena);
+            if self.nodes[ours].is_like(&self.nodes[from])
                 && (!has_external(existing.subtree) && !has_external(link.subtree)
-                    || (self.last_external_token_before(existing.node))
-                        .scanner_state_eq(self.last_external_token_before(link.node)))
+                    || (self.last_external_token_before(existing.node, arena))
+                        .scanner_state_eq(self.last_external_token_before(link.node, arena)))
             {
-                for other in 0..usize::from(theirs.link_count) {
-                    let link = self.nodes[link.node as usize].link(other);
+                for other in 0..usize::from(self.nodes[from].link_count) {
+                    let link = self.nodes[from].link(other);
                     self.add_link(existing.node, link, arena);
                 }
-                // The walk may have changed the precedence of that node.
-                let from = &self.nodes[link.node as usize];
-                let link_precedence = from.dynamic_precedence + precedence(link.subtree);
-                let node = &mut self.nodes[target as usize];
-                node.dynamic_precedence = node.dynamic_precedence.max(link_precedence);
+                // That may have changed the precedence of that node.
+                let precedence = self.nodes[from].dynamic_precedence + precedence(link.subtree);
+                let node = &mut self.nodes[target_index];
+                node.dynamic_precedence = node.dynamic_precedence.max(precedence);
                 return;
             }
         }
-        let count = usize::from(self.nodes[target as usize].link_count);
+        let count = usize::from(self.nodes[target_index].link_count);
         if count == MAX_LINK_COUNT {
             return;
         }
-        let from = &mut self.nodes[link.node as usize];
-        from.ref_count += 1;
-        let mut new_count = from.node_count;
+        self.retain_node(link.node);
+        let mut new_count = self.nodes[from].node_count;
         if !link.subtree.is_null() {
             link.subtree.retain(arena);
             new_count = new_count.wrapping_add(node_count(link.subtree));
         }
-        let node = &mut self.nodes[target as usize];
+        let node = &mut self.nodes[target_index];
         *node.link_mut(count) = link;
         node.link_count += 1;
         node.node_count = node.node_count.max(new_count);
@@ -410,7 +637,7 @@ impl Stack {
             status: Status::Active,
         };
         head.last_external_token.retain(arena);
-        self.nodes[node as usize].ref_count += 1;
+        self.retain_node(node);
         self.heads.push(head);
         let version = self.heads.len() - 1;
         slices.push(Slice { subtrees, version });
@@ -439,8 +666,12 @@ impl Stack {
             let mut size = walks.len();
             while index < size {
                 let walk = &mut walks[index];
-                let node_index = walk.node;
-                let node = &self.nodes[node_index as usize];
+                let node_number = walk.node;
+                let node_index = match node_number & FLAT {
+                    0 => node_number as usize,
+                    _ => self.index(node_number, arena),
+                };
+                let node = &self.nodes[node_index];
                 let step = decide(node, walk.subtree_count, walk.is_pending, &walk.subtrees);
                 let count = usize::from(node.link_count);
                 let should_stop = matches!(step, Step::Stop | Step::PopAndStop) || count == 0;
@@ -456,7 +687,7 @@ impl Stack {
                         copy
                     };
                     subtrees.reverse();
-                    self.add_slice(&mut slices, version, node_index, subtrees, arena);
+                    self.add_slice(&mut slices, version, node_number, subtrees, arena);
                 }
                 if should_stop {
                     let walk = walks.remove(index);
@@ -471,7 +702,7 @@ impl Stack {
                 }
                 // The first link is last, and takes the place of this walk.
                 for link_index in (1..count).chain([0]) {
-                    let link = self.nodes[node_index as usize].link(link_index);
+                    let link = self.nodes[node_index].link(link_index);
                     let target = if link_index == 0 {
                         index
                     } else {
@@ -597,6 +828,36 @@ impl Stack {
         goal: u32,
         arena: &mut Arena,
     ) -> Vec<Slice> {
+        // Mostly there is only one way down.
+        let mut subtrees = self.empty_list();
+        let mut number = self.heads[version].node;
+        let mut count = 0;
+        while count < goal {
+            let index = self.index(number, arena);
+            let node = &self.nodes[index];
+            if node.link_count != 1 {
+                break;
+            }
+            let link = node.first;
+            if link.subtree.is_null() {
+                count += 1;
+            } else {
+                subtrees.push(link.subtree);
+                count += u32::from(!link.subtree.is_extra());
+            }
+            number = link.node;
+        }
+        if count == goal {
+            for tree in &subtrees {
+                tree.retain(arena);
+            }
+            subtrees.reverse();
+            self.index(number, arena);
+            let mut slices = std::mem::take(&mut self.spare_slices);
+            self.add_slice(&mut slices, version, number, subtrees, arena);
+            return slices;
+        }
+        self.recycle(subtrees);
         self.walk(version, true, arena, |_, count, _, _| {
             if count == goal {
                 Step::PopAndStop
@@ -703,21 +964,47 @@ impl Stack {
     }
 
     /// `ts_stack_has_advanced_since_error`.
-    pub(crate) fn has_advanced_since_error(&self, version: Version) -> bool {
-        let head = &self.heads[version];
-        let mut node = self.top(version);
-        if node.error_cost == 0 {
+    pub(crate) fn has_advanced_since_error(&mut self, version: Version, arena: &mut Arena) -> bool {
+        let last_count = self.heads[version].node_count_at_last_error;
+        let number = self.heads[version].node;
+        if number == NONE {
+            return self.has_flat_advanced(last_count);
+        }
+        let mut index = self.index(number, arena);
+        if self.nodes[index].error_cost == 0 {
             return true;
         }
-        while node.link_count > 0 && !node.first.subtree.is_null() {
+        loop {
+            let node = &self.nodes[index];
             let tree = node.first.subtree;
+            if node.link_count == 0 || tree.is_null() {
+                return false;
+            }
             if tree.total_bytes() > 0 {
                 return true;
             }
-            if node.node_count <= head.node_count_at_last_error || tree.error_cost() != 0 {
-                break;
+            if node.node_count <= last_count || tree.error_cost() != 0 {
+                return false;
             }
-            node = &self.nodes[node.first.node as usize];
+            index = self.index(node.first.node, arena);
+        }
+    }
+
+    /// The same while the stack is flat.
+    fn has_flat_advanced(&mut self, last_count: u32) -> bool {
+        self.sums.truncate(self.lowest);
+        self.sum_up(self.flat.len() - 1);
+        self.lowest = self.flat.len();
+        if (self.sums.last()).is_none_or(|sums| sums.error_cost == 0) {
+            return true;
+        }
+        for (entry, sums) in self.flat.iter().zip(&self.sums).skip(1).rev() {
+            if entry.tree.total_bytes() > 0 {
+                return true;
+            }
+            if sums.node_count <= last_count || entry.tree.error_cost() != 0 {
+                return false;
+            }
         }
         false
     }
@@ -759,7 +1046,7 @@ impl Stack {
             status: head.status,
         };
         copy.last_external_token.retain(arena);
-        self.nodes[copy.node as usize].ref_count += 1;
+        self.retain_node(copy.node);
         self.heads.push(copy);
         self.heads.len() - 1
     }
@@ -770,11 +1057,12 @@ impl Stack {
             return false;
         }
         let (target, source) = (self.heads[first].node, self.heads[second].node);
-        for index in 0..usize::from(self.nodes[source as usize].link_count) {
-            let link = self.nodes[source as usize].link(index);
+        let source = self.known_index(source);
+        for index in 0..usize::from(self.nodes[source].link_count) {
+            let link = self.nodes[source].link(index);
             self.add_link(target, link, arena);
         }
-        let node = &self.nodes[target as usize];
+        let node = &self.nodes[self.known_index(target)];
         if node.state == ERROR_STATE {
             self.heads[first].node_count_at_last_error = node.node_count;
         }
@@ -788,9 +1076,7 @@ impl Stack {
         let (node1, node2) = (self.top(first), self.top(second));
         head1.status == Status::Active
             && head2.status == Status::Active
-            && node1.state == node2.state
-            && node1.position.bytes == node2.position.bytes
-            && node1.error_cost == node2.error_cost
+            && node1.is_like(node2)
             && (head1.last_external_token).scanner_state_eq(head2.last_external_token)
     }
 
