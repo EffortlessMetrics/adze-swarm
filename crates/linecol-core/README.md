@@ -1,5 +1,8 @@
 # adze-linecol-core
 
+This crate is an internal part of [Adze](https://crates.io/crates/adze). To write
+a parser, start with the `adze` crate.
+
 Line/column byte-position tracking utilities for parser lexers and scanners.
 
 Part of the [adze](https://github.com/EffortlessMetrics/adze) workspace.

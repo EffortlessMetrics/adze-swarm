@@ -157,9 +157,10 @@ A scanner can save at most 1,024 bytes of state. External scanners stay
 outside the 0.10 core contract ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)).
 
 You can also [import a `grammar.js` file](tree-sitter-compatibility.md#importing-grammarjs).
-The published JSON, Go, JavaScript and Python grammars gave the same trees as
-Tree-sitter on nearly all files compared. JavaScript and Python need their C
-scanner.
+Of 102 published grammars, 101 import. The parsers gave the same trees as
+Tree-sitter on nearly all files compared, for more than 30 languages. Most need
+the `glr` feature, and many need their C scanner. For Perl, use the maintained
+grammar (crate `ts-parser-perl`). The older one is refused.
 
 The [`ts-bridge` utility](language-support.md#importing-tree-sitter-grammars)
 extracts tables from compiled grammars for inspection. Its **Advisory**
@@ -171,7 +172,7 @@ The CLI is **Stabilizing** for the starter and documented static parsing
 paths. Use `adze init` to create a project and check the
 [command reference](../../cli/README.md#command-reference) for the output
 formats of `adze parse`. The [installation notes](../../cli/README.md#common-commands)
-distinguish a checkout build from installing a published package.
+describe how to install the released command.
 
 The WASM demo has **Advisory** compile checks. Exercise it in your target
 browser before depending on its runtime behavior. See the

@@ -1,24 +1,24 @@
 # Quick start: The generated arithmetic parser
 
-Generate an Adze starter from a checkout, run its tests, and inspect the Rust
-value returned by the parser. [Build your first parser](./docs/tutorials/quickstart-10-minutes.md)
-is the shorter walkthrough. Both use the CLI and dependencies from this checkout,
-not a published package.
+Create an Adze starter, run its tests, and inspect the Rust value returned by the
+parser. [Build your first parser](./docs/tutorials/quickstart-10-minutes.md)
+is the shorter walkthrough.
 
 ## Step 1: Create the project
 
-Run these commands from the root of the
-[adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which
-pins Rust 1.95.0. Choose an unused project name (`calc` below).
+You need Rust 1.95.0 or newer. Choose an unused project name (`calc` below).
 
 ```bash
-cargo run -p adze-cli -- init calc
+cargo install adze-cli --locked
+adze init calc
 cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
 
-To keep the checkout clean, [create the project in a sibling directory](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout)
+The [crates.io install receipt](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+covers Linux x86_64. Windows and macOS were not tested. To use unreleased changes,
+[work from a checkout](./docs/tutorials/quickstart-10-minutes.md#work-from-a-checkout)
 instead. The rest of this guide applies unchanged.
 
 The generated project contains:
@@ -152,7 +152,7 @@ their byte spans, expected tokens, and a source caret.
 
 ## What Just Happened?
 
-1. **`cargo run -p adze-cli -- init calc`** - Generates the starter project
+1. **`adze init calc`** - Generates the starter project
 2. **`#[adze::grammar("calc")]`** - Declares a grammar named "calc"
 3. **`#[adze::language]`** - Marks the root type for parsing
 4. **`#[adze::leaf]`** - Defines how to match text (`pattern` or `text`)

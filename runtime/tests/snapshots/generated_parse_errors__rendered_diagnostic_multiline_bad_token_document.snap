@@ -2,6 +2,6 @@
 source: runtime/tests/generated_parse_errors.rs
 expression: rendered_diagnostic
 ---
-@; expected one of: number at 2:1 (bytes 4..5)
+unexpected token "@", expected one of: number at 2:1 (bytes 4..5)
 @
 ^

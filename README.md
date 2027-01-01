@@ -1,38 +1,15 @@
 # Adze
 
+[![crates.io](https://img.shields.io/crates/v/adze)](https://crates.io/crates/adze)
+[![docs.rs](https://img.shields.io/docsrs/adze)](https://docs.rs/adze)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+
+Write a grammar as Rust types, and get a parser that returns those types.
+
 When you change the syntax of a language, you need to keep its grammar and the
 Rust types your application reads in sync. Adze puts the grammar rules on those
 Rust types. Cargo generates the parser at build time, and `grammar::parse`
 returns values of the types you defined.
-
-## Try the starter
-
-Run these commands from the root of the
-[adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which pins Rust 1.95.0.
-Rust also needs a native linker, such as the one that comes with the C build
-tools. Use a project name other than `calc` if that directory is already in use.
-
-```bash
-cargo run -p adze-cli -- init calc
-cd ./calc
-cargo test
-cargo run --quiet --example parse -- "1 + 2 * 3"
-```
-
-```text
-Add(Number(1), (), Mul(Number(2), (), Number(3)))
-```
-
-The starter uses the CLI and dependencies from this checkout. Work from a
-source checkout for now: crates.io has version 0.8.0, and installing Adze
-0.10.0 from there has not been verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
-For a walkthrough of the generated files and a bad-input example, see
-[Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
-
-## How the grammar is written
-
-In the starter, the Rust enum describes the values you get back. The attributes
-specify the tokens and how the operators bind: `*` binds tighter than `+`.
 
 ```rust
 #[adze::grammar("arithmetic")]
@@ -67,37 +44,56 @@ Call the generated parser from your code:
 let expr = grammar::parse("1 + 2 * 3").expect("valid arithmetic");
 ```
 
-Use `try_transform` when converting a token can fail. In this grammar,
-`2147483648` matches the digit pattern but is too large for `i32`, so parsing it
-returns a conversion error for that token.
+The value is `Add(Number(1), (), Mul(Number(2), (), Number(3)))`: `*` has the
+higher level, so it binds tighter than `+`. Input that doesn't fit gives errors
+with a position and the tokens that were expected:
+
+```text
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
+```
+
+## Try the starter
+
+You need Rust 1.95.0 or newer and a linker, such as the one that comes with GCC,
+Xcode's command line tools or the Visual Studio C++ build tools.
+
+```bash
+cargo install adze-cli --locked
+adze init calc
+cd ./calc
+cargo test
+cargo run --quiet --example parse -- "1 + 2 * 3"
+```
+
+```text
+Add(Number(1), (), Mul(Number(2), (), Number(3)))
+```
+
+The project contains the grammar above, a build script, an example and tests.
+Edit `src/grammar.rs` and run `cargo test` again to change the language.
+[Build your first parser](./docs/tutorials/quickstart-10-minutes.md) explains each
+file. The [crates.io install receipt](./docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/published.txt)
+covers Linux x86_64. Windows and macOS were not tested. To use unreleased changes, [work from a checkout](./docs/tutorials/quickstart-10-minutes.md#work-from-a-checkout).
 
 ## Use Adze in an existing crate
 
-Already using Adze? [Upgrade your parser](./docs/how-to/upgrade-a-parser.md)
-to check the new runtime and build tool against your existing grammar and tests.
-
-Use Rust 1.95.0 or newer in your crate; it does not inherit the checkout's
-toolchain. This example assumes your crate is next to a checkout named
-`adze-swarm`. Adjust the paths if the checkout is elsewhere.
-
-Merge these entries into the corresponding tables in your `Cargo.toml`.
-If your crate already has default features, keep them and add `"pure-rust"`.
+Merge these entries into your `Cargo.toml`. If your crate already has default
+features, keep them and add `"pure-rust"`, which tells the build script to
+generate the parser in Rust.
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime", default-features = false }
+adze = "0.10.0"
 
 [build-dependencies]
-adze-tool = { path = "../adze-swarm/tool" }
+adze-tool = "0.10.0"
 
 [features]
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 ```
-
-`pure-rust` is Adze's only default feature, so this selects the same parser as
-the starter, which leaves out `default-features = false`. With the setting, your
-crate's own features decide which backend Adze uses.
 
 Add a `build.rs` pointing to the file that contains your `#[adze::grammar]` module:
 
@@ -115,6 +111,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Put the grammar module above in `src/lib.rs`. Use `src/main.rs` in the build
 script if the grammar is defined in a binary crate's entry point instead.
 
+Use `try_transform` when converting a token can fail. In this grammar,
+`2147483648` matches the digit pattern but is too large for `i32`, so parsing it
+returns a conversion error for that token.
+
+Already using Adze? [Upgrade your parser](./docs/how-to/upgrade-a-parser.md)
+to check the new runtime and build tool against your existing grammar and tests.
+
+## Is Adze a good fit?
+
+Adze fits a configuration format, query language or small programming language
+that you read into your own Rust types. You describe operators with precedence
+levels instead of writing the recursion yourself. The same grammar also gives you
+a syntax tree with byte ranges, for tools that need more than the value.
+
+Another tool may suit you better:
+
+- **A small or binary format, or streamed input:** a parser combinator library
+  such as [winnow](https://crates.io/crates/winnow) needs no build script. Adze
+  reads the whole input as text.
+- **Syntax highlighting for an existing language:** the
+  [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) runtime and its
+  published grammars are the established choice. Adze can
+  [import a Tree-sitter grammar](./docs/how-to/import-a-tree-sitter-grammar.md)
+  from Cargo, without Node.js or the `tree-sitter` command. You get a syntax tree
+  for it, not typed values.
+- **Rust older than 1.95.0:** Adze does not build there.
+
 ## Choose an API
 
 - Use `grammar::parse(source)` when your application needs a typed Rust value.
@@ -127,15 +150,14 @@ these paths and the scope of queries and document projections.
 
 ## Current status
 
+Adze is at version 0.10.0, so a new minor version can change its API. The
+[changelog](./CHANGELOG.md) lists what an upgrade needs.
+
 The Stable core covers typed extraction with the pure-Rust parser for documented
 grammar shapes, precedence for expressions like the one above, and core
 parse-table serialization. The starter CLI and native document API are Stabilizing. See
 [Support tiers](./docs/status/SUPPORT_TIERS.md) for exact scope and proof and
-[Known limitations](./docs/reference/known-limitations.md) for gaps. The
-[grammar feature matrix](./docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
-lists the grammar shapes with tests that check exact values. The
-[release tracker](https://github.com/EffortlessMetrics/adze-swarm/issues/325)
-records publication and crates.io install verification separately from checkout builds.
+[Known limitations](./docs/reference/known-limitations.md) for gaps.
 
 <details>
 <summary>Proof for the Stable capabilities above</summary>
@@ -168,8 +190,12 @@ quickstart examples and other Stable canaries.
 
 ## License
 
-Adze, formerly `rust-sitter`, is licensed under either [Apache-2.0](./LICENSE-APACHE)
-or [MIT](./LICENSE-MIT), at your option.
+Adze is licensed under either [Apache-2.0](./LICENSE-APACHE) or
+[MIT](./LICENSE-MIT), at your option.
+
+Adze grew out of [rust-sitter](https://github.com/hydro-project/rust-sitter) by
+Shadaj Laddad, which is a separate project with its own releases. To move a
+grammar from it, see the [migration guide](./book/src/guide/migration.md).
 
 <details>
 <summary>Public project badges</summary>
