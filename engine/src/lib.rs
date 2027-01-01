@@ -21,4 +21,5 @@ pub mod alloc_c;
 pub mod arena;
 pub mod language;
 pub mod length;
+pub mod query;
 pub mod subtree;
