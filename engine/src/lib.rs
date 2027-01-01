@@ -19,6 +19,7 @@
 pub mod abi;
 pub mod alloc_c;
 pub mod arena;
+pub mod generated;
 pub mod language;
 pub mod length;
 pub mod subtree;

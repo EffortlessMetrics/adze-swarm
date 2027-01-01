@@ -72,6 +72,8 @@ pub mod parsetable_writer;
 pub mod schema;
 /// Parse table serialization to various output formats.
 pub mod serializer;
+/// Parse tables in the shape that Tree-sitter itself generates.
+pub mod tree_sitter_tables;
 /// Typed CST wrapper code generation.
 pub mod typed_cst;
 /// Parse table and language struct validation.
