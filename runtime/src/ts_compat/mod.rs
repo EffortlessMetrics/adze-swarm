@@ -567,7 +567,7 @@ impl<'a> Node<'a> {
 
     /// Get a child by index.
     pub fn child(&self, index: usize) -> Option<Node<'a>> {
-        (self.view().child(self.place, index)).map(|child| Node::new(self.tree, child))
+        (self.view().edge(self.place, index)).map(|edge| Node::new(self.tree, edge.child()))
     }
 
     /// Get this node's first child that contains or starts after the given byte.

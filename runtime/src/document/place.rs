@@ -280,10 +280,6 @@ impl<'doc> TreeView<'doc> {
         }
     }
 
-    pub(crate) fn child(self, place: NodeRef<'doc>, index: usize) -> Option<NodeRef<'doc>> {
-        self.edge(place, index).map(EdgeRef::child)
-    }
-
     pub(crate) fn edges(self, place: NodeRef<'doc>) -> Edges<'doc> {
         match place {
             NodeRef::Engine(parent) => Edges::Engine {
