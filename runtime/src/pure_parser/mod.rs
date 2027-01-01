@@ -31,7 +31,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
-use crate::external_scanner::generated::{LanguageScanner, ScannedToken, StateError};
+use crate::external_scanner::generated::{LanguageScanner, ScannedToken, Slots, StateError};
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
@@ -41,8 +41,9 @@ use recovery::{Recovery, Repair, error_node};
 pub(crate) use reuse::NodeReuse;
 use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
-pub(crate) use types::Subtree;
+use types::{Children, Pending};
 use types::{ExternalState, Lexer, StackEntry};
+pub(crate) use types::{Nodes, Subtree};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
 use std::ffi::{CStr, c_char, c_void};
@@ -374,15 +375,21 @@ pub struct Parser {
     // An invalid successful callback terminates this parse. The final
     // raw error carries its byte position, even after prior recovery.
     invalid_lexer_result: Option<InvalidToken>,
+    nodes: Nodes,
+    // Lists of `reduce`, empty between its calls.
+    reduced: Vec<Subtree>,
+    attached: Vec<(usize, Subtree)>,
 }
 
 /// What one pass over the parse loop produced.
-struct Run {
+pub(crate) struct Run {
     root: Option<Subtree>,
+    /// Every node below the others.
+    nodes: Nodes,
     /// Skipped nodes before and after the root's own children.
     before_root: Vec<Subtree>,
     after_root: Vec<Subtree>,
-    errors: Vec<ParseError>,
+    pub(crate) errors: Vec<ParseError>,
     /// The entry that met the goal of a partial parse.
     piece: Option<StackEntry>,
     /// False after a reduction the table could not complete.
@@ -390,6 +397,11 @@ struct Run {
     /// Where in the text the run stopped.
     reached: usize,
 }
+
+/// The root of a parse, the skipped nodes before and after its children, and
+/// every node below.
+#[cfg(feature = "pure-rust")]
+pub(crate) type RunParts = (Subtree, Vec<Subtree>, Vec<Subtree>, Nodes);
 
 impl Run {
     /// White space that the root leaves out. Tree-sitter's lexer steps over
@@ -403,24 +415,40 @@ impl Run {
         self.before_root.get(..blanks).unwrap_or_default()
     }
 
-    fn into_result(
-        self,
+    /// Tree-sitter's lexer steps over white space, so its root starts behind.
+    fn drop_first_blanks(&mut self, language: &TSLanguage) {
+        let blanks = self.leading_blanks(language).len();
+        self.before_root.drain(..blanks);
+    }
+
+    /// What [`Self::into_result`] puts together.
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn into_parts(mut self, language: &TSLanguage) -> Option<RunParts> {
+        self.drop_first_blanks(language);
+        let mut root = self.root?;
+        Parser::include_child_bounds(&mut root, &self.before_root);
+        Parser::include_child_bounds(&mut root, &self.after_root);
+        Some((root, self.before_root, self.after_root, self.nodes))
+    }
+
+    pub(crate) fn into_result(
+        mut self,
         language: &'static TSLanguage,
         kept: &mut [Option<ParsedNode>],
     ) -> ParseResult {
-        let blanks = self.leading_blanks(language).len();
-        let (mut before, after) = (self.before_root, self.after_root);
-        before.drain(..blanks);
+        self.drop_first_blanks(language);
+        let (before, after) = (self.before_root, self.after_root);
+        let mut nodes = self.nodes;
         let language = Some(language as *const _);
         let root = self.root.map(|root| {
-            let mut root = subtree_to_node_with(root, language, kept);
+            let mut root = subtree_to_node_with(root, &mut nodes, language, kept);
             if before.is_empty() && after.is_empty() {
                 return root;
             }
             // Prefix attachments precede semantic children; the selected
             // entry's deferred suffix follows them. Keep encounter order
             // even at zero-width occurrences.
-            let mut convert = |node| subtree_to_node_with(node, language, kept);
+            let mut convert = |node| subtree_to_node_with(node, &mut nodes, language, kept);
             let mut children: Vec<_> = before.into_iter().map(&mut convert).collect();
             children.append(&mut root.children);
             children.extend(after.into_iter().map(convert));
@@ -467,6 +495,9 @@ impl Parser {
             cancellation_flag: None,
             lexer: None,
             invalid_lexer_result: None,
+            nodes: Nodes::default(),
+            reduced: Vec::new(),
+            attached: Vec::new(),
         }
     }
 
@@ -530,26 +561,12 @@ impl Parser {
     /// Resets the parser state, discarding any partial parse progress.
     pub fn reset(&mut self) {
         self.invalid_lexer_result = None;
-        self.discard_stack_iteratively();
+        self.stack.clear();
     }
 
     #[cfg(feature = "pure-rust")]
     pub(crate) fn invalid_lexer_result(&self) -> Option<InvalidToken> {
         self.invalid_lexer_result
-    }
-
-    /// Release owned partial trees without recursing through a reduction chain.
-    fn discard_stack_iteratively(&mut self) {
-        let mut pending = Vec::new();
-        for entry in self.stack.drain(..) {
-            if let Some(subtree) = entry.subtree {
-                pending.push(subtree);
-            }
-            pending.extend(entry.pending);
-        }
-        while let Some(mut subtree) = pending.pop() {
-            pending.append(&mut subtree.children);
-        }
     }
 
     /// Parses a UTF-8 string and returns a [`ParseResult`].
@@ -634,11 +651,31 @@ impl Parser {
                 }],
             };
         };
+        self.run_bytes(language, source, context, recovered, observe)
+            .into_result(language, &mut [])
+    }
+
+    /// [`Self::parse_bytes_observing`], for callers that build their own tree.
+    /// `language` is the one that is set.
+    pub(crate) fn run_bytes(
+        &mut self,
+        language: &'static TSLanguage,
+        source: &[u8],
+        context: LexContext,
+        recovered: impl FnMut(usize),
+        observe: impl FnMut(
+            adze_ir::RuleId,
+            adze_ir::ProductionId,
+            TSSymbol,
+            std::ops::Range<usize>,
+            &[Subtree],
+            bool,
+        ),
+    ) -> Run {
         let timeout = ParseTimeout::start(self.timeout_micros);
         self.start(source, context);
         let plan = Plan::default();
         self.run_observing(language, source, plan, &timeout, recovered, observe)
-            .into_result(language, &mut [])
     }
 
     /// Load the input and return to the initial state.
@@ -726,9 +763,10 @@ impl Parser {
             mut cursor,
             record,
         } = plan;
+        self.nodes.clear();
         // The initial state is always state 0 in a properly generated parser
         if goal.is_none() {
-            self.discard_stack_iteratively();
+            self.stack.clear();
             let position = language.text_start(source);
             let column = position as u32;
             let start = Point { row: 0, column };
@@ -753,6 +791,7 @@ impl Parser {
         // Main parsing loop
         let mut progress = ProgressBudget::new(self.stack.len());
         let mut recovery = Recovery::default();
+        let mut extra_starts = Vec::new();
         // A token of the scanner that has only led to a reduction so far.
         let mut kept: Option<Token> = None;
         loop {
@@ -850,14 +889,14 @@ impl Parser {
             // Lex next token
             // As in Tree-sitter, the text is not read again after a
             // reduction, unless the token has no use in the new state.
-            let kept_token = kept.take().filter(|token| {
-                !matches!(
-                    self.get_action(language, current_state, token.symbol),
-                    Action::Error
-                )
+            let kept_token = kept.take().and_then(|token| {
+                let action = self.get_action(language, current_state, token.symbol);
+                (!matches!(action, Action::Error)).then_some((token, action))
             });
-            let mut token =
-                kept_token.unwrap_or_else(|| self.lex_token(language, current_state, position));
+            let (mut token, kept_action) = match kept_token {
+                Some((token, action)) => (token, Some(action)),
+                None => (self.lex_token(language, current_state, position), None),
+            };
             if self.invalid_lexer_result.is_some() {
                 errors.push(ParseError {
                     work_limit: None,
@@ -874,7 +913,9 @@ impl Parser {
             // lexer can give such a token too.
             if token.is_extra
                 && u32::from(token.symbol) >= language.token_count
-                && self.extra_start(language, token.symbol).is_none()
+                && self
+                    .known_extra_start(&mut extra_starts, language, token.symbol)
+                    .is_none()
                 && match self.get_action(language, current_state, token.symbol) {
                     Action::Shift(next) => next != current_state,
                     Action::Reduce(_) => true,
@@ -884,9 +925,11 @@ impl Parser {
                 token.is_extra = false;
             }
 
-            let extra_start = self
-                .extra_start(language, token.symbol)
-                .filter(|_| token.is_extra);
+            let extra_start = if token.is_extra {
+                self.known_extra_start(&mut extra_starts, language, token.symbol)
+            } else {
+                None
+            };
             let compound = extra_start.and_then(|inside| {
                 let at = (position, point);
                 self.parse_extra(language, source, inside, &token, at, timeout)
@@ -930,7 +973,7 @@ impl Parser {
                 self.commit_external_state(&token);
                 let extra = compound.map(|extra| extra.tree).unwrap_or(Subtree {
                     symbol: token.symbol,
-                    children: Vec::new(),
+                    children: Children::NONE,
                     start_byte: token_start,
                     end_byte: token_end,
                     start_point: token_point,
@@ -982,36 +1025,9 @@ impl Parser {
             {
                 Action::Error
             } else {
-                self.get_action(language, current_state, token.symbol)
+                kept_action
+                    .unwrap_or_else(|| self.get_action(language, current_state, token.symbol))
             };
-            // Debug logging for arithmetic parsing
-            if source.len() < 20 {
-                //if current_state == 0 && position == 0 {
-                self.dump_row(language, 0);
-                //}
-                let _byte_repr = if position < source.len() {
-                    format!(
-                        "'{}' (0x{:02x})",
-                        source[position] as char, source[position]
-                    )
-                } else {
-                    "EOF".to_string()
-                };
-                // eprintln!(
-                // "DEBUG: Position={}, State={}, token symbol={}, action={:?}, current_byte={}, stack_len={}",
-                // position,
-                // current_state,
-                // token.symbol,
-                // action,
-                // _byte_repr,
-                // self.stack.len()
-                // );
-                // eprintln!(
-                // "DEBUG: Stack size: {}, token.length={}",
-                // self.stack.len(),
-                // token.length
-                // );
-            }
             match action {
                 Action::Shift(next_state) => {
                     // Safety check: ensure token length doesn't exceed remaining input
@@ -1032,7 +1048,7 @@ impl Parser {
                     self.commit_external_state(&token);
                     let subtree = Subtree {
                         symbol: token.symbol,
-                        children: Vec::new(),
+                        children: Children::NONE,
                         start_byte: token_start,
                         end_byte: token_end,
                         start_point: token_point,
@@ -1057,7 +1073,7 @@ impl Parser {
                         subtree: Some(subtree),
                         position: token_end,
                         point: end_point,
-                        pending: Vec::new(),
+                        pending: Pending::new(),
                         settled: token.settled,
                         dirty: false,
                     });
@@ -1066,15 +1082,6 @@ impl Parser {
                     in_skipped_run = false;
                     position = token_end;
                     point = end_point;
-
-                    if position < 10 {
-                        ////eprintln!($
-                        //    "DEBUG: Advanced position to {} (after {} bytes), continuing to next token",
-                        //    position, token.length
-                        //);
-                    }
-                    // Don't break here! We need to continue the loop
-                    // break;
                 }
 
                 Action::Reduce(rule_id) => {
@@ -1115,11 +1122,12 @@ impl Parser {
                         && let Some(entry) = self.stack.pop()
                         && let Some(root) = entry.subtree
                     {
-                        self.discard_stack_iteratively();
+                        self.stack.clear();
                         return Run {
                             root: Some(root),
+                            nodes: std::mem::take(&mut self.nodes),
                             before_root: prefix_nodes,
-                            after_root: entry.pending,
+                            after_root: entry.pending.into_vec(),
                             errors,
                             piece: None,
                             trusted,
@@ -1256,9 +1264,10 @@ impl Parser {
             }
         }
 
-        self.discard_stack_iteratively();
+        self.stack.clear();
         Run {
             root: None,
+            nodes: std::mem::take(&mut self.nodes),
             before_root: Vec::new(),
             after_root: Vec::new(),
             errors,
@@ -1371,7 +1380,7 @@ impl Parser {
         };
         let slots = 0..language.external_token_count as usize;
         let mut later: Vec<bool> = slots.map(used).collect();
-        let more = |first: Vec<bool>| later.iter().zip(first).any(|(used, first)| *used && !first);
+        let more = |first: Slots| later.iter().zip(first).any(|(used, first)| *used && !first);
         if !first.is_some_and(more) {
             later.clear();
         }
@@ -1608,46 +1617,6 @@ impl Parser {
         }
     }
 
-    /// Debug helper: dump a parse table row
-    #[allow(dead_code)]
-    fn dump_row(&self, language: &TSLanguage, state: u16) {
-        // SAFETY: Reads from static parse table arrays. All accesses are bounded
-        // by `large_state_count`, `symbol_count`, and `state_count`.
-        unsafe {
-            let large_state_count = language.large_state_count as usize;
-            let token_count = language.terminal_columns();
-
-            // eprintln!("=== Dumping state {} ===", state);
-            // eprintln!(
-            // "token_count: {}, symbol_count: {}",
-            // language.token_count, language.symbol_count
-            // );
-
-            if (state as usize) >= large_state_count {
-                let map_index = (state as usize) - large_state_count;
-                let start_offset = (*language.small_parse_table_map.add(map_index)) as usize;
-                let end_offset = (*language.small_parse_table_map.add(map_index + 1)) as usize;
-
-                // eprintln!(
-                // "Small state: map_index={}, start={}, end={}",
-                // map_index, start_offset, end_offset
-                // );
-
-                let mut offset = start_offset;
-                while offset + 1 < end_offset {
-                    let s = *language.small_parse_table.add(offset);
-                    let _v = *language.small_parse_table.add(offset + 1);
-                    offset += 2;
-
-                    let _kind = if s < token_count { "TOK " } else { "GOTO" };
-                    // eprintln!("  {:>4} {:>5} -> action {}", kind, s, v);
-                }
-            } else {
-                // eprintln!("Large state - dense row in parse_table");
-            }
-        }
-    }
-
     /// Get goto state for a non-terminal after reduction
     /// Note: symbol parameter is a table column index, not a symbol ID
     fn get_goto(
@@ -1721,40 +1690,10 @@ impl Parser {
                 // map_index, start_offset, end_offset
                 // );
 
-                let mut offset = start_offset;
-                while offset + 1 < end_offset {
-                    let entry_col = *language.small_parse_table.add(offset) as usize;
-                    let entry_val = *language.small_parse_table.add(offset + 1);
-                    // eprintln!(
-                    // "    Entry at offset {}: col={}, val={}",
-                    // offset, entry_col, entry_val
-                    // );
-                    offset += 2;
-
-                    // Check if this is the column we're looking for
-                    if entry_col == symbol as usize {
-                        // This entry is for a non-terminal (symbol >= token_count was checked above)
-                        // The value is the goto state
-
-                        // Debug guard: verify this is a nonterminal column
-                        debug_assert!(
-                            symbol >= token_count,
-                            "get_goto should only find NT columns: {} >= {}",
-                            symbol,
-                            token_count
-                        );
-
-                        // eprintln!(
-                        // "    Found match for column {}! goto_state={}",
-                        // symbol, entry_val
-                        // );
-                        if entry_val != 0 {
-                            return Some(entry_val);
-                        }
-                        return None;
-                    }
-                }
-                // eprintln!("    No match found for column {}", symbol);
+                let length = end_offset.saturating_sub(start_offset);
+                let row = language.small_parse_table.add(start_offset);
+                let row = std::slice::from_raw_parts(row, length);
+                return small_entry(row, symbol).filter(|&goto_state| goto_state != 0);
             }
             None
         }
@@ -1762,13 +1701,6 @@ impl Parser {
 
     /// Get parse action for state and symbol
     fn get_action(&self, language: &TSLanguage, state: TSStateId, symbol: TSSymbol) -> Action {
-        // Debug dump state 0 once
-        use std::sync::Once;
-        static DUMP_ONCE: Once = Once::new();
-        if state == 0 {
-            DUMP_ONCE.call_once(|| self.dump_row(language, 0));
-        }
-
         // Look up action in parse table
         // SAFETY: All pointer reads into `parse_table`, `small_parse_table`, and
         // `small_parse_table_map` are guarded by bounds checks on `state` and
@@ -1826,27 +1758,13 @@ impl Parser {
                 let start_offset = (*language.small_parse_table_map.add(map_index)) as usize;
                 let end_offset = (*language.small_parse_table_map.add(map_index + 1)) as usize;
 
-                // Parse direct (column, value) pairs
-                let mut offset = start_offset;
-
-                while offset + 1 < end_offset {
-                    let entry_col = *language.small_parse_table.add(offset);
-                    let entry_val = *language.small_parse_table.add(offset + 1);
-                    offset += 2;
-
-                    // Check if this is the column we're looking for
-                    // For tokens, symbol ID equals column index (by design)
-                    if entry_col == symbol {
-                        // Verify this is a token column (should always be true when called from get_action)
-                        debug_assert!(
-                            entry_col < token_count,
-                            "get_action should only look at token columns"
-                        );
-                        if entry_val != 0 {
-                            return self.decode_action(language, entry_val as usize);
-                        }
-                        return Action::Error;
-                    }
+                let length = end_offset.saturating_sub(start_offset);
+                let row = language.small_parse_table.add(start_offset);
+                let row = std::slice::from_raw_parts(row, length);
+                // For tokens, symbol ID equals column index (by design).
+                // `decode_action` reads a value of zero as an error.
+                if let Some(value) = small_entry(row, symbol) {
+                    return self.decode_action(language, usize::from(value));
                 }
             }
         }
@@ -1952,27 +1870,6 @@ impl Parser {
             bool,
         ),
     ) -> bool {
-        if source.len() < 20 {
-            // eprintln!(
-            // "DEBUG reduce: Reducing with production_id={} (from parse table)",
-            // production_id
-            // );
-            // eprintln!(
-            // "DEBUG reduce: Stack before reduction has {} entries",
-            // self.stack.len()
-            // );
-            for entry in self.stack.iter() {
-                if let Some(ref _subtree) = entry.subtree {
-                    // eprintln!(
-                    // "  Stack[{}]: state={}, symbol={}",
-                    // i, entry.state, subtree.symbol
-                    // );
-                } else {
-                    // eprintln!("  Stack[{}]: state={}, no subtree", i, entry.state);
-                }
-            }
-        }
-
         // Tree-sitter uses 1-based production IDs in the parse table
         // We need to subtract 1 and then use production_id_map
         if production_id == 0 {
@@ -2035,22 +1932,33 @@ impl Parser {
             .stack
             .last()
             .map_or(Point { row: 0, column: 0 }, |entry| entry.point);
-        let entries = self.stack.split_off(base);
         let mut decided = settled.unwrap_or(0);
         let mut dirty = false;
         let mut nodes = 1u32;
-        let mut children = Vec::with_capacity(child_count);
-        let mut attachments = Vec::with_capacity(child_count);
-        for entry in entries {
+        let mut children = std::mem::take(&mut self.reduced);
+        // Attachments, each with the number of the child that it follows.
+        let mut attached = std::mem::take(&mut self.attached);
+        // Attachments recorded after the last semantic child start at or
+        // beyond that child's end, so they lie outside this production's
+        // own span. They belong to the enclosing node in encounter order,
+        // exactly as an extra between the last value and a closing
+        // delimiter is a sibling of that value in tree-sitter. Keeping
+        // them here would stretch `end_byte`/`end_point` over bytes this
+        // node does not own, corrupting capture text and range math
+        // (#1463). Attachments inside the production stay as children.
+        let mut pending = Pending::new();
+        for entry in self.stack.drain(base..) {
             decided = decided.max(entry.settled);
             dirty |= entry.dirty;
-            if let Some(node) = &entry.subtree {
-                nodes += node.reuse.as_ref().map_or(1, |reuse| reuse.nodes);
+            let Some(node) = entry.subtree else {
+                continue;
+            };
+            nodes += node.reuse.as_ref().map_or(1, |reuse| reuse.nodes);
+            if let Some(slot) = children.len().checked_sub(1) {
+                attached.extend(pending.drain(..).map(|node| (slot, node)));
             }
-            if let Some(subtree) = entry.subtree {
-                children.push(subtree);
-                attachments.push(entry.pending);
-            }
+            pending = entry.pending;
+            children.push(node);
         }
         // Alias positions, like fields, address semantic children before
         // extras and recovery nodes are attached. Never infer a rule
@@ -2070,12 +1978,17 @@ impl Parser {
         for (child, &column) in children.iter_mut().zip(aliases) {
             // The alias names the hidden rule, not the child that replaced it.
             if column != 0 && u32::from(column) < language.symbol_count {
-                nodes += u32::from(child.restore_hidden());
+                nodes += u32::from(child.restore_hidden(&mut self.nodes));
             }
         }
         // Field-map child indices describe semantic RHS slots, never
         // extras or recovery attachments.
-        nodes += self.assign_field_ids_for_production(language, production_index, &mut children);
+        nodes += Self::assign_field_ids_for_production(
+            language,
+            production_index,
+            &mut children,
+            &mut self.nodes,
+        );
         #[cfg(feature = "pure-rust")]
         for (child, &column) in children.iter_mut().zip(aliases) {
             if let Some(alias) = std::num::NonZeroU16::new(column)
@@ -2096,7 +2009,6 @@ impl Parser {
         let end_point = children
             .last()
             .map_or(consumed_point, |node| node.end_point);
-        let mut pending = Vec::new();
 
         // Check if this symbol is hidden (e.g., _Expression)
         let is_hidden = self.is_hidden_symbol(language, symbol);
@@ -2115,33 +2027,30 @@ impl Parser {
                 elide_unary,
             );
         }
-        let mut parent = if elide_unary {
-            // Return the child directly, skipping the hidden wrapper
-            if let Some(mut node) = children.pop() {
-                node.promoted_from = Some(symbol);
-                node
-            } else {
-                Subtree {
-                    symbol,
-                    children,
-                    start_byte,
-                    end_byte,
-                    start_point,
-                    end_point,
-                    is_extra: false,
-                    is_error: false,
-                    is_missing: false,
-                    display_alias: None,
-                    field_id: None,
-                    promoted_from: None,
-                    reuse: None,
-                }
-            }
+        // Each attachment that is left here becomes a child, and is a leaf.
+        nodes += attached.len() as u32;
+        let promoted = if elide_unary { children.pop() } else { None };
+        let mut parent = if let Some(mut node) = promoted {
+            // Return the child directly, skipping the hidden wrapper. What
+            // follows it stays pending instead of extending it.
+            node.promoted_from = Some(symbol);
+            node
         } else {
-            // Create the parent node normally
-            Subtree {
+            // Only a node built by this production owns its ordered child slots.
+            let places = if attached.is_empty() {
+                self.nodes.add(children.drain(..))
+            } else {
+                let mut semantic = children.drain(..).enumerate().peekable();
+                let mut attached = attached.drain(..).peekable();
+                self.nodes.add(std::iter::from_fn(|| {
+                    let next = semantic.peek().map(|child| child.0);
+                    let after = attached.next_if(|after| next.is_none_or(|next| after.0 < next));
+                    after.or_else(|| semantic.next()).map(|(_, node)| node)
+                }))
+            };
+            let mut parent = Subtree {
                 symbol,
-                children,
+                children: places,
                 start_byte,
                 end_byte,
                 start_point,
@@ -2153,46 +2062,18 @@ impl Parser {
                 field_id: None,
                 promoted_from: None,
                 reuse: None,
-            }
+            };
+            Self::include_child_bounds(&mut parent, self.nodes.children(places));
+            parent
         };
-
-        // Attachments recorded after the last semantic child start at or
-        // beyond that child's end, so they lie outside this production's
-        // own span. They belong to the enclosing node in encounter order,
-        // exactly as an extra between the last value and a closing
-        // delimiter is a sibling of that value in tree-sitter. Keeping
-        // them here would stretch `end_byte`/`end_point` over bytes this
-        // node does not own, corrupting capture text and range math
-        // (#1463). Attachments inside the production stay as children.
-        if attachments.last().is_some_and(|after| !after.is_empty()) {
-            pending = attachments.pop().unwrap_or_default();
-        }
-        // Attachments still listed here become children. Each is a leaf.
-        let attached: usize = attachments.iter().map(Vec::len).sum();
-        nodes += attached as u32;
-        // A hidden unary rule promoted a retained container: the outer
-        // attachment list trails that container, so it keeps propagating
-        // instead of extending the promoted node. Only a node built by
-        // this production owns its own ordered child slots.
-        if !elide_unary && !parent.children.is_empty() {
-            if attached > 0 {
-                let semantic = std::mem::take(&mut parent.children);
-                parent.children.reserve_exact(semantic.len() + attached);
-                for (slot, child) in semantic.into_iter().enumerate() {
-                    parent.children.push(child);
-                    if let Some(after) = attachments.get_mut(slot) {
-                        parent.children.append(after);
-                    }
-                }
-            }
-            Self::include_child_bounds(&mut parent);
-        }
+        self.reduced = children;
+        self.attached = attached;
         if settled.is_some() {
             // An empty child does not show what came before the text.
             let first = if elide_unary {
                 parent.reuse.as_deref()
             } else {
-                let mut children = parent.children.iter();
+                let mut children = self.nodes.children(parent.children).iter();
                 children
                     .find(|child| child.end_byte > child.start_byte)
                     .and_then(|child| child.reuse.as_deref())
@@ -2237,8 +2118,8 @@ impl Parser {
 
     /// Extend a retained container around its actual ordered attachments.
     /// This never changes any child's lexical range or semantic field.
-    fn include_child_bounds(node: &mut Subtree) {
-        for child in &node.children {
+    fn include_child_bounds(node: &mut Subtree, children: &[Subtree]) {
+        for child in children {
             if child.start_byte < node.start_byte {
                 node.start_byte = child.start_byte;
                 node.start_point = child.start_point;
@@ -2253,10 +2134,10 @@ impl Parser {
     /// Give the children the fields of their slots. Returns how many hidden
     /// nodes that restored.
     fn assign_field_ids_for_production(
-        &self,
         language: &TSLanguage,
         production_index: u16,
         children: &mut [Subtree],
+        nodes: &mut Nodes,
     ) -> u32 {
         if children.is_empty()
             || language.field_count == 0
@@ -2303,7 +2184,7 @@ impl Parser {
                 // The field belongs to the hidden rule. Its only child may
                 // have a field of its own, which has to stay.
                 if child.field_id.is_some_and(|own| own != field_id) {
-                    restored += u32::from(child.restore_hidden());
+                    restored += u32::from(child.restore_hidden(nodes));
                 }
                 child.field_id = Some(field_id);
                 // This slot may have a second field, which is not the child's.
@@ -2388,6 +2269,23 @@ impl Token {
             ..Self::internal(eof_symbol, length, false)
         }
     }
+}
+
+/// The value that a compressed row of (column, value) pairs has for `column`.
+/// The first one counts if there are several.
+fn small_entry(row: &[u16], column: u16) -> Option<u16> {
+    let (pairs, _) = row.as_chunks::<2>();
+    // Generated rows are sorted, but nothing in the format says so.
+    if let Ok(mut at) = pairs.binary_search_by_key(&column, |pair| pair[0]) {
+        while let Some(before) = at.checked_sub(1)
+            && pairs.get(before).is_some_and(|pair| pair[0] == column)
+        {
+            at = before;
+        }
+        return pairs.get(at).map(|pair| pair[1]);
+    }
+    let found = pairs.iter().find(|pair| pair[0] == column);
+    found.map(|pair| pair[1])
 }
 
 /// Parse action
@@ -3432,7 +3330,7 @@ mod tests {
         let mut children = vec![
             Subtree {
                 symbol: 1,
-                children: vec![],
+                children: Children::NONE,
                 start_byte: 0,
                 end_byte: 1,
                 start_point: Point { row: 0, column: 0 },
@@ -3447,7 +3345,7 @@ mod tests {
             },
             Subtree {
                 symbol: 1,
-                children: vec![],
+                children: Children::NONE,
                 start_byte: 1,
                 end_byte: 2,
                 start_point: Point { row: 0, column: 1 },
@@ -3462,7 +3360,7 @@ mod tests {
             },
         ];
 
-        Parser::new().assign_field_ids_for_production(&language, 1, &mut children);
+        Parser::assign_field_ids_for_production(&language, 1, &mut children, &mut Nodes::default());
         assert_eq!(children[0].field_id, Some(1));
         assert_eq!(children[1].field_id, Some(2));
     }
@@ -3510,7 +3408,7 @@ mod tests {
         };
         let mut children = vec![Subtree {
             symbol: 1,
-            children: vec![],
+            children: Children::NONE,
             start_byte: 0,
             end_byte: 1,
             start_point: Point { row: 0, column: 0 },
@@ -3524,7 +3422,8 @@ mod tests {
             reuse: None,
         }];
 
-        Parser::new().assign_field_ids_for_production(&language, 0, &mut children);
+        let mut nodes = Nodes::default();
+        Parser::assign_field_ids_for_production(&language, 0, &mut children, &mut nodes);
         assert_eq!(children[0].field_id, Some(1));
 
         // The only child of a hidden rule keeps the field it has there.
@@ -3532,11 +3431,12 @@ mod tests {
         inner.field_id = Some(0);
         inner.promoted_from = Some(7);
         let mut children = [inner];
-        let restored = Parser::new().assign_field_ids_for_production(&language, 0, &mut children);
+        let restored =
+            Parser::assign_field_ids_for_production(&language, 0, &mut children, &mut nodes);
         let [hidden] = &children;
         assert_eq!((restored, hidden.symbol, hidden.field_id), (1, 7, Some(1)));
         assert_eq!((hidden.start_byte, hidden.end_byte), (0, 1));
-        let [inner] = hidden.children.as_slice() else {
+        let [inner] = nodes.children(hidden.children) else {
             panic!("one child expected");
         };
         assert_eq!((inner.symbol, inner.field_id), (1, Some(0)));

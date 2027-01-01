@@ -21,7 +21,7 @@
 
 use super::helpers::subtree_to_node_with;
 use super::timeout::ParseTimeout;
-use super::types::{ParsedNode, StackEntry, Subtree};
+use super::types::{Children, Nodes, ParsedNode, Pending, StackEntry, Subtree};
 use super::{Parser, Point, TSLanguage, TSStateId, TSSymbol};
 use crate::lex::native_callback::LexContext;
 use std::num::NonZeroU16;
@@ -279,7 +279,7 @@ enum Step {
 pub(super) struct Found {
     pub(super) node: Subtree,
     /// Extras between the node and the parser's next position.
-    pub(super) pending: Vec<Subtree>,
+    pub(super) pending: Pending,
     pub(super) state: TSStateId,
     pub(super) position: usize,
     pub(super) point: Point,
@@ -395,7 +395,7 @@ impl<'a> Cursor<'a> {
     fn keep(&mut self, node: &ParsedNode, reuse: &NodeReuse) -> Option<Found> {
         let resume = node.end_byte.saturating_add(reuse.gap as usize);
         // The extras skipped before this node was completed follow it.
-        let mut pending = Vec::new();
+        let mut pending = Pending::new();
         let mut end = node.end_byte;
         for extra in self.ahead.iter().rev().skip(1) {
             if end == resume {
@@ -444,7 +444,7 @@ impl<'a> Cursor<'a> {
     fn placed(&self, node: &ParsedNode) -> Subtree {
         let mut placed = Subtree {
             symbol: node.symbol,
-            children: Vec::new(),
+            children: Children::NONE,
             start_byte: node.start_byte,
             end_byte: node.end_byte,
             start_point: node.start_point,
@@ -634,7 +634,7 @@ impl Parser {
         if whole.clean && !timeout.expired() && !self.cancelled() {
             if change.is_empty() {
                 let reused_nodes = root.reuse.as_ref().map_or(0, |r| r.nodes as usize);
-                self.discard_stack_iteratively();
+                self.stack.clear();
                 self.lexer = None;
                 let result = super::ParseResult {
                     root: Some(root),
@@ -645,7 +645,7 @@ impl Parser {
             if same_lead {
                 match self.reparse_piece(language, source, root, &change, &timeout) {
                     Ok((mut root, summary)) => {
-                        self.discard_stack_iteratively();
+                        self.stack.clear();
                         self.mark_whole(&mut root, language, context, true, whole.lead);
                         let result = super::ParseResult {
                             root: Some(root),
@@ -709,8 +709,8 @@ impl Parser {
                     path: path.collect(),
                 };
                 match self.try_piece(language, source, &root, &piece, change, timeout) {
-                    Ok((entry, steps, kept)) => {
-                        found = Some((piece.path, entry, steps, kept));
+                    Ok((entry, nodes, steps, kept)) => {
+                        found = Some((piece.path, entry, nodes, steps, kept));
                         break;
                     }
                     Err(reached) => {
@@ -723,13 +723,14 @@ impl Parser {
             depth = depth.saturating_sub(stride);
             stride *= 2;
         }
-        let Some((path, entry, steps, kept_nodes)) = found else {
+        let Some((path, entry, mut nodes, steps, kept_nodes)) = found else {
             return Err(Box::new(root));
         };
         let Some(piece) = entry.subtree else {
             return Err(Box::new(root));
         };
-        replace_piece(root, &path, piece, &steps, kept_nodes, change, language)
+        let new = (piece, &mut nodes);
+        replace_piece(root, &path, new, &steps, kept_nodes, change, language)
     }
 
     /// Parse one piece. On failure, returns the position it reached.
@@ -741,9 +742,9 @@ impl Parser {
         piece: &Piece<'_>,
         change: &Change,
         timeout: &ParseTimeout,
-    ) -> Result<(StackEntry, Vec<Step>, usize), usize> {
+    ) -> Result<(StackEntry, Nodes, Vec<Step>, usize), usize> {
         let old_resume = piece.node.end_byte.saturating_add(piece.reuse.gap as usize);
-        self.discard_stack_iteratively();
+        self.stack.clear();
         self.stack.push(StackEntry::base(
             piece.reuse.before,
             piece.node.start_byte,
@@ -763,10 +764,8 @@ impl Parser {
             return Err(run.reached);
         };
         if fits(root, piece, &entry, change) {
-            Ok((entry, cursor.steps, cursor.kept_nodes))
+            Ok((entry, run.nodes, cursor.steps, cursor.kept_nodes))
         } else {
-            // The rejected node can be deep, so let the parser release it.
-            self.stack.push(entry);
             Err(run.reached)
         }
     }
@@ -837,7 +836,7 @@ fn forget(root: &mut ParsedNode) {
 fn replace_piece(
     mut root: ParsedNode,
     path: &[usize],
-    piece: Subtree,
+    (piece, nodes): (Subtree, &mut Nodes),
     steps: &[Step],
     kept_nodes: usize,
     change: &Change,
@@ -888,7 +887,7 @@ fn replace_piece(
     let own = old.reuse.as_ref().map(|r| (r.field_id, r.display_alias));
     let (field_id, display_alias) = (old.field_id, old.display_alias);
     let mut kept = replay(old, steps, change);
-    let mut node = subtree_to_node_with(piece, Some(language as *const _), &mut kept);
+    let mut node = subtree_to_node_with(piece, nodes, Some(language as *const _), &mut kept);
     if let Some((own_field, own_alias)) = own {
         if field_id != own_field {
             node.field_id = field_id;

@@ -155,6 +155,9 @@ pub(crate) enum StateError {
     Unsupported,
 }
 
+/// One flag per slot. Most languages have few slots.
+pub(crate) type Slots = smallvec::SmallVec<[bool; 32]>;
+
 /// One scanner instance of a generated language.
 #[derive(Debug)]
 pub(crate) struct LanguageScanner<'a> {
@@ -207,7 +210,7 @@ impl<'a> LanguageScanner<'a> {
     ) -> Option<ScannedToken> {
         let scan = self.language.external_scanner.scan?;
         // Native result symbols start at one, so slot zero is reserved.
-        let mut native_valid = Vec::with_capacity(valid.len() + 1);
+        let mut native_valid = Slots::with_capacity(valid.len() + 1);
         native_valid.push(false);
         native_valid.extend_from_slice(valid);
         let mut cursor = ScanCursor::new(input, position.min(input.len()), self.line);
@@ -276,7 +279,7 @@ impl<'a> LanguageScanner<'a> {
 
     /// Slots that the parser can use in a state. Up to 16 slots, the lex
     /// mode is their mask. With more, the language has a row for each state.
-    pub(crate) fn valid_slots(&self, state: u16, external_lex_state: u16) -> Vec<bool> {
+    pub(crate) fn valid_slots(&self, state: u16, external_lex_state: u16) -> Slots {
         let count = self.language.external_token_count as usize;
         if count <= u16::BITS as usize {
             return (0..count)
@@ -288,7 +291,7 @@ impl<'a> LanguageScanner<'a> {
             || rows.is_null()
             || u32::from(state) >= self.language.state_count
         {
-            return vec![false; count];
+            return Slots::from_elem(false, count);
         }
         // SAFETY: the table has `count` entries for each of the
         // `state_count` states, and `state` is one of them.

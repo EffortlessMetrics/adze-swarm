@@ -566,3 +566,13 @@ fn test_selected_empty_reduction_is_not_an_elided_present_reduction() {
         assert_eq!(result.root.unwrap().symbol, expected.5);
     }
 }
+
+/// A node of symbol 2 at 1..2 and one of symbol 1 at 0..3.
+#[cfg(feature = "pure-rust")]
+pub(crate) fn two_subtrees() -> (super::Subtree, super::Subtree) {
+    let node = |symbol, bytes| super::Subtree {
+        is_error: false,
+        ..super::recovery::error_node(symbol, bytes, Point::default()..Point::default())
+    };
+    (node(2, 1..2), node(1, 0..3))
+}

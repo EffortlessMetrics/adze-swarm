@@ -65,7 +65,7 @@ pub(crate) struct SourceNodes<'a> {
 impl<'a> SourceNodes<'a> {
     /// Take rows in any order. `children` holds the row numbers that
     /// [`SourceNode::with_children`] refers to.
-    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    #[cfg(feature = "pure-rust")]
     pub(crate) fn from_rows(
         root: usize,
         nodes: Vec<SourceNode>,
@@ -81,11 +81,14 @@ impl<'a> SourceNodes<'a> {
     }
 
     /// Copy a tree in preorder. `describe` returns a node and its children.
-    pub(crate) fn collect<'n, T>(
-        root: &'n T,
+    fn collect<T, I>(
+        root: T,
         field_names: Vec<&'a str>,
-        mut describe: impl FnMut(&'n T) -> (SourceNode, &'n [T]),
-    ) -> Self {
+        mut describe: impl FnMut(T) -> (SourceNode, I),
+    ) -> Self
+    where
+        I: DoubleEndedIterator<Item = T> + ExactSizeIterator,
+    {
         let mut nodes = Vec::new();
         let mut children: Vec<usize> = Vec::new();
         let mut pending = vec![(root, None::<usize>)];
@@ -96,16 +99,14 @@ impl<'a> SourceNodes<'a> {
             let (row, below) = describe(node);
             // Reserve the parent's slots together. Each child fills in its
             // own row on arrival, after all preceding subtrees.
-            let first = children.len();
-            let slots = first..first + below.len();
+            let slots = children.len()..children.len() + below.len();
             children.resize(slots.end, 0);
-            nodes.push(row.with_children(slots));
+            nodes.push(row.with_children(slots.clone()));
             pending.extend(
                 below
-                    .iter()
-                    .enumerate()
+                    .zip(slots)
                     .rev()
-                    .map(|(index, child)| (child, Some(first + index))),
+                    .map(|(child, slot)| (child, Some(slot))),
             );
         }
         Self {
@@ -114,6 +115,21 @@ impl<'a> SourceNodes<'a> {
             children,
             field_names,
         }
+    }
+
+    /// Leave out rows that are not below the root. The LR engine keeps the
+    /// nodes that it gives up.
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn without_spares(self) -> Self {
+        let children = self.nodes.iter().map(|node| node.child_slots().len());
+        if children.sum::<usize>() + 1 == self.nodes.len() {
+            return self;
+        }
+        Self::collect(self.root, self.field_names.clone(), |row| {
+            let node = self.nodes.get(row).cloned();
+            let node = node.unwrap_or_else(|| SourceNode::new(SymbolId(0), 0..0, true));
+            (node, self.children(row).iter().copied())
+        })
     }
 
     pub(crate) fn from_parse_node(root: &'a ParseNode) -> Self {
@@ -134,7 +150,7 @@ impl<'a> SourceNodes<'a> {
                     field_names.len() as u32 - 1
                 })
             });
-            (row, &node.children)
+            (row, node.children.iter())
         });
         tree.field_names = field_names;
         tree

@@ -8,6 +8,7 @@
 #[cfg(feature = "glr")]
 use super::Lexer;
 use super::helpers::{advance_point, append_sentinel};
+use super::types::Children;
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 use crate::lex::native_callback::Adjacency;
 use adze_glr_core::driver::{FREE_WORDS, after_lone_quote, free_text_sample};
@@ -1227,7 +1228,7 @@ impl Parser {
                 0,
                 Subtree {
                     is_missing: false,
-                    children,
+                    children: self.nodes.add(children),
                     ..node
                 },
             );
@@ -1270,7 +1271,7 @@ pub(super) fn error_node(
 ) -> Subtree {
     Subtree {
         symbol,
-        children: Vec::new(),
+        children: Children::NONE,
         start_byte: bytes.start,
         end_byte: bytes.end,
         start_point: points.start,
