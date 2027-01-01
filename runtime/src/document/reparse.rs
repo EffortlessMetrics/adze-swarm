@@ -171,7 +171,7 @@ fn engine_edits(old: &str, new: &str, kept: &[Kept]) -> Vec<TSInputEdit> {
     let mut start = TSPoint { row: 0, column: 0 };
     let end = (old.len(), new.len(), 0);
     for (old_end, new_end, size) in kept.iter().filter_map(whole).chain([end]) {
-        let old_point = advance(start, &old[old_start..old_end]);
+        let old_point = advance(start, text(old, old_start, old_end));
         if (old_start, new_start) != (old_end, new_end) {
             edits.push(TSInputEdit {
                 start_byte: old_start as u32,
@@ -179,14 +179,18 @@ fn engine_edits(old: &str, new: &str, kept: &[Kept]) -> Vec<TSInputEdit> {
                 new_end_byte: (old_start + new_end - new_start) as u32,
                 start_point: start,
                 old_end_point: old_point,
-                new_end_point: advance(start, &new[new_start..new_end]),
+                new_end_point: advance(start, text(new, new_start, new_end)),
             });
         }
-        start = advance(old_point, &old[old_end..old_end + size]);
+        start = advance(old_point, text(old, old_end, old_end + size));
         (old_start, new_start) = (old_end + size, new_end + size);
     }
     edits.reverse();
     edits
+}
+
+fn text(source: &str, start: usize, end: usize) -> &str {
+    source.get(start..end).unwrap_or_default()
 }
 
 /// The point behind a text that starts at `point`.

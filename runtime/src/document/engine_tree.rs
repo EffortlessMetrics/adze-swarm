@@ -429,12 +429,19 @@ impl EngineTree {
                 });
                 pending.push((child, NonZeroUsize::new(edges.len())));
             }
-            pending[base..].reverse();
+            if let Some(children) = pending.get_mut(base..) {
+                children.reverse();
+            }
             nodes.push(self.record(node, EdgeRange::new(first, edges.len() - first)));
         }
         for edge in edges.iter().rev() {
             let (parent, child) = (edge.parent_id.as_usize(), edge.child_id.as_usize());
-            links[parent].subtree_end = links[parent].subtree_end.max(links[child].subtree_end);
+            let Some(end) = links.get(child).map(|link| link.subtree_end) else {
+                continue;
+            };
+            if let Some(parent) = links.get_mut(parent) {
+                parent.subtree_end = parent.subtree_end.max(end);
+            }
         }
         nodes.shrink_to_fit();
         edges.shrink_to_fit();
@@ -461,6 +468,7 @@ impl EngineTree {
             let name = language.symbol_name(self.symbols.facts(*symbol).id);
             diagnostic_symbol_name(name.unwrap_or_default().to_owned())
         };
+        let text = |start: usize, end: usize| source.get(start..end).unwrap_or_default();
         let describe = |mistake: view::Mistake<'_>| {
             let start = source.floor_char_boundary(mistake.start);
             let mut expected: Vec<_> = mistake.expected.iter().map(name).collect();
@@ -471,9 +479,15 @@ impl EngineTree {
                 found => {
                     let end = match found {
                         Found::Token(_) => source.ceil_char_boundary(mistake.end),
-                        _ => start + source[start..].chars().next().map_or(0, char::len_utf8),
+                        _ => {
+                            start
+                                + text(start, source.len())
+                                    .chars()
+                                    .next()
+                                    .map_or(0, char::len_utf8)
+                        }
                     };
-                    let text = Some(&source[start..end]).filter(|text| !text.is_empty());
+                    let text = Some(text(start, end)).filter(|text| !text.is_empty());
                     let name = || match found {
                         Found::Token(symbol) => name(&symbol),
                         _ => String::new(),

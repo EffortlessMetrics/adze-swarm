@@ -2372,10 +2372,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's direct selected-tree record.
     pub fn record(&self) -> &'doc NodeRecord {
-        self.document
-            .syntax()
-            .node_record(self.node_id())
-            .expect("AdzeNode ids are created only from indexed document records")
+        recorded(self.document.syntax().node_record(self.node_id()))
     }
 
     /// Return this node's parent id, if it is not the root.
@@ -2612,6 +2609,11 @@ impl<'doc> AdzeNode<'doc> {
     }
 }
 
+/// The record of something that a handle points to.
+fn recorded<T>(record: Option<T>) -> T {
+    record.expect("handles point only to what their document has")
+}
+
 /// Borrowed parent-to-child CST edge view.
 ///
 /// Field labels belong to edges, not globally to child nodes. `AdzeEdge`
@@ -2629,8 +2631,7 @@ impl<'doc> AdzeEdge<'doc> {
         let view = self.document.view();
         match self.edge {
             EdgeRef::Row(record) => record,
-            edge => (view.table().parent_edge_record(view.id(edge.child())))
-                .expect("the child of an edge has a record of that edge"),
+            edge => recorded(view.table().parent_edge_record(view.id(edge.child()))),
         }
     }
 

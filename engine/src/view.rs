@@ -426,7 +426,7 @@ impl<'t> Node<'t> {
     #[must_use]
     pub fn path(self, shape: Shape) -> Cursor<'t> {
         let root = self.tree.root();
-        let mut path = vec![Step::new(root, 0, 0)];
+        let mut path = Vec::new();
         let mut resume = Level::new(root, 0);
         let mut looked = 0;
         // A node has all nodes below it in its range. Two neighbours can both
@@ -444,7 +444,11 @@ impl<'t> Node<'t> {
                         // The names depend on the shape.
                         path.push(Step::new(child, index.0, index.1));
                         self.tree.searched.fetch_add(looked, Relaxed);
-                        return Cursor { shape, path };
+                        return Cursor {
+                            shape,
+                            start: root,
+                            path,
+                        };
                     }
                     Some(child) if child.end().bytes >= self.end().bytes && !child.is_token() => {
                         break Some(Step::new(child, index.0, index.1));
@@ -458,19 +462,21 @@ impl<'t> Node<'t> {
                 path.push(step);
             } else {
                 let Some(step) = path.pop() else { break };
-                let Some(parent) = path.last() else { break };
-                let is_root = path.len() == 1;
-                let label = if is_root { 0 } else { parent.node.label(shape) };
-                resume = Level::new(parent.node, label);
+                let (parent, label) = match path.last() {
+                    Some(parent) => (parent.node, parent.node.label(shape)),
+                    None => (root, 0),
+                };
+                resume = Level::new(parent, label);
                 // Steps lead back only for nodes without text.
                 while resume.next().is_some_and(|child| child != step.node) {}
             }
         }
-        path.truncate(1);
-        if path.is_empty() {
-            path.push(Step::new(root, 0, 0));
+        path.clear();
+        Cursor {
+            shape,
+            start: root,
+            path,
         }
-        Cursor { shape, path }
     }
 
     /// The field that the children take over if they stand in for this node.
@@ -509,7 +515,8 @@ impl<'t> Node<'t> {
     pub fn walk(self, shape: Shape) -> Cursor<'t> {
         Cursor {
             shape,
-            path: vec![Step::new(self, 0, 0)],
+            start: self,
+            path: Vec::new(),
         }
     }
 }
@@ -653,7 +660,8 @@ impl<'t> Step<'t> {
 #[derive(Clone, Debug)]
 pub struct Cursor<'t> {
     shape: Shape,
-    /// Also has the nodes that the shape leaves out. Never empty.
+    start: Node<'t>,
+    /// The steps below the start, also the ones that the shape leaves out.
     path: Vec<Step<'t>>,
 }
 
@@ -661,31 +669,38 @@ impl<'t> Cursor<'t> {
     /// The current node.
     #[must_use]
     pub fn node(&self) -> Node<'t> {
-        self.path[self.path.len() - 1].node
+        self.path.last().map_or(self.start, |step| step.node)
     }
 
     /// The node where the cursor started.
     #[must_use]
     pub fn start(&self) -> Node<'t> {
-        self.path[0].node
+        self.start
+    }
+
+    /// The node at this height. The start is at height 0.
+    fn at(&self, height: usize) -> Node<'t> {
+        (height.checked_sub(1))
+            .and_then(|index| self.path.get(index))
+            .map_or(self.start, |step| step.node)
     }
 
     /// Whether this is the node where the cursor started.
     #[must_use]
     pub fn is_at_start(&self) -> bool {
-        self.path.len() == 1
+        self.path.is_empty()
     }
 
     /// Start again at another node.
     pub fn reset(&mut self, node: Node<'t>) {
         self.path.clear();
-        self.path.push(Step::new(node, 0, 0));
+        self.start = node;
     }
 
     /// The children of the step at this height. The start of the cursor never
     /// passes its field on, because it is the parent of what it shows.
     fn level(&self, height: usize) -> Level<'t> {
-        let node = self.path[height].node;
+        let node = self.at(height);
         let outer = if height == 0 {
             0
         } else {
@@ -697,14 +712,14 @@ impl<'t> Cursor<'t> {
     /// Whether the children of the step at this height stand in its place.
     fn opens(&self, height: usize) -> bool {
         height > 0 && {
-            let node = self.path[height].node;
+            let node = self.at(height);
             self.shape.opens(*node.place, node.alias)
         }
     }
 
     /// The height of the shown node around the current one.
     fn parent_height(&self) -> Option<usize> {
-        let mut height = (self.path.len() - 1).checked_sub(1)?;
+        let mut height = self.path.len().checked_sub(1)?;
         while self.opens(height) {
             height -= 1;
         }
@@ -713,7 +728,7 @@ impl<'t> Cursor<'t> {
 
     /// Go to the first or last child, whether shown or not.
     fn enter(&mut self, last: bool) -> bool {
-        let mut level = self.level(self.path.len() - 1);
+        let mut level = self.level(self.path.len());
         let mut step = None;
         loop {
             let (index, structural) = (level.index, level.structural);
@@ -730,10 +745,10 @@ impl<'t> Cursor<'t> {
     /// Go to the node beside the current one, whether shown or not. It can be
     /// in another list, but is also below the step at the height `base`.
     fn pass(&mut self, base: usize, back: bool) -> bool {
-        while self.path.len() > base + 1 {
-            let height = self.path.len() - 1;
-            let step = self.path[height];
-            let mut level = self.level(height - 1);
+        while self.path.len() > base
+            && let Some(step) = self.path.pop()
+        {
+            let mut level = self.level(self.path.len());
             let mut beside = None;
             if back {
                 while level.index < step.index {
@@ -748,7 +763,6 @@ impl<'t> Cursor<'t> {
                 let (index, structural) = (level.index, level.structural);
                 beside = (level.next()).map(|node| Step::new(node, index, structural));
             }
-            self.path.pop();
             if let Some(beside) = beside {
                 self.path.push(beside);
                 return true;
@@ -762,7 +776,7 @@ impl<'t> Cursor<'t> {
         loop {
             let found = if self.shape.drops(*self.node().place) {
                 self.pass(base, back)
-            } else if self.opens(self.path.len() - 1) {
+            } else if self.opens(self.path.len()) {
                 self.enter(back)
             } else {
                 return true;
@@ -774,10 +788,10 @@ impl<'t> Cursor<'t> {
     }
 
     fn goto_child(&mut self, last: bool) -> bool {
-        let base = self.path.len() - 1;
+        let base = self.path.len();
         let found = self.enter(last) && self.settle(base, last);
         if !found {
-            self.path.truncate(base + 1);
+            self.path.truncate(base);
         }
         found
     }
@@ -786,10 +800,10 @@ impl<'t> Cursor<'t> {
         let Some(base) = self.parent_height() else {
             return false;
         };
-        let here = self.path[base + 1..].to_vec();
+        let here: Vec<_> = self.path.iter().skip(base).copied().collect();
         let found = self.pass(base, back) && self.settle(base, back);
         if !found {
-            self.path.truncate(base + 1);
+            self.path.truncate(base);
             self.path.extend(here);
         }
         found
@@ -833,8 +847,7 @@ impl<'t> Cursor<'t> {
     /// Go to the parent, if the cursor did not start here.
     pub fn goto_parent(&mut self) -> bool {
         let height = self.parent_height();
-        self.path
-            .truncate(height.map_or(self.path.len(), |height| height + 1));
+        self.path.truncate(height.unwrap_or(self.path.len()));
         height.is_some()
     }
 }

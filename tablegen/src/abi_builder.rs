@@ -311,7 +311,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         symbol_name_ptrs.extend(
             (self.engine.iter()).map(|engine| quote! { SyncPtr::new(#engine.cast::<u8>()) }),
         );
-        let symbol_name_ptr_count = symbol_name_ptrs.len();
+        let engine_ptr_count = self.engine.as_ref().map(|_| quote! { + 1 });
         let (field_names, field_name_ptrs) = self.generate_field_names();
         let symbol_metadata = self.generate_symbol_metadata()?;
         let native = self.generate_parse_actions(!export_symbol)?;
@@ -368,7 +368,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             #(#symbol_names)*
 
             // Symbol name pointers array
-            const SYMBOL_NAME_PTRS_LEN: usize = #symbol_name_ptr_count;
+            const SYMBOL_NAME_PTRS_LEN: usize = #symbol_count as usize #engine_ptr_count;
             static SYMBOL_NAME_PTRS: [SyncPtr; SYMBOL_NAME_PTRS_LEN] = [
                 #(#symbol_name_ptrs),*
             ];

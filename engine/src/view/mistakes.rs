@@ -49,8 +49,10 @@ struct Stack {
 
 impl Stack {
     fn top(&self, base: &[Entry<'_>]) -> Option<TSStateId> {
-        (self.own.last().copied())
-            .or_else(|| base.get(self.shared.checked_sub(1)?).map(|entry| entry.state))
+        (self.own.last().copied()).or_else(|| {
+            base.get(self.shared.checked_sub(1)?)
+                .map(|entry| entry.state)
+        })
     }
 
     fn pop(&mut self, count: usize) {
@@ -64,6 +66,8 @@ impl Stack {
 #[derive(Clone, Copy)]
 struct Entry<'t> {
     state: TSStateId,
+    /// The symbol that led to it.
+    symbol: TSSymbol,
     /// The node whose end led to it.
     node: Option<Node<'t>>,
     /// Whether the node goes on with the repetition that led to this state.
@@ -97,6 +101,7 @@ impl Tree {
         let mut found = Vec::new();
         let mut stack = vec![Entry {
             state: START,
+            symbol: SYM_END,
             node: None,
             goes_on: false,
         }];
@@ -161,7 +166,7 @@ fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
     // be anywhere, since a repetition is balanced in the end.
     let is_repetition =
         u32::from(symbol) >= language.token_count() && !language.metadata(symbol).visible;
-    if is_repetition && top.node.is_some_and(|before| before.symbol() == symbol) {
+    if is_repetition && top.symbol == symbol {
         top.node = Some(node);
         top.goes_on = true;
         return;
@@ -169,6 +174,7 @@ fn push<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) {
     let state = language.next_state(top.state, symbol);
     stack.push(Entry {
         state,
+        symbol,
         node: Some(node),
         goes_on: false,
     });
@@ -207,7 +213,7 @@ fn reopen<'t>(language: Lang, stack: &mut Vec<Entry<'t>>) -> Vec<Entry<'t>> {
 fn describe<'t>(language: Lang, stack: &mut Vec<Entry<'t>>, node: Node<'t>) -> Mistake<'t> {
     let height = stack.len();
     let gone = reopen(language, stack);
-    let base = &stack[..];
+    let base = stack.as_slice();
     let mut readings = vec![Stack {
         shared: base.len(),
         own: Vec::new(),
