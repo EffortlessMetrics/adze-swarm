@@ -6,7 +6,6 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
-use crate::document::engine_tree::ERROR_ID;
 use crate::document::{AdzeDocument, DocumentPoint, Ids, NodeRef, TreeView};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
@@ -20,8 +19,7 @@ use std::sync::Arc;
 
 mod generated;
 mod tree_cursor_nav;
-
-pub use tree_cursor_nav::TreeCursor;
+use tree_cursor_nav::Walk;
 
 /// A position in a document, identified by row and column.
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -203,9 +201,6 @@ impl Language {
 
     /// Get the node kind name for the given numeric symbol id.
     pub fn node_kind_for_id(&self, id: u16) -> Option<&str> {
-        if id == ERROR_ID.0 {
-            return Some("ERROR");
-        }
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.name.as_str())
     }
@@ -215,9 +210,6 @@ impl Language {
     /// Returns `0` when no matching symbol exists, matching Tree-sitter's
     /// sentinel convention.
     pub fn id_for_node_kind(&self, kind: &str, named: bool) -> u16 {
-        if kind == "ERROR" {
-            return ERROR_ID.0;
-        }
         self.table
             .symbol_metadata
             .iter()
@@ -230,14 +222,14 @@ impl Language {
     pub fn node_kind_is_named(&self, id: u16) -> bool {
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.is_named)
-            .unwrap_or(id == ERROR_ID.0)
+            .unwrap_or(false)
     }
 
     /// Check whether the given node kind id is visible.
     pub fn node_kind_is_visible(&self, id: u16) -> bool {
         self.symbol_metadata_for_id(id)
             .map(|metadata| metadata.is_visible)
-            .unwrap_or(id == ERROR_ID.0)
+            .unwrap_or(false)
     }
 
     /// Check whether the given node kind id is a supertype.
@@ -829,6 +821,112 @@ impl<'a> Node<'a> {
     /// Get the text content of this node as a string.
     pub fn text(&self, source: &[u8]) -> String {
         self.utf8_text(source).unwrap_or("").to_string()
+    }
+}
+
+/// A cursor for walking a syntax tree without allocating child vectors.
+#[derive(Debug, Clone)]
+pub struct TreeCursor<'a> {
+    walk: Walk<'a>,
+}
+
+impl<'a> TreeCursor<'a> {
+    fn new(tree: &'a Tree, place: NodeRef<'a>) -> Self {
+        Self {
+            walk: Walk::new(tree, place),
+        }
+    }
+
+    /// Get the cursor's current node.
+    pub fn node(&self) -> Node<'a> {
+        Node::new(self.walk.tree(), self.walk.place())
+    }
+
+    /// Get the cursor depth relative to the node used to create it.
+    pub fn depth(&self) -> usize {
+        self.walk.depth()
+    }
+
+    /// Get the current node's preorder descendant index relative to the cursor root.
+    ///
+    /// Preorder flat ids are dense, so the index is the id offset from the
+    /// cursor root.
+    pub fn descendant_index(&self) -> usize {
+        self.walk.descendant_index()
+    }
+
+    /// Move to the node at the given preorder descendant index, if it exists.
+    pub fn goto_descendant(&mut self, descendant_index: usize) {
+        self.walk.goto_descendant(descendant_index);
+    }
+
+    /// Move to the first child of the current node.
+    pub fn goto_first_child(&mut self) -> bool {
+        self.walk.goto_first_child()
+    }
+
+    /// Move to the last child of the current node.
+    pub fn goto_last_child(&mut self) -> bool {
+        self.walk.goto_last_child()
+    }
+
+    /// Move to the first child that contains or starts after the given byte.
+    pub fn goto_first_child_for_byte(&mut self, byte: usize) -> Option<usize> {
+        self.goto_first_child_where(|child| child.end_byte() > byte)
+    }
+
+    /// Move to the first child that contains or starts after the given point.
+    pub fn goto_first_child_for_point(&mut self, point: Point) -> Option<usize> {
+        self.goto_first_child_where(|child| child.end_position() > point)
+    }
+
+    fn goto_first_child_where(&mut self, fits: impl Fn(&Node<'a>) -> bool) -> Option<usize> {
+        let index = self.node().children().position(|child| fits(&child))?;
+        let mut moved = self.goto_first_child();
+        for _ in 0..index {
+            moved = moved && self.goto_next_sibling();
+        }
+        moved.then_some(index)
+    }
+
+    /// Move to the next sibling of the current node.
+    pub fn goto_next_sibling(&mut self) -> bool {
+        self.walk.goto_next_sibling()
+    }
+
+    /// Move to the previous sibling of the current node.
+    pub fn goto_previous_sibling(&mut self) -> bool {
+        self.walk.goto_previous_sibling()
+    }
+
+    /// Move to the parent of the current node.
+    pub fn goto_parent(&mut self) -> bool {
+        self.walk.goto_parent()
+    }
+
+    /// Get the field name attached to the current node's parent edge.
+    pub fn field_name(&self) -> Option<&str> {
+        if self.depth() == 0 {
+            return None;
+        }
+        let (id, name) = self.walk.tree().view().field(self.walk.place());
+        id.and(name)
+    }
+
+    /// Get the nonzero Tree-sitter-style field id for the current parent edge.
+    pub fn field_id(&self) -> Option<FieldId> {
+        let field_name = self.field_name()?;
+        self.walk.tree().language().field_id_for_name(field_name)
+    }
+
+    /// Reset this cursor to the given node and clear parent traversal state.
+    pub fn reset(&mut self, node: Node<'a>) {
+        *self = Self::new(node.tree, node.place);
+    }
+
+    /// Reset this cursor to another cursor's node and parent traversal state.
+    pub fn reset_to(&mut self, cursor: &Self) {
+        self.walk.clone_from(&cursor.walk);
     }
 }
 

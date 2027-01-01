@@ -31,6 +31,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+#[cfg(feature = "pure-rust")]
 use crate::document::engine_tree::EngineLink;
 use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
@@ -244,10 +245,12 @@ const FOLLOWED: u8 = 16;
 
 /// Bit of [`TSRule::_pad`] in a parser that `adze-engine` runs. The pointer
 /// behind the last name in `symbol_names` leads to an [`EngineLink`].
+#[cfg(feature = "pure-rust")]
 const ENGINE: u8 = 32;
 
 impl TSLanguage {
     /// The language for `adze-engine`, if that runs this parser.
+    #[cfg(feature = "pure-rust")]
     pub(crate) fn engine(&self) -> Option<&'static EngineLink> {
         if !self.is_imported() || !self.has_rule_bit(0, ENGINE) {
             return None;
@@ -306,6 +309,7 @@ impl TSLanguage {
         self.has_rule_bit(0, FOLLOWED)
     }
 
+    #[cfg(any(feature = "pure-rust", feature = "glr"))]
     fn has_rule_bit(&self, rule: usize, bit: u8) -> bool {
         // SAFETY: a generated language has `rule_count` rules.
         !self.rules.is_null()

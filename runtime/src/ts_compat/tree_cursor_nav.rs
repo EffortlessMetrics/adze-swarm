@@ -1,6 +1,6 @@
-//! Walks a tree and knows the way back.
+//! Walks a tree and knows the way back, for the public cursor.
 
-use super::{FieldId, Node, Point, Tree};
+use super::Tree;
 use crate::document::{NodeId, NodeRef};
 use adze_engine::view::Cursor;
 
@@ -22,14 +22,14 @@ enum Position<'a> {
     Engine { cursor: Cursor<'a>, depth: usize },
 }
 
-/// A cursor for walking a syntax tree without allocating child vectors.
+/// The state of a cursor.
 #[derive(Debug, Clone)]
-pub struct TreeCursor<'a> {
+pub(super) struct Walk<'a> {
     tree: &'a Tree,
     at: Position<'a>,
 }
 
-impl<'a> TreeCursor<'a> {
+impl<'a> Walk<'a> {
     pub(super) fn new(tree: &'a Tree, place: NodeRef<'a>) -> Self {
         let at = match place {
             NodeRef::Row(current) => Position::Row {
@@ -44,20 +44,18 @@ impl<'a> TreeCursor<'a> {
         Self { tree, at }
     }
 
-    fn place(&self) -> NodeRef<'a> {
+    pub(super) fn tree(&self) -> &'a Tree {
+        self.tree
+    }
+
+    pub(super) fn place(&self) -> NodeRef<'a> {
         match &self.at {
             Position::Row { current, .. } => NodeRef::Row(*current),
             Position::Engine { cursor, .. } => NodeRef::Engine(cursor.node()),
         }
     }
 
-    /// Get the cursor's current node.
-    pub fn node(&self) -> Node<'a> {
-        Node::new(self.tree, self.place())
-    }
-
-    /// Get the cursor depth relative to the node used to create it.
-    pub fn depth(&self) -> usize {
+    pub(super) fn depth(&self) -> usize {
         match &self.at {
             Position::Row { parents, .. } => parents.len(),
             Position::Engine { depth, .. } => *depth,
@@ -73,16 +71,11 @@ impl<'a> TreeCursor<'a> {
         }
     }
 
-    /// Get the current node's preorder descendant index relative to the cursor root.
-    ///
-    /// Preorder flat ids are dense, so the index is the id offset from the
-    /// cursor root.
-    pub fn descendant_index(&self) -> usize {
+    pub(super) fn descendant_index(&self) -> usize {
         (self.tree.view().id(self.place()).as_usize()).saturating_sub(self.cursor_root().as_usize())
     }
 
-    /// Move to the node at the given preorder descendant index, if it exists.
-    pub fn goto_descendant(&mut self, descendant_index: usize) {
+    pub(super) fn goto_descendant(&mut self, descendant_index: usize) {
         let root = self.cursor_root();
         let table = self.tree.view().table();
         let Some(range) = table.subtree_range(root) else {
@@ -128,8 +121,7 @@ impl<'a> TreeCursor<'a> {
         true
     }
 
-    /// Move to the first child of the current node.
-    pub fn goto_first_child(&mut self) -> bool {
+    pub(super) fn goto_first_child(&mut self) -> bool {
         match &mut self.at {
             Position::Row { .. } => self.goto_row(0),
             Position::Engine { cursor, depth } => {
@@ -140,8 +132,7 @@ impl<'a> TreeCursor<'a> {
         }
     }
 
-    /// Move to the last child of the current node.
-    pub fn goto_last_child(&mut self) -> bool {
+    pub(super) fn goto_last_child(&mut self) -> bool {
         match &mut self.at {
             Position::Row { current, .. } => {
                 let count = self.tree.view().child_count(NodeRef::Row(*current));
@@ -155,32 +146,11 @@ impl<'a> TreeCursor<'a> {
         }
     }
 
-    /// Move to the first child that contains or starts after the given byte.
-    pub fn goto_first_child_for_byte(&mut self, byte: usize) -> Option<usize> {
-        self.goto_first_child_where(|child| child.end_byte() > byte)
-    }
-
-    /// Move to the first child that contains or starts after the given point.
-    pub fn goto_first_child_for_point(&mut self, point: Point) -> Option<usize> {
-        self.goto_first_child_where(|child| child.end_position() > point)
-    }
-
-    fn goto_first_child_where(&mut self, fits: impl Fn(&Node<'a>) -> bool) -> Option<usize> {
-        let index = self.node().children().position(|child| fits(&child))?;
-        let mut moved = self.goto_first_child();
-        for _ in 0..index {
-            moved = moved && self.goto_next_sibling();
-        }
-        moved.then_some(index)
-    }
-
-    /// Move to the next sibling of the current node.
-    pub fn goto_next_sibling(&mut self) -> bool {
+    pub(super) fn goto_next_sibling(&mut self) -> bool {
         self.goto_sibling(Cursor::goto_next_sibling, |index| index.checked_add(1))
     }
 
-    /// Move to the previous sibling of the current node.
-    pub fn goto_previous_sibling(&mut self) -> bool {
+    pub(super) fn goto_previous_sibling(&mut self) -> bool {
         self.goto_sibling(Cursor::goto_prev_sibling, |index| index.checked_sub(1))
     }
 
@@ -208,8 +178,7 @@ impl<'a> TreeCursor<'a> {
         }
     }
 
-    /// Move to the parent of the current node.
-    pub fn goto_parent(&mut self) -> bool {
+    pub(super) fn goto_parent(&mut self) -> bool {
         match &mut self.at {
             Position::Row { current, parents } => {
                 let Some(parent) = parents.pop() else {
@@ -224,31 +193,5 @@ impl<'a> TreeCursor<'a> {
                 found
             }
         }
-    }
-
-    /// Get the field name attached to the current node's parent edge.
-    pub fn field_name(&self) -> Option<&str> {
-        if self.depth() == 0 {
-            return None;
-        }
-        let (id, name) = self.tree.view().field(self.place());
-        id.and(name)
-    }
-
-    /// Get the nonzero Tree-sitter-style field id for the current parent edge.
-    pub fn field_id(&self) -> Option<FieldId> {
-        let field_name = self.field_name()?;
-        self.tree.language().field_id_for_name(field_name)
-    }
-
-    /// Reset this cursor to the given node and clear parent traversal state.
-    pub fn reset(&mut self, node: Node<'a>) {
-        *self = Self::new(node.tree, node.place);
-    }
-
-    /// Reset this cursor to another cursor's node and parent traversal state.
-    pub fn reset_to(&mut self, cursor: &Self) {
-        self.tree = cursor.tree;
-        self.at.clone_from(&cursor.at);
     }
 }

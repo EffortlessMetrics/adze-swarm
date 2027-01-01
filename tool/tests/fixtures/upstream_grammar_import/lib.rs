@@ -2024,17 +2024,19 @@ fn a_document_after_an_edit_equals_a_fresh_one() {
     );
 }
 
-/// The language knows the kind of each node, `ERROR` too.
+/// The language knows the kind of each node but `ERROR`.
 fn assert_named_by_language(tree: Tree) {
     let language = tree.language();
-    assert_eq!(language.node_kind_for_id(u16::MAX), Some("ERROR"));
-    assert_eq!(language.id_for_node_kind("ERROR", true), u16::MAX);
     let mut pending = vec![tree.root_node()];
     while let Some(node) = pending.pop() {
         let id = node.kind_id();
-        assert_eq!(language.node_kind_for_id(id), Some(node.kind()));
-        assert_eq!(language.node_kind_is_named(id), node.is_named());
-        assert!(language.node_kind_is_visible(id));
+        if node.is_error() {
+            assert_eq!((id, node.kind()), (u16::MAX, "ERROR"));
+        } else {
+            assert_eq!(language.node_kind_for_id(id), Some(node.kind()));
+            assert_eq!(language.node_kind_is_named(id), node.is_named());
+            assert!(language.node_kind_is_visible(id));
+        }
         pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
     }
 }
