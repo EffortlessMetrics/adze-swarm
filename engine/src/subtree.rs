@@ -57,8 +57,12 @@ pub mod flag {
     /// A part of a repetition that is fragile for no other reason. Its parse
     /// state is there, which C does not keep.
     pub const LIST: u16 = 1 << 14;
-    /// The parser shifted its first token while there were other versions, so
+    /// The parser shifted its first token while there were other versions, or
+    /// had just been, so
     /// what is fragile in it depends on the text before it.
+    ///
+    /// For a token: the lexer passed over an empty token of the external scanner
+    /// before it. Whether it does so depends on the mistakes before the token.
     pub const RIVAL: u16 = 1 << 15;
 }
 use flag::*;
@@ -392,8 +396,7 @@ impl Subtree {
         self
     }
 
-    /// Whether the parser shifted the first token while there were other
-    /// versions. For a token alone it does not matter.
+    /// See [`flag::RIVAL`].
     #[inline]
     pub(crate) fn is_rival(self) -> bool {
         !self.is_inline() && self.header().flags & RIVAL != 0
@@ -793,7 +796,7 @@ impl Subtree {
         flags |= (VISIBLE * u16::from(metadata.visible)) | (NAMED * u16::from(metadata.named));
         flags |= EXTRA * u16::from(leaf.symbol == SYM_END);
         if leaf.symbol < 256
-            && flags & (EXTERNAL_TOKENS | MISSING) == 0
+            && flags & (EXTERNAL_TOKENS | MISSING | RIVAL) == 0
             && Self::can_inline(leaf.padding, leaf.size, leaf.lookahead_bytes)
         {
             return Self::inline(flags, &leaf);
