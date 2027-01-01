@@ -66,10 +66,12 @@
   ],
   "generated-compat": [
     "comment_extra_is_an_upstream_only_grammar_capability",
+    "debug_output_names_the_kind_and_the_place",
     "generated_arithmetic_respects_the_typed_precedence_tree",
     "generated_metadata_requires_the_correct_versions_and_language",
     "generated_node_types_use_the_same_owner_fields_and_children",
     "missing_and_unexpected_tokens_have_explicit_recovery_differences",
+    "nodes_are_keys_that_belong_to_one_document",
     "repeated_fields_keep_both_edges_even_for_equal_text",
     "selected_glr_path_matches_the_native_winner_without_exposing_the_forest"
   ],

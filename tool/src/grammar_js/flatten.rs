@@ -377,7 +377,10 @@ impl Lowering<'_> {
                 }
                 (None, None) => self.symbol()?,
             };
-            self.externals.insert(name.clone(), id);
+            // Rules refer to the named one of two with equal names.
+            if !(is_unnamed && self.externals.contains_key(name)) {
+                self.externals.insert(name.clone(), id);
+            }
             self.grammar.externals.push(ExternalToken {
                 name: name.clone(),
                 symbol_id: id,
@@ -1576,6 +1579,21 @@ mod tests {
         let externals = flat.grammar.externals.iter();
         let found: Vec<_> = externals.map(|token| internal(&token.symbol_id)).collect();
         assert_eq!(found, [false, true, true]);
+        for externals in ["$.end, 'end'", "'end', $.end"] {
+            let source = format!(
+                "module.exports = grammar({{ name: 't', externals: $ => [{externals}],
+                    rules: {{ a: $ => choice(seq('x', $.end), seq('y', 'end')) }} }});"
+            );
+            let flat = import_grammar_json(evaluate_grammar_js(&source).unwrap()).unwrap();
+            let rules = flat.grammar.rules.values().flatten();
+            let scanned = rules.filter(|rule| {
+                let last = rule.rhs.last();
+                last.is_some_and(|symbol| {
+                    matches!(symbol, adze_ir::Symbol::External(id) if !flat.grammar.tokens.contains_key(id))
+                })
+            });
+            assert_eq!(scanned.count(), 1, "{externals}");
+        }
     }
 
     #[test]

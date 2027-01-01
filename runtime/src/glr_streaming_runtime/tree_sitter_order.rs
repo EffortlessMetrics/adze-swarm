@@ -17,7 +17,7 @@ use crate::pure_parser::TSLanguage;
 use adze_glr_core::tables::Tables;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Forest, LexMode, ParseTable};
-use adze_ir::{RuleId, StateId, SymbolId};
+use adze_ir::{ExternalToken, RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 pub(super) mod live;
+mod rows;
 
 /// `MAX_VERSION_COUNT`: stacks that survive a token.
 const MAX_STACKS: usize = 6;
@@ -310,11 +311,15 @@ struct After {
 
 /// Where the stacks get their tokens from.
 trait Source {
-    /// Start and token that a stack in `state` reads after byte `end`.
+    /// A token that is only known to be of no use to the stack.
+    const UNREAD: u32 = u32::MAX;
+
+    /// Start and token that a stack reads after byte `end`, in this state. The
+    /// token can be [`Self::UNREAD`] if the state comes with `true`.
     fn next(
         &self,
         states: &States<'_>,
-        state: StateId,
+        state: (StateId, bool),
         end: u32,
         read: (Empties, Option<u32>),
     ) -> Option<Next>;
@@ -460,7 +465,7 @@ impl Source for Tokens<'_> {
     fn next(
         &self,
         states: &States<'_>,
-        state: StateId,
+        (state, _): (StateId, bool),
         end: u32,
         (read, scanner): (Empties, Option<u32>),
     ) -> Option<Next> {
@@ -493,6 +498,25 @@ impl Source for Tokens<'_> {
         if let Some(found) = scan(&asked) {
             return Some(found);
         }
+        let usable = |token: &Token| {
+            token.extra
+                || u16::try_from(token.symbol)
+                    .is_ok_and(|symbol| !states.actions(state, SymbolId(symbol)).is_empty())
+        };
+        // The scanner gives these only where the lexer finds no text. Another
+        // stack can have asked for them here.
+        let mode = states.table.lex_mode(state);
+        let eof = u32::from(states.table.eof_symbol.0);
+        let mut here = self.at.get(&end).into_iter().flatten();
+        let lexed = here.any(|token| {
+            // Readings only know places where lexer modes differ. Anywhere else
+            // a token that the scanner did not give is one of the lexer.
+            let own = || usable(token) && self.scans.given(end, *token).is_none();
+            token.symbol != eof && (self.readings.has(end, mode, *token) || own())
+        });
+        if !lexed && let Some(found) = scan(&states.asked_later(state)) {
+            return Some(found);
+        }
         // The scanner is known to give nothing to a stack like this one.
         let declined = self.scans.at(end, scanner, &asked) == Some(None);
         // So a token that it gave to another stack does not change its state.
@@ -504,11 +528,6 @@ impl Source for Tokens<'_> {
                 scanner,
                 scanned: scanner.is_some() && self.scans.given(start, token) == scanner,
             }
-        };
-        let usable = |token: &Token| {
-            token.extra
-                || u16::try_from(token.symbol)
-                    .is_ok_and(|symbol| !states.actions(state, SymbolId(symbol)).is_empty())
         };
         let mut starts = self.after.get(&end).into_iter().flatten();
         let found = starts.find_map(|&start| {
@@ -571,6 +590,8 @@ struct Empties {
 /// The parse table with the states that Tree-sitter has.
 struct States<'a> {
     table: Tables<'a>,
+    /// `ParseTable::symbol_to_index` as a list. `usize::MAX` stands for none.
+    columns: Vec<usize>,
     primary: PrimaryStates,
     /// The states behind each primary state, itself included, where there are
     /// several. `twin_ends` says where each one's part of the list ends.
@@ -605,8 +626,16 @@ impl<'a> States<'a> {
             }
             twin_ends.push(twins.len());
         }
+        let last = table.symbol_to_index.keys().map(|symbol| symbol.0).max();
+        let mut columns = vec![usize::MAX; last.map_or(0, |last| usize::from(last) + 1)];
+        for (symbol, column) in &table.symbol_to_index {
+            if let Some(known) = columns.get_mut(usize::from(symbol.0)) {
+                *known = *column;
+            }
+        }
         Self {
             table,
+            columns,
             skipped: vec![Cell::new(None); primary.first.len()],
             primary,
             twins,
@@ -685,6 +714,34 @@ impl<'a> States<'a> {
             .unwrap_or_default()
     }
 
+    /// The tokens that the scanner is asked for in `state` once the lexer has
+    /// found nothing. They follow a token that can match nothing. Empty if there
+    /// are none but those of [`States::asked`].
+    fn asked_later(&self, state: StateId) -> Vec<bool> {
+        self.asked_later_in(state, &[state])
+    }
+
+    /// [`States::asked_later`] for several of the twins of `state`.
+    fn asked_later_in(&self, state: StateId, twins: &[StateId]) -> Vec<bool> {
+        let externals = &self.table.grammar.externals;
+        if externals.len() != self.table.external_token_count {
+            return Vec::new();
+        }
+        // This looks at the actions of all twins.
+        let used = |token: &ExternalToken| !self.actions(state, token.symbol_id).is_empty();
+        let all: Vec<bool> = externals.iter().map(used).collect();
+        let asks_less = |twin: &StateId| {
+            let first = self.asked(*twin);
+            let mut slots = all.iter().enumerate();
+            slots.any(|(slot, used)| *used && first.get(slot) != Some(&true))
+        };
+        if twins.iter().any(asks_less) {
+            all
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The tokens that the scanner is asked for in `state`.
     fn asked(&self, state: StateId) -> Vec<bool> {
         let count = self.table.external_token_count;
@@ -700,15 +757,21 @@ impl<'a> States<'a> {
         slots.map(used).collect()
     }
 
+    /// `ParseTable::actions`.
+    fn cell(&self, state: StateId, symbol: SymbolId) -> &'a [Action] {
+        let column = self.columns.get(usize::from(symbol.0));
+        column.map_or(&[], |column| self.table.cell(state, *column))
+    }
+
     /// The actions of a state, or those of a twin that has some. Twins never
     /// disagree, and Tree-sitter has one state with the actions of all.
     fn actions(&self, state: StateId, symbol: SymbolId) -> &'a [Action] {
-        let own = self.table.actions(state, symbol);
+        let own = self.cell(state, symbol);
         if !own.is_empty() {
             return own;
         }
         let twins = self.twins(state).iter();
-        let mut cells = twins.map(|twin| self.table.actions(*twin, symbol));
+        let mut cells = twins.map(|twin| self.cell(*twin, symbol));
         cells.find(|cell| !cell.is_empty()).unwrap_or_default()
     }
 }
@@ -718,12 +781,13 @@ struct Tree {
     /// `None` for a token.
     rule: Option<RuleId>,
     extra: bool,
-    /// Includes the extras between the other children.
-    children: SmallVec<[usize; 4]>,
+    /// Tree-sitter has the one child in place of this node.
+    left_out: bool,
+    /// Part of [`Replay::children`], with the extras between the others.
+    first: u32,
+    count: u32,
     /// Dynamic precedence of the whole subtree.
     score: i32,
-    /// The one child, if Tree-sitter has that in place of this node.
-    inner: Option<usize>,
     /// The scanner state after a token that the scanner gave.
     scanner: Option<u32>,
 }
@@ -738,14 +802,14 @@ struct Node {
 
 #[derive(Clone, Copy)]
 struct Link {
-    below: usize,
-    tree: usize,
+    below: u32,
+    tree: u32,
 }
 
 /// `StackHead`. A stack that ended keeps its place until the token is done.
 #[derive(Clone, Copy)]
 struct Stack {
-    node: usize,
+    node: u32,
     ended: bool,
     /// It ended because it had no use for a token. Such a stack still counts.
     paused: bool,
@@ -755,10 +819,10 @@ struct Stack {
 }
 
 /// The trees of one path down a stack, from the bottom up.
-type Path = SmallVec<[usize; 4]>;
+type Path = SmallVec<[u32; 5]>;
 
 /// One reduction's result: a base node and each path to it.
-type Slice = (usize, SmallVec<[Path; 1]>);
+type Slice = (u32, SmallVec<[Path; 1]>);
 
 /// Tree-sitter's state behind two parts of a repetition, where the second part
 /// can also begin a repetition inside the next element. Adze only knows that
@@ -795,6 +859,17 @@ fn rivals(table: &ParseTable) -> Vec<bool> {
         .collect()
 }
 
+/// Where a stack ended for lack of a use for `token`.
+#[derive(Clone, Copy)]
+struct Refused {
+    token: Option<Token>,
+    /// Start of the token, or where the stack was if that is not known.
+    start: u32,
+    state: StateId,
+    /// State of the scanner in front of it.
+    scanner: Option<u32>,
+}
+
 struct Replay<'a, S> {
     table: Tables<'a>,
     states: States<'a>,
@@ -818,12 +893,16 @@ struct Replay<'a, S> {
     /// Their state numbers follow those from [`Self::joined`].
     nested: Vec<Nested>,
     tokens: S,
+    /// Trees and nodes go by their place here. Nothing takes one out.
     trees: Vec<Tree>,
+    /// The children of all trees.
+    children: Vec<u32>,
     nodes: Vec<Node>,
     stacks: Vec<Stack>,
-    finished: Option<usize>,
-    /// Where the stack that came furthest ended, and its state there.
-    refused: Option<(Option<Token>, u32, StateId)>,
+    finished: Option<u32>,
+    /// Where stacks ended. Each one came further than those before it, as far as
+    /// their tokens are known.
+    refused: Vec<Refused>,
     /// Steps left before the replay gives up.
     steps: Cell<usize>,
 }
@@ -860,6 +939,7 @@ impl<'a, S: Source> Replay<'a, S> {
             nested: Vec::new(),
             tokens,
             trees: Vec::new(),
+            children: Vec::new(),
             nodes: vec![Node {
                 state: table.initial_state,
                 end: 0,
@@ -874,7 +954,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 scanner: None,
             }],
             finished: None,
-            refused: None,
+            refused: Vec::new(),
             steps: Cell::new(steps),
         }
     }
@@ -891,7 +971,7 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// `ts_parser_parse`.
-    fn run(&mut self) -> Option<usize> {
+    fn run(&mut self) -> Option<u32> {
         let count = self.tokens.count().saturating_add(1);
         let limit = (MAX_TREES_PER_TOKEN.saturating_mul(count)).min(
             MAX_AVERAGE_TREES
@@ -908,7 +988,7 @@ impl<'a, S: Source> Replay<'a, S> {
                     if self.trees.len() > limit {
                         return None;
                     }
-                    let end = self.nodes.get(self.stacks.get(index)?.node)?.end;
+                    let end = self.stack_node(self.stacks.get(index)?.node)?.end;
                     // The front stack goes on until it passes the others.
                     if end < last || (index == 0 && end == last) {
                         continue;
@@ -925,21 +1005,28 @@ impl<'a, S: Source> Replay<'a, S> {
     /// `ts_parser__advance`: read one token, after every reduction on it.
     fn advance(&mut self, index: usize) -> Option<()> {
         let stack = *self.stacks.get(index)?;
-        let node = self.nodes.get(stack.node)?;
+        let node = self.stack_node(stack.node)?;
         // Behind two parts of a repetition the same tokens follow as behind
         // the first, whose state is in the table.
         let reads = match self.nested(node.state) {
             Some(nested) => nested.element.unwrap_or(nested.outer),
             None if self.joining(node.state).is_some() => {
-                self.table_state(self.nodes.get(node.links.first()?.below)?.state)
+                self.table_state(self.stack_node(node.links.first()?.below)?.state)
             }
             None => node.state,
         };
-        let next = (self.tokens).next(&self.states, reads, node.end, (stack.read, stack.scanner));
+        // Only a state of the table tells whether a token is of no use.
+        let plain = usize::from(node.state.0) < self.table.state_count;
+        let before = (stack.read, stack.scanner);
+        let next = (self.tokens).next(&self.states, (reads, plain), node.end, before);
         let Some((start, token, after)) = next else {
             self.refuse(index, None, node.end)?;
             return Some(());
         };
+        if token.symbol == S::UNREAD {
+            self.refuse(index, Some(token), start)?;
+            return Some(());
+        }
         let After {
             read,
             scanner,
@@ -949,21 +1036,22 @@ impl<'a, S: Source> Replay<'a, S> {
             key: (token.symbol, start, token.end),
             rule: None,
             extra: token.extra,
-            children: SmallVec::new(),
+            left_out: false,
+            first: 0,
+            count: 0,
             score: 0,
-            inner: None,
             scanner: scanner.filter(|_| scanned),
         };
         if token.extra {
             // Every state takes an extra before any reduction, and stays.
             let state = node.state;
-            let tree = self.add(leaf);
+            let tree = self.add(leaf)?;
             self.stacks.get_mut(index)?.scanner = scanner;
             return self.push(index, tree, state);
         }
         let mut symbol = SymbolId(u16::try_from(token.symbol).ok()?);
         loop {
-            let state = self.nodes.get(self.stacks.get(index)?.node)?.state;
+            let state = self.stack_node(self.stacks.get(index)?.node)?.state;
             if let Some(repetition) = self.joining(state) {
                 let Some(joined) = self.reduce(index, (repetition, 2), None, start)? else {
                     self.stacks.get_mut(index)?.ended = true;
@@ -1002,7 +1090,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 last = reduced?.or(last);
             }
             if let Some(target) = shift {
-                let tree = self.add(leaf);
+                let tree = self.add(leaf)?;
                 let stack = self.stacks.get_mut(index)?;
                 (stack.read, stack.scanner) = (read, scanner);
                 let node = self.stacks.get(index)?.node;
@@ -1025,10 +1113,27 @@ impl<'a, S: Source> Replay<'a, S> {
 
     /// End a stack that cannot use what comes next.
     fn refuse(&mut self, index: usize, token: Option<Token>, start: u32) -> Option<()> {
-        let node = self.stacks.get(index)?.node;
-        let state = self.table_state(self.nodes.get(node)?.state);
-        if self.refused.is_none_or(|(_, known, _)| start > known) {
-            self.refused = Some((token, start, state));
+        let Stack { node, scanner, .. } = *self.stacks.get(index)?;
+        let state = self.table_state(self.stack_node(node)?.state);
+        let refused = Refused {
+            token,
+            start,
+            state,
+            scanner,
+        };
+        let unread = |token: Option<Token>| token.is_some_and(|token| token.symbol == S::UNREAD);
+        let known = self.refused.iter().rfind(|known| !unread(known.token));
+        if unread(token) {
+            // Another stack often ends the same way.
+            let same = |last: &Refused| {
+                unread(last.token)
+                    && (last.start, last.state, last.scanner) == (start, state, scanner)
+            };
+            if !self.refused.last().is_some_and(same) {
+                self.refused.push(refused);
+            }
+        } else if known.is_none_or(|known| start > known.start) {
+            self.refused.push(refused);
         }
         let stack = self.stacks.get_mut(index)?;
         (stack.ended, stack.paused) = (true, true);
@@ -1106,29 +1211,27 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// `ts_subtree_new_node`, plus the score of the rule.
-    fn node(&mut self, key: NodeKey, rule: RuleId, children: Path, score: i32) -> usize {
+    fn node(&mut self, key: NodeKey, rule: RuleId, children: &[u32], score: i32) -> Option<u32> {
         let score = children.iter().fold(score, |total, &child| {
-            total.saturating_add(self.trees.get(child).map_or(0, |tree| tree.score))
+            total.saturating_add(self.tree(child).map_or(0, |tree| tree.score))
         });
+        let first = u32::try_from(self.children.len()).ok()?;
+        self.children.extend_from_slice(children);
         self.add(Tree {
             key,
             rule: Some(rule),
             extra: false,
-            children,
+            left_out: false,
+            first,
+            count: children.len() as u32,
             score,
-            inner: None,
             scanner: None,
         })
     }
 
     /// Add the names that Tree-sitter's tables leave out, up to a state that
     /// they have. `base` is the node under the tree.
-    fn settle(
-        &mut self,
-        base: usize,
-        mut tree: usize,
-        mut state: StateId,
-    ) -> Option<(usize, StateId)> {
+    fn settle(&mut self, base: u32, mut tree: u32, mut state: StateId) -> Option<(u32, StateId)> {
         while usize::from(state.0) < self.table.state_count
             && let Some(rule) = self.states.skipped(state)
         {
@@ -1137,51 +1240,69 @@ impl<'a, S: Source> Replay<'a, S> {
             let Some(next) = self.behind(base, lhs, Some(state))? else {
                 break;
             };
-            let part = self.trees.get(tree)?;
+            let part = self.tree(tree)?;
+            let (key, score) = ((u32::from(lhs.0), part.key.1, part.key.2), part.score);
+            let first = u32::try_from(self.children.len()).ok()?;
+            self.children.push(tree);
             tree = self.add(Tree {
-                key: (u32::from(lhs.0), part.key.1, part.key.2),
+                key,
                 rule: Some(rule),
                 extra: false,
-                children: smallvec![tree],
-                score: part.score,
-                inner: Some(tree),
+                left_out: true,
+                first,
+                count: 1,
+                score,
                 scanner: None,
-            });
+            })?;
             state = next;
         }
         Some((tree, state))
     }
 
     /// The tree that Tree-sitter has here.
-    fn inner(&self, mut tree: usize) -> Option<&Tree> {
-        loop {
-            let known = self.trees.get(tree)?;
-            match known.inner {
-                Some(inner) => tree = inner,
-                None => return Some(known),
-            }
+    fn inner(&self, tree: u32) -> Option<&Tree> {
+        let mut known = self.tree(tree)?;
+        while known.left_out {
+            known = self.tree(*self.children(known).first()?)?;
         }
+        Some(known)
     }
 
-    fn add(&mut self, tree: Tree) -> usize {
+    /// `None` if the numbers for trees run out.
+    fn add(&mut self, tree: Tree) -> Option<u32> {
+        let place = u32::try_from(self.trees.len()).ok()?;
         self.trees.push(tree);
-        self.trees.len() - 1
+        Some(place)
     }
 
-    fn is_extra(&self, tree: usize) -> bool {
-        self.trees.get(tree).is_some_and(|tree| tree.extra)
+    fn tree(&self, tree: u32) -> Option<&Tree> {
+        self.trees.get(tree as usize)
     }
 
-    fn push(&mut self, index: usize, tree: usize, state: StateId) -> Option<()> {
+    fn children(&self, tree: &Tree) -> &[u32] {
+        let first = tree.first as usize;
+        let children = self.children.get(first..first + tree.count as usize);
+        children.unwrap_or_default()
+    }
+
+    fn stack_node(&self, node: u32) -> Option<&Node> {
+        self.nodes.get(node as usize)
+    }
+
+    fn is_extra(&self, tree: u32) -> bool {
+        self.tree(tree).is_some_and(|tree| tree.extra)
+    }
+
+    fn push(&mut self, index: usize, tree: u32, state: StateId) -> Option<()> {
         let below = self.stacks.get(index)?.node;
-        let (under, added) = (self.nodes.get(below)?, self.trees.get(tree)?);
+        let (under, added) = (self.stack_node(below)?, self.tree(tree)?);
         let node = Node {
             state,
             end: under.end.max(added.key.2),
             score: under.score.saturating_add(added.score),
             links: smallvec![Link { below, tree }],
         };
-        self.stacks.get_mut(index)?.node = self.nodes.len();
+        self.stacks.get_mut(index)?.node = u32::try_from(self.nodes.len()).ok()?;
         self.nodes.push(node);
         Some(())
     }
@@ -1193,17 +1314,17 @@ impl<'a, S: Source> Replay<'a, S> {
 
     /// The rule that has `children` as its parts, if a state of Tree-sitter
     /// that stands for several reduces by `rule` on top of `base`.
-    fn own_rule(&self, base: usize, rule: RuleId, children: &Path) -> Option<RuleId> {
+    fn own_rule(&self, base: u32, rule: RuleId, children: &[u32]) -> Option<RuleId> {
         if self.rivals.get(usize::from(rule.0)) != Some(&true) {
             return Some(rule);
         }
-        let below = self.table_state(self.nodes.get(base)?.state);
+        let below = self.table_state(self.stack_node(base)?.state);
         let twins = self.states.twins(below).iter().copied();
         let states = std::iter::once(below).chain(twins.filter(|twin| *twin != below));
         for state in states {
             let mut state = Some(state);
             for &child in children {
-                let child = self.trees.get(child)?;
+                let child = self.tree(child)?;
                 if child.extra {
                     continue;
                 }
@@ -1296,11 +1417,11 @@ impl<'a, S: Source> Replay<'a, S> {
     /// one. `element` is the state from which it was reduced.
     fn behind(
         &mut self,
-        base: usize,
+        base: u32,
         lhs: SymbolId,
         element: Option<StateId>,
     ) -> Option<Option<StateId>> {
-        let node = self.nodes.get(base)?;
+        let node = self.stack_node(base)?;
         let outer = self.table_state(node.state);
         let Some(inner) = self.table.goto(outer, lhs).filter(|next| next.0 != 0) else {
             return Some(None);
@@ -1353,7 +1474,7 @@ impl<'a, S: Source> Replay<'a, S> {
     ) -> Option<Option<usize>> {
         let scores = &self.table.dynamic_prec_by_rule;
         let joins = rule.is_none();
-        let from = self.nodes.get(self.stacks.get(index)?.node)?.state;
+        let from = self.stack_node(self.stacks.get(index)?.node)?.state;
         // Tree-sitter has no reduction here, and so does not count its score.
         // Only the second part of a repetition gets here, see `settle`.
         let is_skipped =
@@ -1370,7 +1491,7 @@ impl<'a, S: Source> Replay<'a, S> {
             if added > MAX_STACKS + MAX_EXTRA_STACKS + ended {
                 break;
             }
-            let mut best: Option<(usize, Path)> = None;
+            let mut best: Option<(u32, Path)> = None;
             for mut children in paths {
                 // Extras on top of the stack go back there after the node.
                 let syntax = children.iter().rposition(|tree| !self.is_extra(*tree));
@@ -1378,7 +1499,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 let trailing = trailing.collect();
                 let span = match (children.first(), children.last()) {
                     (Some(&first), Some(&last)) => {
-                        (self.trees.get(first)?.key.1, self.trees.get(last)?.key.2)
+                        (self.tree(first)?.key.1, self.tree(last)?.key.2)
                     }
                     _ => (at, at),
                 };
@@ -1387,13 +1508,13 @@ impl<'a, S: Source> Replay<'a, S> {
                     Some(rule) => self.own_rule(base, rule, &children)?,
                     // Adze has the elements of the second part in the first.
                     None => {
-                        let element = self.trees.get(*children.last()?)?.rule?;
+                        let element = self.tree(*children.last()?)?.rule?;
                         let later = u16::from(!self.continues(element));
                         let longer = RuleId(element.0.checked_add(later)?);
                         Some(longer).filter(|longer| self.continues(*longer))?
                     }
                 };
-                let tree = self.node(key, rule, children, i32::from(score));
+                let tree = self.node(key, rule, &children, i32::from(score))?;
                 best = match best {
                     Some(known) if !self.replaces(known.0, tree)? => Some(known),
                     _ => Some((tree, trailing)),
@@ -1428,9 +1549,26 @@ impl<'a, S: Source> Replay<'a, S> {
     /// `stack__iter`: every path of `length` trees, or all the way down, in the
     /// order in which Tree-sitter finds them, grouped by the node below. Extras
     /// on the way do not count.
-    fn pop(&self, node: usize, length: Option<usize>) -> Option<Vec<Slice>> {
-        let mut slices: Vec<Slice> = Vec::new();
-        let mut paths: Vec<(usize, usize, Path)> = vec![(node, 0, SmallVec::new())];
+    fn pop(&self, node: u32, length: Option<usize>) -> Option<SmallVec<[Slice; 1]>> {
+        // Mostly there is one way down.
+        let steps = self.steps.get();
+        let mut only = (node, 0, Path::new());
+        loop {
+            self.spend(only.2.len() + 1)?;
+            let links = &self.stack_node(only.0)?.links;
+            if length.map_or(links.is_empty(), |length| only.1 == length) {
+                only.2.reverse();
+                return Some(smallvec![(only.0, smallvec![only.2])]);
+            }
+            match **links {
+                [] => return Some(SmallVec::new()),
+                [link] => self.follow(&mut only, link),
+                _ => break,
+            }
+        }
+        self.steps.set(steps);
+        let mut slices: SmallVec<[Slice; 1]> = SmallVec::new();
+        let mut paths: Vec<(u32, usize, Path)> = vec![(node, 0, SmallVec::new())];
         while !paths.is_empty() {
             let mut index = 0;
             let mut before = paths.len();
@@ -1439,7 +1577,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 // Another way down copies the path.
                 let size = path.len() + 1;
                 self.spend(size)?;
-                let links = &self.nodes.get(base)?.links;
+                let links = &self.stack_node(base)?.links;
                 let done = length.map_or(links.is_empty(), |length| count == length);
                 let Some((first, others)) = links.split_first().filter(|_| !done) else {
                     let (_, _, mut path) = paths.remove(index);
@@ -1469,15 +1607,15 @@ impl<'a, S: Source> Replay<'a, S> {
         Some(slices)
     }
 
-    fn follow(&self, path: &mut (usize, usize, Path), link: Link) {
+    fn follow(&self, path: &mut (u32, usize, Path), link: Link) {
         path.0 = link.below;
         path.1 += usize::from(!self.is_extra(link.tree));
         path.2.push(link.tree);
     }
 
     /// `ts_parser__select_tree` for trees without errors.
-    fn replaces(&self, known: usize, other: usize) -> Option<bool> {
-        let (left, right) = (self.trees.get(known)?, self.trees.get(other)?);
+    fn replaces(&self, known: u32, other: u32) -> Option<bool> {
+        let (left, right) = (self.tree(known)?, self.tree(other)?);
         if left.score != right.score {
             return Some(right.score > left.score);
         }
@@ -1489,12 +1627,12 @@ impl<'a, S: Source> Replay<'a, S> {
                 continue;
             }
             let (left, right) = (self.inner(left)?, self.inner(right)?);
-            let order = (self.place(left).cmp(&self.place(right)))
-                .then(left.children.len().cmp(&right.children.len()));
+            let order =
+                (self.place(left).cmp(&self.place(right))).then(left.count.cmp(&right.count));
             if order.is_ne() {
                 return Some(order == Ordering::Greater);
             }
-            let children = left.children.iter().zip(&right.children).rev();
+            let children = self.children(left).iter().zip(self.children(right)).rev();
             pending.extend(children.map(|(&left, &right)| (left, right)));
         }
         Some(false)
@@ -1512,7 +1650,7 @@ impl<'a, S: Source> Replay<'a, S> {
         let node = self.stacks.get(index)?.node;
         // The end token takes in the white space before it. Stacks that have
         // not come as far go on until they do.
-        let top = self.nodes.get(node)?;
+        let top = self.stack_node(node)?;
         let past = Node {
             state: top.state,
             end: top.end.max(self.tokens.text_end()),
@@ -1521,16 +1659,17 @@ impl<'a, S: Source> Replay<'a, S> {
         };
         let stack = self.stacks.get_mut(index)?;
         stack.ended = true;
-        stack.node = self.nodes.len();
+        stack.node = u32::try_from(self.nodes.len()).ok()?;
         self.nodes.push(past);
         let slices = self.pop(node, None)?;
         for mut path in slices.into_iter().flat_map(|(_, paths)| paths) {
             let at = path.iter().rposition(|tree| !self.is_extra(*tree))?;
-            let tree = self.trees.get(*path.get(at)?)?;
-            let (key, rule, children) = (tree.key, tree.rule?, tree.children.clone());
+            let tree = self.tree(*path.get(at)?)?;
+            let (key, rule) = (tree.key, tree.rule?);
+            let children = Path::from_slice(self.children(tree));
             path.remove(at);
             path.insert_many(at, children);
-            let root = self.node(key, rule, path, 0);
+            let root = self.node(key, rule, &path, 0)?;
             if match self.finished {
                 Some(known) => self.replaces(known, root)?,
                 None => true,
@@ -1541,14 +1680,14 @@ impl<'a, S: Source> Replay<'a, S> {
         Some(())
     }
 
-    fn same_place(&self, left: usize, right: usize) -> Option<bool> {
-        let nodes = (self.nodes.get(left)?, self.nodes.get(right)?);
+    fn same_place(&self, left: u32, right: u32) -> Option<bool> {
+        let nodes = (self.stack_node(left)?, self.stack_node(right)?);
         let same = self.states.primary(nodes.0.state) == self.states.primary(nodes.1.state);
         if !same || nodes.0.end != nodes.1.end {
             return Some(false);
         }
         let mut nodes = (left, right);
-        let state = usize::from(self.nodes.get(left)?.state.0);
+        let state = usize::from(self.stack_node(left)?.state.0);
         let counted = self.states.primary.counted.get(state).copied();
         for _ in 0..counted.unwrap_or(0) {
             if nodes.0 == nodes.1 {
@@ -1565,12 +1704,12 @@ impl<'a, S: Source> Replay<'a, S> {
 
     /// The symbol of the tree on top of a stack, and the node below it. Every
     /// way down has the same symbols as far as they count.
-    fn counted(&self, mut node: usize) -> Option<(u32, usize)> {
+    fn counted(&self, mut node: u32) -> Option<(u32, u32)> {
         loop {
             self.spend(1)?;
-            let link = self.nodes.get(node)?.links.first()?;
+            let link = self.stack_node(node)?.links.first()?;
             if !self.is_extra(link.tree) {
-                return Some((self.trees.get(link.tree)?.key.0, link.below));
+                return Some((self.tree(link.tree)?.key.0, link.below));
             }
             node = link.below;
         }
@@ -1592,11 +1731,11 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// `stack_node_add_link` for every link of `from`.
-    fn add_links(&mut self, into: usize, from: usize) -> Option<()> {
-        let mut pending: Vec<(usize, Link)> = Vec::new();
-        let links = |nodes: &[Node], into, from: usize| {
-            let links = nodes.get(from)?.links.iter().rev();
-            Some(links.map(move |link| (into, *link)).collect::<Vec<_>>())
+    fn add_links(&mut self, into: u32, from: u32) -> Option<()> {
+        let mut pending: SmallVec<[(u32, Link); 4]> = SmallVec::new();
+        let links = |nodes: &[Node], into, from: u32| {
+            let links = nodes.get(from as usize)?.links.iter().rev();
+            Some((links.map(|link| (into, *link))).collect::<SmallVec<[_; 2]>>())
         };
         pending.extend(links(&self.nodes, into, from)?);
         'links: while let Some((into, link)) = pending.pop() {
@@ -1604,19 +1743,19 @@ impl<'a, S: Source> Replay<'a, S> {
             if link.below == into {
                 continue;
             }
-            let under = self.nodes.get(link.below)?.score;
-            let score = under.saturating_add(self.trees.get(link.tree)?.score);
-            for index in 0..self.nodes.get(into)?.links.len() {
+            let under = self.stack_node(link.below)?.score;
+            let score = under.saturating_add(self.tree(link.tree)?.score);
+            for index in 0..self.stack_node(into)?.links.len() {
                 self.spend(1)?;
-                let known = *self.nodes.get(into)?.links.get(index)?;
+                let known = *self.stack_node(into)?.links.get(index)?;
                 if !self.alike(known.tree, link.tree)? {
                     continue;
                 }
                 if known.below == link.below {
                     // The reading that came first stays, unless the other
                     // one has a higher score.
-                    if self.trees.get(link.tree)?.score > self.trees.get(known.tree)?.score {
-                        let node = self.nodes.get_mut(into)?;
+                    if self.tree(link.tree)?.score > self.tree(known.tree)?.score {
+                        let node = self.nodes.get_mut(into as usize)?;
                         node.links.get_mut(index)?.tree = link.tree;
                         node.score = score;
                     }
@@ -1624,12 +1763,12 @@ impl<'a, S: Source> Replay<'a, S> {
                 }
                 if self.same_place(known.below, link.below)? {
                     pending.extend(links(&self.nodes, known.below, link.below)?);
-                    let node = self.nodes.get_mut(into)?;
+                    let node = self.nodes.get_mut(into as usize)?;
                     node.score = node.score.max(score);
                     continue 'links;
                 }
             }
-            let node = self.nodes.get_mut(into)?;
+            let node = self.nodes.get_mut(into as usize)?;
             if node.links.len() < MAX_LINKS {
                 node.links.push(link);
                 node.score = node.score.max(score);
@@ -1639,10 +1778,10 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// `stack__subtree_is_equivalent`.
-    fn alike(&self, left: usize, right: usize) -> Option<bool> {
+    fn alike(&self, left: u32, right: u32) -> Option<bool> {
         let (a, b) = (self.inner(left)?, self.inner(right)?);
         let same = a.key == b.key && a.extra == b.extra && self.tokens.same(a.scanner, b.scanner);
-        Some(left == right || (same && a.children.len() == b.children.len()))
+        Some(left == right || (same && a.count == b.count))
     }
 
     /// `ts_parser__condense_stack`: drop ended stacks and join equal ones.
@@ -1650,9 +1789,9 @@ impl<'a, S: Source> Replay<'a, S> {
         self.stacks.retain(|stack| !stack.ended);
         let mut index = 0;
         'stacks: while let Some(stack) = self.stacks.get(index) {
-            let score = self.nodes.get(stack.node)?.score;
+            let score = self.stack_node(stack.node)?.score;
             for earlier in 0..index {
-                let known = self.nodes.get(self.stacks.get(earlier)?.node)?.score;
+                let known = self.stack_node(self.stacks.get(earlier)?.node)?.score;
                 if self.join(earlier, index)? {
                     continue 'stacks;
                 }
@@ -1667,38 +1806,38 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// The rule and children of every node below `root`.
-    fn nodes_below(&self, root: usize) -> Option<HashMap<NodeKey, (RuleId, Vec<NodeKey>)>> {
+    fn nodes_below(&self, root: u32) -> Option<HashMap<NodeKey, (RuleId, Vec<NodeKey>)>> {
         let mut nodes = HashMap::new();
         let mut pending = vec![root];
         while let Some(tree) = pending.pop() {
             self.spend(1)?;
-            let tree = self.trees.get(tree)?;
-            let Some(rule) = tree.rule.filter(|_| !tree.children.is_empty()) else {
+            let tree = self.tree(tree)?;
+            let Some(rule) = tree.rule.filter(|_| tree.count > 0) else {
                 continue;
             };
             if !self.continues(rule) {
-                let children = self.keys(&tree.children, &mut pending)?;
+                let children = self.keys(self.children(tree), &mut pending)?;
                 nodes.insert(tree.key, (rule, children));
                 continue;
             }
             // Adze adds the elements of the second part to the first one by one.
-            let mut parts = tree.children.clone();
+            let mut parts = Path::from_slice(self.children(tree));
             let first = parts.remove(0);
             pending.push(first);
-            let mut before = self.trees.get(first)?.key;
+            let mut before = self.tree(first)?.key;
             parts.reverse();
             while let Some(part) = parts.pop() {
                 self.spend(1)?;
-                let part = self.trees.get(part)?;
+                let part = self.tree(part)?;
                 let Some(own) = part.rule else {
                     continue;
                 };
                 if self.continues(own) {
-                    parts.extend(part.children.iter().copied().rev());
+                    parts.extend(self.children(part).iter().copied().rev());
                     continue;
                 }
                 let mut children = vec![before];
-                children.extend(self.keys(&part.children, &mut pending)?);
+                children.extend(self.keys(self.children(part), &mut pending)?);
                 before.2 = part.key.2;
                 nodes.insert(before, (RuleId(own.0.checked_add(1)?), children));
             }
@@ -1707,11 +1846,11 @@ impl<'a, S: Source> Replay<'a, S> {
     }
 
     /// The keys of the children that are no extras, which are `pending` then.
-    fn keys(&self, children: &[usize], pending: &mut Vec<usize>) -> Option<Vec<NodeKey>> {
+    fn keys(&self, children: &[u32], pending: &mut Vec<u32>) -> Option<Vec<NodeKey>> {
         let mut keys = Vec::with_capacity(children.len());
         for &child in children {
             if !self.is_extra(child) {
-                keys.push(self.trees.get(child)?.key);
+                keys.push(self.tree(child)?.key);
                 pending.push(child);
             }
         }
@@ -1747,12 +1886,13 @@ mod tests {
             key: (1, 0, 0),
             rule: None,
             extra: false,
-            children: SmallVec::new(),
+            left_out: false,
+            first: 0,
+            count: 0,
             score: 0,
-            inner: None,
             scanner: None,
         };
-        let trees = [replay.add(leaf()), replay.add(leaf())];
+        let trees = [replay.add(leaf()).unwrap(), replay.add(leaf()).unwrap()];
         let node = |below, tree| Node {
             state: StateId(0),
             end: 0,

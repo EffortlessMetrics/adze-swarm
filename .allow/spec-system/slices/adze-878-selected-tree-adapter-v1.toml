@@ -4,7 +4,7 @@ generation = 3
 source_issue = "issue:878"
 design_reference = "ADZE-SPEC-0006#selected-tree-adapter"
 change_class = "behavior_change"
-claim_boundary = "Let compatibility parsing use the co-generated start identity, field projection and advisory schema. Compare selected trees with native documents and upstream JSON, and check the named projections and compatibility witnesses in Supported Proof. Check that the standalone example still resolves the adapter's locked dependencies on the host before running those suites (#1058). List every adapter method and every absent Tree-sitter method in the compatibility reference, checked against the source."
+claim_boundary = "Let compatibility parsing use the co-generated start identity, field projection and advisory schema. Compare selected trees with native documents and upstream JSON, and check the named projections and compatibility witnesses in Supported Proof. Check that the standalone example still resolves the adapter's locked dependencies on the host before running those suites (#1058). List every adapter method and every absent Tree-sitter method in the compatibility reference, checked against the source. Give nodes the iterators, numbers, equality, hashing and debug text of the Tree-sitter Rust binding, and names that live as long as the tree."
 non_goals = ["No full Tree-sitter parity, upstream recovery emulation, incremental reuse guarantee, raw ABI extensions, changes to parser selection or support promotion."]
 return_conditions = ["Recheck independent JSON observations, direct and projected trees, field cardinalities, metadata rejection and named suite coverage when generated descriptors, start identity or the adapter change. Recheck the example lock when adapter dependencies or example features change."]
 owned_seams = [
@@ -19,6 +19,7 @@ shared_seams = [
     "samples/downstream-demo/examples/inspect_tree.rs",
     "xtask/src/api_snapshot.rs",
     "docs/status/api-snapshot/adze-ts-compat.json",
+    "docs/status/api-snapshot/release-index.json",
     "runtime/tests/projection_equivalence.rs",
     "docs/reference/migrating-from-tree-sitter.md",
     "docs/reference/tree-sitter-compatibility.md",

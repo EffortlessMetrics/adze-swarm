@@ -1,6 +1,8 @@
 //! The selected tree as Tree-sitter shows it, without hidden rules.
 
-use super::{EdgeRange, EdgeRecord, LanguageMetadata, NodeId, NodeLinks, NodeRecord, SyntaxTree};
+use super::{
+    EdgeRange, EdgeRecord, LanguageMetadata, NodeId, NodeLinks, NodeRecord, Short, SyntaxTree,
+};
 
 impl SyntaxTree {
     /// Copy the tree without hidden rules. Their children move up and take over
@@ -24,7 +26,7 @@ impl SyntaxTree {
         for (id, (record, shown)) in self.nodes.iter().zip(&shown).enumerate() {
             let edge = self.parent_edge_record(NodeId::new(id));
             let (parent, outer) = edge
-                .and_then(|edge| above.get(edge.parent_id.as_usize()).copied())
+                .and_then(|edge| above.get(edge.parent_id.get()).copied())
                 .unwrap_or((self.root_id, None));
             // The innermost field wins. A comment between the children of a
             // hidden rule belongs to no field.
@@ -40,9 +42,9 @@ impl SyntaxTree {
                 && let Some(siblings) = children.get_mut(parent.as_usize())
             {
                 siblings.push(EdgeRecord {
-                    parent_id: parent,
-                    child_id: own,
-                    child_index: siblings.len(),
+                    parent_id: parent.into(),
+                    child_id: own.into(),
+                    child_index: Short::new(siblings.len()),
                     field_id: labelled.and_then(|edge| edge.field_id),
                     unresolved_field_name: labelled
                         .and_then(|edge| edge.unresolved_field_name.clone()),
@@ -54,8 +56,8 @@ impl SyntaxTree {
 
         let mut links = vec![
             NodeLinks {
-                incoming: None,
-                subtree_end: 0,
+                incoming: Short(0),
+                subtree_end: Short(0),
             };
             nodes.len()
         ];
@@ -63,10 +65,10 @@ impl SyntaxTree {
         for (node, own) in nodes.iter_mut().zip(children) {
             node.edge_range = EdgeRange::new(edges.len(), own.len());
             for edge in own {
-                let child = edge.child_id.as_usize();
+                let child = edge.child_id.get();
                 edges.push(edge);
                 if let Some(link) = links.get_mut(child) {
-                    link.incoming = std::num::NonZeroUsize::new(edges.len());
+                    link.incoming = Short::new(edges.len());
                 }
             }
         }
@@ -76,10 +78,10 @@ impl SyntaxTree {
                 .get(id)
                 .and_then(|node| edges.get(node.edge_range.as_range()))
                 .and_then(<[_]>::last)
-                .and_then(|edge| links.get(edge.child_id.as_usize()))
+                .and_then(|edge| links.get(edge.child_id.get()))
                 .map(|child| child.subtree_end);
             if let Some(link) = links.get_mut(id) {
-                link.subtree_end = last.unwrap_or(id + 1);
+                link.subtree_end = last.unwrap_or(Short::new(id + 1));
             }
         }
         Some(Self {

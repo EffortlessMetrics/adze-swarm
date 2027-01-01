@@ -14,12 +14,30 @@ Changes for the release after 0.10.0.
   unchanged, and a limit set inside another one can only lower it.
   `Driver::lower_shared_link_limit` in `adze-glr-core` does the same for direct
   users of the driver (#879).
+- `ts_compat::Parser` can move to another thread, as Tree-sitter's parser can.
+  `adze::parser_v4::Parser` can too. The new section [Parsing from several
+  threads](./docs/reference/api.md#parsing-from-several-threads) says which
+  values threads can share and what a scanner must do (#879).
 - `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
   a leaf with the same pattern makes the parser refuse valid input. The warning
   names both leaves and the optional part, and shows how to write the two forms
   as an enum. The parser itself is unchanged. See
   [Equal patterns after an optional part](./docs/reference/diagnostics-and-recovery.md#equal-patterns-after-an-optional-part)
   (#876).
+- `compile_query_for_document` and `compile_query_validated` read the syntax that
+  published highlight, tag and local query files use: siblings in a group such as
+  `((comment)* @doc . (function))`, a quantifier at the start of a pattern,
+  `!field`, several captures on a node, `(ERROR)`, `(supertype/kind)`, `?` on a
+  required child, `#not-any-of?` and literals without quotes. Other predicates
+  that end in `?` or `!`, such as `#lua-match?`, are kept with the pattern for the
+  caller to apply. `#any-eq?`, `#any-not-eq?`, `#any-match?` and
+  `#any-not-match?` are still refused (#876).
+
+- `adze::ts_compat` has the node methods that programs for the Tree-sitter Rust
+  binding use most and that were missing: `Node::children`, `named_children`,
+  `children_by_field_name`, `children_by_field_id`, `child_with_descendant`,
+  `field_name_for_named_child` and `id`, and `Tree::walk`. Nodes can be compared
+  and used as keys, and the names they return live as long as the tree (#878).
 
 ### Changed
 
@@ -32,6 +50,8 @@ Changes for the release after 0.10.0.
   `adze` and `adze-tool` in one step. The [upgrade
   guide](docs/how-to/upgrade-a-parser.md#behavior-changes-after-0100) lists what
   to check in an existing project (#1139).
+- `{:?}` of a `ts_compat::Node` writes its kind and positions, as in Tree-sitter.
+  It used to write the whole document (#878).
 - With `glr`, empty text that an ambiguous grammar does not accept gives the
   outcome `Failed`, as without `glr`. It used to be `Recovered`, with a tree of
   missing tokens (#875).
@@ -44,9 +64,10 @@ Changes for the release after 0.10.0.
   `with_ambiguity_limit` nothing changes. A few texts get another tree, the one
   that Tree-sitter has, because it drops the reading with the higher score: a Go
   parameter list with ten or more entries, and some nested C++ templates (#876).
-- Parsing and `reparse` with an imported grammar take 24 to 45 % less time on
-  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds.
-  The trees, messages and ambiguities are the same (#876).
+- Parsing and `reparse` with an imported grammar take 60 to 80 % less time on
+  large files of C++, Go, Java, JavaScript, Kotlin and Python in optimized builds,
+  and need about half the memory on the way. A document takes a quarter less. Apart
+  from the exceptions above, trees, messages and ambiguities are the same (#876).
 - Projects with a large grammar build faster and with less memory. For the
   published Swift grammar, compiling the generated module takes 9 seconds and
   1.3 GB instead of 74 seconds and 4.9 GB, because the typed accessors share
@@ -76,6 +97,21 @@ Changes for the release after 0.10.0.
   of them, as they do before the limit. Each of them used to be its own error,
   so 100 KB could list tens of thousands. This applies with and without `glr`.
   Trees and valid input are unchanged.
+- Errors for broken source files point at the mistake more often, in imported
+  and in Rust grammars, with and without `glr` (#875):
+  - A missing bracket, a stray comma or a quote without a partner gives one error
+    instead of one on many later lines. The parser prefers a repair after which
+    it can read 24 more tokens.
+  - A stray `,` or `;` is marked alone. A token for the text of a macro or of an
+    unquoted value no longer names it together with the rest of the line.
+  - A list of more than 12 expected tokens shows the 8 that are most often
+    missing and the number of the others. The `expected` field keeps them all.
+  - The pattern of a line break is called `newline`.
+
+  Of about 3,500 broken files in 15 languages, with one mistake each, 577 give
+  fewer errors or keep more of the tree than before, and 70 give more errors or
+  keep less. Heavily damaged files can take up to twice as long and list more
+  errors, because fewer lines are skipped.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. For the eleven of them with real files at hand, all
@@ -91,8 +127,18 @@ Changes for the release after 0.10.0.
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
-  468 have an equal tree. A grammar is refused only if an external scanner could
-  find a token behind the empty one, as in Perl (#876).
+  468 have an equal tree. A grammar is refused only if both the lexer and an
+  external scanner could find a token behind the empty one, as in the older Perl
+  grammar (#876).
+- Where a token of an imported grammar can match nothing, the parser asks the
+  external scanner first only for tokens that fit in front of it, and for those
+  behind it once the lexer has found no text, as Tree-sitter does. In the
+  maintained Perl grammar, documentation behind `__END__` is now a `pod` node, and
+  all of 1,487 real files have an equal tree (#876).
+- With `glr`, valid text on a very long line of an imported grammar can take less
+  time. Where nothing in a state fits, but the lexer finds a token of another
+  state, the external scanner no longer reads to the end of the line. A line of
+  56 KB in Scala takes 0.2 s instead of 1 s (#876).
 - The import accepts the published grammar of SystemVerilog. The lexer merges
   equal states before it checks the size of a token, also in patterns with a
   loop. Of 1,970 real files that Tree-sitter accepts, 1,964 have an equal tree
@@ -200,6 +246,19 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- `parse_document` works for an imported Swift grammar. It refused every text with
+  `invalid generated field projection`, as for any grammar with a field that holds
+  a hidden rule whose parts include another hidden rule with several forms (#876).
+- In queries for imported grammars, a pattern can name a comment that has parts
+  inside any node, as in `(block (line_comment) @c)` for Rust, and a field that
+  lies inside a supertype, as in `(chunk local_declaration: (_) @d)` for Lua.
+  Both were refused. `_` no longer selects a token that has a field but no node
+  in Tree-sitter (#876).
+- A supertype in a query, such as `(expression) @e` or
+  `(type/identifier) @t`, selects a node only where the grammar reads it as that
+  supertype. It selected every node of the kinds that the supertype lists (#876).
+- `adze::parser_v4::Parser` creates a registered scanner for each parse. It kept
+  one for all its parses, so state from one text reached the next (#879).
 - A query pattern with a field finds its nodes in imported grammars where
   several forms of a rule fit the same children, or where a field holds a
   supertype. Patterns such as `(assignment left: (identifier) @x)` for Ruby or
@@ -264,6 +323,10 @@ Changes for the release after 0.10.0.
   `unsafe` block" and "should have a snake case name" (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
+- Unfinished text in imported Python and TypeScript grammars, such as
+  `def f(a):` and a next line `g(a`, gives an error at its end and a tree. The
+  parse failed with the internal error "too many zero-width tokens" and kept no
+  tree (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from
   its siblings. The parser could refuse valid input when they were merged
   (#876).
@@ -273,6 +336,9 @@ Changes for the release after 0.10.0.
   Direct users of `adze-glr-core` can call `Driver::parse_with_recovery` (#875).
 - `display_with_source` no longer shows only an empty line when unfinished input
   ends in a line break. It shows the last text above that line (#875).
+- With `glr`, a missing part gives a normal error and keeps the tree when an
+  external scanner finds an empty token every time it is asked. The parse failed
+  with "too many zero-width tokens" (#931).
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
 - A comment that consists of several tokens, as in imported Rust, C# and PHP

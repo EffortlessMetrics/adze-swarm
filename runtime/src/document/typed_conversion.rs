@@ -99,7 +99,7 @@ pub(super) fn flat_subtree_to_parsed_node(
     root_id: NodeId,
 ) -> Option<crate::pure_parser::ParsedNode> {
     let subtree = tree.subtree_range(root_id)?;
-    if tree.links.first()?.incoming.is_some() || tree.root_id() != NodeId::new(0) {
+    if tree.links.first()?.incoming().is_some() || tree.root_id() != NodeId::new(0) {
         return None;
     }
     let mut completed: Vec<(NodeId, crate::pure_parser::ParsedNode)> = Vec::new();
@@ -416,17 +416,17 @@ mod tests {
             );
         };
         let mut broken = tree.clone();
-        broken.links[0].incoming = std::num::NonZeroUsize::new(1);
+        broken.links[0].incoming = Short(1);
         reject(&broken);
         let mut broken = tree.clone();
-        broken.links[1].incoming = None;
+        broken.links[1].incoming = Short(0);
         reject(&broken);
         broken.links[1].incoming = broken.links[2].incoming;
         reject(&broken);
         let mut broken = tree;
-        broken.links[1].subtree_end = 3;
+        broken.links[1].subtree_end = Short(3);
         reject(&broken);
-        broken.links[1].subtree_end = usize::MAX;
+        broken.links[1].subtree_end = Short(u32::MAX);
         reject(&broken);
     }
 
@@ -446,9 +446,9 @@ mod tests {
         let language = conversion_language();
         let mut tree = build_flat_tree(&root, "xy", &language, 0);
         tree.edges.push(EdgeRecord {
-            parent_id: NodeId::new(2),
-            child_id: NodeId::new(1),
-            child_index: 0,
+            parent_id: Short(2),
+            child_id: Short(1),
+            child_index: Short(0),
             field_id: None,
             unresolved_field_name: None,
         });
@@ -484,9 +484,9 @@ mod tests {
         let language = conversion_language();
         let mut tree = build_flat_tree(&root, "xy", &language, 0);
         tree.edges.push(EdgeRecord {
-            parent_id: NodeId::new(1),
-            child_id: NodeId::new(3),
-            child_index: 0,
+            parent_id: Short(1),
+            child_id: Short(3),
+            child_index: Short(0),
             field_id: None,
             unresolved_field_name: None,
         });

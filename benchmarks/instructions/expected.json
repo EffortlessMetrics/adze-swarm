@@ -1,10 +1,10 @@
 {
   "limit_percent": 3,
   "instructions": {
-    "glr/java": 424873205,
-    "glr/python": 288224143,
-    "lr/css": 60986520,
-    "lr/json": 56807374,
-    "lr/lua": 100025267
+    "glr/java": 211231066,
+    "glr/python": 130711975,
+    "lr/css": 61990617,
+    "lr/json": 57809932,
+    "lr/lua": 102843736
   }
 }

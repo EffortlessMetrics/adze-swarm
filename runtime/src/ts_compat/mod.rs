@@ -27,6 +27,13 @@ pub struct Point {
     pub column: u32,
 }
 
+/// Writes `(row, column)`, as Tree-sitter does.
+impl std::fmt::Display for Point {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}, {})", self.row, self.column)
+    }
+}
+
 impl From<DocumentPoint> for Point {
     fn from(value: DocumentPoint) -> Self {
         Self {
@@ -281,6 +288,9 @@ impl Language {
 }
 
 /// A parser that can parse source code using a language.
+///
+/// It can move to another thread. Threads that parse at the same time each
+/// need their own, and can share the [`Language`].
 pub struct Parser {
     core: Option<CoreParser>,
     lang: Option<Arc<Language>>,
@@ -402,6 +412,11 @@ impl Tree {
         Node::new(self, self.syntax().root_id())
     }
 
+    /// Create a cursor that starts at the root node.
+    pub fn walk(&self) -> TreeCursor<'_> {
+        self.root_node().walk()
+    }
+
     /// Get the root kind as a string.
     pub fn root_kind(&self) -> &str {
         self.root_node().display_name()
@@ -448,7 +463,7 @@ impl Tree {
 ///
 /// Nodes are lightweight `(tree, id)` handles over the owning document's
 /// canonical flat records: no cloned subtrees, no pointer-identity searches.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Node<'a> {
     tree: &'a Tree,
     id: NodeId,
@@ -485,8 +500,17 @@ impl<'a> Node<'a> {
             .field_name_for_id(field_id.get())
     }
 
+    /// Get a number that no other node of this tree has.
+    ///
+    /// Nodes of two documents that exist at the same time differ too. Clones
+    /// of a tree share the numbers. A later parse gives new ones.
+    pub fn id(&self) -> usize {
+        self.record()
+            .map_or(0, |record| std::ptr::from_ref(record).addr())
+    }
+
     /// Get the language that was used to parse this node's tree.
-    pub fn language(&self) -> &Language {
+    pub fn language(&self) -> &'a Language {
         self.tree.language()
     }
 
@@ -505,7 +529,7 @@ impl<'a> Node<'a> {
     }
 
     /// Get the kind of this node as a string.
-    pub fn kind(&self) -> &str {
+    pub fn kind(&self) -> &'a str {
         self.display_name()
     }
 
@@ -530,7 +554,7 @@ impl<'a> Node<'a> {
     ///
     /// Alias-visible `kind()` may differ from this value when production alias
     /// metadata applies.
-    pub fn grammar_name(&self) -> &str {
+    pub fn grammar_name(&self) -> &'a str {
         self.tree
             .document
             .language()
@@ -594,6 +618,110 @@ impl<'a> Node<'a> {
     /// Get a child by index.
     pub fn child(&self, index: usize) -> Option<Node<'a>> {
         self.child_id(index).map(|id| Node::new(self.tree, id))
+    }
+
+    /// Iterate over this node's children.
+    ///
+    /// The cursor is reset to this node first. Get one from [`Node::walk`] or
+    /// [`Tree::walk`] and reuse it for further calls.
+    pub fn children<'cursor>(
+        &self,
+        cursor: &'cursor mut TreeCursor<'a>,
+    ) -> impl ExactSizeIterator<Item = Node<'a>> + use<'a, 'cursor> {
+        cursor.reset(*self);
+        cursor.goto_first_child();
+        (0..self.child_count()).map(move |_| {
+            let child = cursor.node();
+            cursor.goto_next_sibling();
+            child
+        })
+    }
+
+    /// Iterate over this node's named children. See also [`Node::children`].
+    pub fn named_children<'cursor>(
+        &self,
+        cursor: &'cursor mut TreeCursor<'a>,
+    ) -> impl ExactSizeIterator<Item = Node<'a>> + use<'a, 'cursor> {
+        cursor.reset(*self);
+        cursor.goto_first_child();
+        (0..self.named_child_count()).map(move |_| {
+            while !cursor.node().is_named() && cursor.goto_next_sibling() {}
+            let child = cursor.node();
+            cursor.goto_next_sibling();
+            child
+        })
+    }
+
+    /// Iterate over the children with the given field name. See also
+    /// [`Node::children`].
+    pub fn children_by_field_name<'cursor>(
+        &self,
+        field_name: &str,
+        cursor: &'cursor mut TreeCursor<'a>,
+    ) -> impl Iterator<Item = Node<'a>> + use<'a, 'cursor> {
+        let language = self.language();
+        let field = language
+            .field_id_for_name(field_name)
+            .and_then(|id| language.field_name_for_id(id.get()));
+        self.children_in_field(field, cursor)
+    }
+
+    /// Iterate over the children with the given field id. See also
+    /// [`Node::children`].
+    pub fn children_by_field_id<'cursor>(
+        &self,
+        field_id: FieldId,
+        cursor: &'cursor mut TreeCursor<'a>,
+    ) -> impl Iterator<Item = Node<'a>> + use<'a, 'cursor> {
+        let field = self.language().field_name_for_id(field_id.get());
+        self.children_in_field(field, cursor)
+    }
+
+    fn children_in_field<'cursor>(
+        &self,
+        field: Option<&'a str>,
+        cursor: &'cursor mut TreeCursor<'a>,
+    ) -> impl Iterator<Item = Node<'a>> + use<'a, 'cursor> {
+        cursor.reset(*self);
+        let mut more = field.is_some() && cursor.goto_first_child();
+        std::iter::from_fn(move || {
+            while more {
+                let child = (cursor.field_name() == field).then(|| cursor.node());
+                more = cursor.goto_next_sibling();
+                if child.is_some() {
+                    return child;
+                }
+            }
+            None
+        })
+    }
+
+    /// Get this node's child that is or contains the given descendant.
+    ///
+    /// The result is `None` if `descendant` is not below this node.
+    pub fn child_with_descendant(&self, descendant: Node<'a>) -> Option<Node<'a>> {
+        let syntax = self.tree.syntax();
+        // The two handles can come from clones of one tree.
+        if !std::ptr::eq(syntax, descendant.tree.syntax())
+            || descendant.id == self.id
+            || !syntax
+                .subtree_range(self.id)?
+                .contains(&descendant.id.as_usize())
+        {
+            return None;
+        }
+        // Ids are in preorder, so the last child that does not start behind
+        // the descendant holds it.
+        let (mut low, mut high) = (0, self.child_count());
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if self.child_id(middle)?.as_usize() <= descendant.id.as_usize() {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        self.child(low)
     }
 
     /// Get this node's first child that contains or starts after the given byte.
@@ -815,7 +943,7 @@ impl<'a> Node<'a> {
     }
 
     /// Get the field name attached to this node's edge from its parent.
-    pub fn field_name(&self) -> Option<&str> {
+    pub fn field_name(&self) -> Option<&'a str> {
         self.tree
             .syntax()
             .parent_edge_record(self.id)
@@ -824,9 +952,14 @@ impl<'a> Node<'a> {
     }
 
     /// Get the field name for a child edge by child index.
-    pub fn field_name_for_child(&self, index: usize) -> Option<&str> {
+    pub fn field_name_for_child(&self, index: usize) -> Option<&'a str> {
         let edge = self.tree.syntax().child_edge_record(self.id, index)?;
         self.field_name_for_id(edge.field_id()?)
+    }
+
+    /// Get the field name of a named child by named-child index.
+    pub fn field_name_for_named_child(&self, index: u32) -> Option<&'a str> {
+        self.named_child(usize::try_from(index).ok()?)?.field_name()
     }
 
     /// Get the nonzero Tree-sitter-style field id for a child edge by child index.
@@ -836,11 +969,12 @@ impl<'a> Node<'a> {
     }
 
     /// Get the first child attached through the given field name.
-    pub fn child_by_field_name(&self, field_name: &str) -> Option<Node<'a>> {
+    pub fn child_by_field_name(&self, field_name: impl AsRef<[u8]>) -> Option<Node<'a>> {
+        let field_name = field_name.as_ref();
         let syntax = self.tree.syntax();
         (0..self.child_count()).find_map(|index| {
             let edge = syntax.child_edge_record(self.id, index)?;
-            (self.field_name_for_id(edge.field_id()?) == Some(field_name))
+            (self.field_name_for_id(edge.field_id()?)?.as_bytes() == field_name)
                 .then(|| Node::new(self.tree, edge.child_id()))
         })
     }
@@ -889,6 +1023,35 @@ impl<'a> Node<'a> {
     /// Get the text content of this node as a string.
     pub fn text(&self, source: &[u8]) -> String {
         self.utf8_text(source).unwrap_or("").to_string()
+    }
+}
+
+/// Two nodes are equal if they are the same node of the same tree, or of a clone
+/// of it. Nodes with the same kind and text are not.
+impl PartialEq for Node<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl Eq for Node<'_> {}
+
+impl std::hash::Hash for Node<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
+/// Writes the kind and the positions, as Tree-sitter does.
+impl std::fmt::Debug for Node<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{{Node {} {} - {}}}",
+            self.kind(),
+            self.start_position(),
+            self.end_position()
+        )
     }
 }
 
@@ -1072,7 +1235,7 @@ impl<'a> TreeCursor<'a> {
     }
 
     /// Get the field name attached to the current node's parent edge.
-    pub fn field_name(&self) -> Option<&str> {
+    pub fn field_name(&self) -> Option<&'a str> {
         if self.parents.is_empty() {
             return None;
         }

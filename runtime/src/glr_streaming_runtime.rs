@@ -95,8 +95,6 @@ pub(crate) enum Ambiguities {
     Summarize,
     /// Summarize, and name the tree with this [`TreeMark`] as the selected one.
     Around(TreeMark),
-    /// The caller can ask for the summary afterwards.
-    Later,
     Skip,
 }
 
@@ -288,9 +286,6 @@ pub(crate) struct DispatchedParse {
     /// Empty for valid input, and for the routes that describe repairs only
     /// in their tree: fixed tokens and external scanners.
     pub(crate) repaired: Vec<StreamingFailure>,
-    /// Set after [`Ambiguities::Later`] if the parse did not look for other
-    /// readings. [`Ambiguities::Around`] finds them.
-    pub(crate) unsummarized: Option<TreeMark>,
 }
 
 /// Project the selected driver result once for both generated entry points.
@@ -318,10 +313,17 @@ pub(crate) fn parse_dispatched_glr(
         mistakes.into_iter().map(describe).collect::<Vec<_>>()
     };
     if dispatch == EngineDispatch::StreamingGlr
-        && let Some(followed) = parse_as_tree_sitter(input, language, parse_table, ambiguities)
+        && ambiguities == Ambiguities::Skip
+        && follows_tree_sitter(language)
+        && let Ok(result) = parse_followed(input, language, parse_table, &mut failure)
     {
-        return Ok(followed);
+        note_streaming_parse();
+        return Ok(DispatchedParse {
+            result,
+            repaired: Vec::new(),
+        });
     }
+    failure = FailureContext::default();
     match dispatch {
         EngineDispatch::StreamingGlr => parse_streaming_inner(
             input,
@@ -350,7 +352,6 @@ pub(crate) fn parse_dispatched_glr(
     .map(|(result, mistakes)| DispatchedParse {
         result,
         repaired: describe(mistakes),
-        unsummarized: None,
     })
     .map_err(|error| {
         let mut failures = describe(std::mem::take(&mut failure.mistakes));
@@ -365,40 +366,52 @@ pub(crate) fn parse_dispatched_glr(
     })
 }
 
-/// Parse with Tree-sitter's own steps if the caller has no use for the other
-/// readings. It takes a fraction of the time that following all of them does.
+/// Whether a parse takes Tree-sitter's own steps if the caller has no use for
+/// the other readings. It takes a fraction of the time that following all of
+/// them does.
 ///
-/// `None` if the text has a mistake, if the caller wants a summary now or has
-/// lowered the ambiguity limit, or if Tree-sitter's steps cannot be repeated.
-/// The driver parses the text then, as it does for any other grammar.
-fn parse_as_tree_sitter(
+/// Not if the caller has lowered the ambiguity limit. The driver parses the
+/// text then, as it does for any other grammar. It also does so if the text has
+/// a mistake, or if Tree-sitter's steps cannot be repeated.
+fn follows_tree_sitter(language: &TSLanguage) -> bool {
+    language.is_imported()
+        && !language.is_followed()
+        && language.lex_fn.is_some()
+        && crate::ambiguity_budget::ambiguity_limit() == usize::MAX
+}
+
+/// The rows of a document for text without mistakes, if the parse can take
+/// Tree-sitter's own steps. [`Ambiguities::Around`] the [`followed_tree_mark`]
+/// finds the other readings.
+pub(crate) fn parse_followed_rows<'n>(
     input: &str,
     language: &'static TSLanguage,
     parse_table: Tables<'_>,
-    ambiguities: Ambiguities,
-) -> Option<DispatchedParse> {
-    let summary = match ambiguities {
-        Ambiguities::Later => true,
-        Ambiguities::Skip => false,
-        Ambiguities::Summarize | Ambiguities::Around(_) => return None,
-    };
-    if !language.is_imported()
-        || language.is_followed()
-        || language.lex_fn.is_none()
-        || crate::ambiguity_budget::ambiguity_limit() != usize::MAX
-    {
+    field_names: &[Option<&'n str>],
+) -> Option<crate::document::SourceNodes<'n>> {
+    if !follows_tree_sitter(language) {
         return None;
     }
-    let driver = Driver::with_tables(parse_table);
-    let mut failure = FailureContext::default();
-    let (result, mark) =
-        parse_followed(&driver, input, language, parse_table, &mut failure).ok()?;
+    let extras = ExtraReader::new(language).without_scans();
+    let rows = tree_sitter_order::live::follow(input, language, parse_table, &extras, |tree| {
+        let extras = extras.take_skipped();
+        tree.rows(language, &extras, input.len(), field_names)
+    });
+    let rows = rows.ok()?;
     note_streaming_parse();
-    Some(DispatchedParse {
-        result,
-        repaired: Vec::new(),
-        unsummarized: summary.then_some(mark),
-    })
+    Some(rows)
+}
+
+/// The mark of the tree that Tree-sitter's own steps find.
+pub(crate) fn followed_tree_mark(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+) -> Option<TreeMark> {
+    let mut failure = FailureContext::default();
+    let (forest, extras) = follow_to_forest(input, language, parse_table, &mut failure).ok()?;
+    let tree = selected_tree(&forest, &extras, language, parse_table).ok()?;
+    Some(TreeMark::of(selection_entries(&tree.root)))
 }
 
 fn note_streaming_parse() {
@@ -599,8 +612,7 @@ fn parse_unrepaired(
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     if language.is_followed() {
-        return parse_followed(driver, input, language, parse_table, failure)
-            .map(|(parsed, _)| parsed);
+        return parse_followed(input, language, parse_table, failure);
     }
     let extras = ExtraReader::new(language);
     let mut lex_failure_pos = None;
@@ -732,35 +744,53 @@ fn parse_unrepaired(
 
 /// Parse with Tree-sitter's own steps, which find one tree.
 fn parse_followed(
-    driver: &Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
     parse_table: Tables<'_>,
     failure: &mut FailureContext,
-) -> Result<(StreamingGlrParseResult, TreeMark), GlrError> {
+) -> Result<StreamingGlrParseResult, GlrError> {
+    let (forest, extras) = follow_to_forest(input, language, parse_table, failure)?;
+    let mut parsed = selected_tree(&forest, &extras, language, parse_table)?;
+    parsed.root = extras.around(language, parsed.root, input.len());
+    Ok(parsed)
+}
+
+fn follow_to_forest(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+    failure: &mut FailureContext,
+) -> Result<(Forest, SkippedExtras), GlrError> {
     let extras = ExtraReader::new(language).without_scans();
-    let scanner = (language.external_scanner.scan)
-        .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
-    let forest =
-        tree_sitter_order::live::follow(driver, input, language, parse_table, &extras, scanner)
-            .map_err(|(at, error)| {
-                failure.checkpoint = at;
-                error
-            })?;
+    let forest = tree_sitter_order::live::follow(input, language, parse_table, &extras, |tree| {
+        Driver::with_tables(parse_table).forest_of(tree.forest()?)
+    })
+    .map_err(|(at, error)| {
+        failure.checkpoint = at;
+        error
+    })?;
     let mut extras = extras.take_skipped();
     extras.text_end = input.len();
-    let mut parsed = materialize_roots_with_extras(
-        &forest,
+    Ok((forest, extras))
+}
+
+/// The one tree of a forest from [`follow_to_forest`], without the extras
+/// around it.
+fn selected_tree(
+    forest: &Forest,
+    extras: &SkippedExtras,
+    language: &'static TSLanguage,
+    parse_table: Tables<'_>,
+) -> Result<StreamingGlrParseResult, GlrError> {
+    materialize_roots_with_extras(
+        forest,
         forest.view().roots(),
         language,
         parse_table,
         &parse_table.grammar,
-        &extras,
+        extras,
         Ambiguities::Skip,
-    )?;
-    let mark = TreeMark::of(selection_entries(&parsed.root));
-    parsed.root = extras.around(language, parsed.root, input.len());
-    Ok((parsed, mark))
+    )
 }
 
 /// The driver gets an extra with parts as one token, which every state skips.
@@ -1195,6 +1225,8 @@ fn glr_expected_token_names(language: &'static TSLanguage, expected: &[SymbolId]
     let mut names: Vec<String> = expected
         .iter()
         .map(|symbol| glr_symbol_name(language, *symbol))
+        // A NUL token has no name to show.
+        .filter(|name| !name.is_empty())
         .collect();
     names.sort();
     names.dedup();

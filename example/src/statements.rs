@@ -174,3 +174,61 @@ pub mod ambiguous {
         _whitespace: (),
     }
 }
+
+/// Calls without an end token. After a missing `)`, the next line reads as more
+/// arguments, so tests check that the call is closed instead. The sum is
+/// ambiguous, so with the `glr` feature this uses the streaming parser.
+#[adze::grammar("calls")]
+pub mod calls {
+    /// One or more calls.
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Program {
+        /// The calls in source order.
+        #[adze::repeat(non_empty = true)]
+        pub statements: Vec<Statement>,
+    }
+
+    /// `name(value, value)`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Statement {
+        /// What is called.
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        #[adze::leaf(text = "(")]
+        _open: (),
+        /// The arguments.
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(
+            #[adze::leaf(text = ",")]
+            ()
+        )]
+        pub arguments: Vec<Value>,
+        #[adze::leaf(text = ")")]
+        _close: (),
+    }
+
+    /// A number, a nested call, quoted text or a sum.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Value {
+        /// Decimal digits.
+        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.to_string())] String),
+        /// `name(value)`
+        Call(Box<Statement>),
+        /// `'text'`
+        Quoted(
+            #[adze::leaf(text = "'")] (),
+            #[adze::leaf(pattern = r"[^']+", transform = |v| v.to_string())] String,
+            #[adze::leaf(text = "'")] (),
+        ),
+        /// `left + right`, grouped either way.
+        Add(Box<Value>, #[adze::leaf(text = "+")] (), Box<Value>),
+    }
+
+    /// Whitespace between tokens.
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}

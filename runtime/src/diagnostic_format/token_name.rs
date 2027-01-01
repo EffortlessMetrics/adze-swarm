@@ -38,8 +38,17 @@ pub(super) fn token_name(pattern: &str) -> Option<&'static str> {
 fn exact_name(pattern: &str) -> Option<&'static str> {
     match pattern {
         r"\d+" | r"\d" | "[0-9]+" | "[0-9]" => Some("number"),
-        "[a-zA-Z_][a-zA-Z0-9_]+" | "[a-z]+" | "[a-z_]+" => Some("identifier"),
+        "[a-zA-Z_][a-zA-Z0-9_]+"
+        | "[a-z]+"
+        | "[a-z_]+"
+        | "[a-zA-Z]+"
+        | "[A-Za-z]+"
+        | "[a-zA-Z_]+"
+        | "[A-Za-z_]+" => Some("identifier"),
         r"\s+" | r"\s" => Some("whitespace"),
+        r"\n" | r"\n+" | r"\r?\n" | r"(\r?\n)+" | r"\r\n|\n" | r"[\r\n]+" | r"[\r\n]" => {
+            Some("newline")
+        }
         _ => None,
     }
 }
@@ -147,7 +156,8 @@ fn number_form(part: &str) -> Option<NumberForm> {
     let mut chars = part.chars().peekable();
     skip_sign(&mut chars);
     let mut form = NumberForm::Plain;
-    let mut depth = 0_usize;
+    // What came before each group that is still open.
+    let mut groups = Vec::new();
     let mut points = 0_usize;
     let mut previous = None;
     let mut has_digits = false;
@@ -164,24 +174,38 @@ fn number_form(part: &str) -> Option<NumberForm> {
             'e' | 'E' => Item::Exponent,
             'x' | 'X' | 'o' | 'O' | 'b' | 'B' => Item::Prefix,
             '(' => {
-                depth += 1;
+                groups.push(previous);
                 if chars.next_if_eq(&'?').is_some() {
                     chars.next_if_eq(&':')?;
                 }
                 continue;
             }
             ')' => {
-                depth = depth.checked_sub(1)?;
+                let before = groups.pop()?;
                 // A repeated fraction is a version, not a number.
                 if points > 0 && matches!(chars.peek(), Some('*' | '+')) {
                     return None;
                 }
+                if is_optional(&mut chars) {
+                    if is_unfinished(previous) && !is_unfinished(before) {
+                        return None;
+                    }
+                    previous = before;
+                }
                 continue;
             }
             '|' if is_unfinished(previous) => return None,
-            '?' | '*' | '+' | '|' => continue,
+            '|' => {
+                previous = groups.last().copied().flatten();
+                continue;
+            }
+            '?' | '*' | '+' => continue,
             _ => return None,
         };
+        // `5e` is no number.
+        if previous == Some(Item::Exponent) && item != Item::Digits {
+            return None;
+        }
         match (item, previous) {
             (Item::Digits | Item::Point, _) => {}
             (Item::Separator | Item::Exponent, Some(_)) => {}
@@ -193,7 +217,7 @@ fn number_form(part: &str) -> Option<NumberForm> {
         }
         if item == Item::Point {
             points += 1;
-            let required = depth == 0 && !matches!(chars.peek(), Some('?' | '*'));
+            let required = groups.is_empty() && !is_optional(&mut chars);
             if required && form == NumberForm::Plain {
                 form = NumberForm::WithPoint;
             }
@@ -202,7 +226,11 @@ fn number_form(part: &str) -> Option<NumberForm> {
             skip_sign(&mut chars);
         }
         has_digits |= item == Item::Digits;
-        previous = Some(item);
+        // `1e` still lacks its digits after `\d*`.
+        let digits = matches!(item, Item::Digits | Item::HexDigits);
+        if !(digits && is_unfinished(previous) && is_optional(&mut chars)) {
+            previous = Some(item);
+        }
     }
     (has_digits && !is_unfinished(previous) && points <= 1).then_some(form)
 }
@@ -222,6 +250,11 @@ fn is_unfinished(last: Option<Item>) -> bool {
     matches!(last, Some(Item::Separator | Item::Exponent | Item::Prefix))
 }
 
+/// Whether the part that was just read may be left out.
+fn is_optional(chars: &mut Peekable<Chars<'_>>) -> bool {
+    matches!(chars.peek(), Some('?' | '*'))
+}
+
 /// Skip `-?`, `[+-]?` and their variants.
 fn skip_sign(chars: &mut Peekable<Chars<'_>>) {
     let mut ahead = chars.clone();
@@ -229,10 +262,8 @@ fn skip_sign(chars: &mut Peekable<Chars<'_>>) {
         Some('-') => true,
         Some('[') => {
             let class: String = ahead.by_ref().take_while(|c| *c != ']').collect();
-            matches!(
-                class.as_str(),
-                "+-" | "-+" | r"+\-" | r"\-+" | r"\+\-" | "-" | "+"
-            )
+            let class = class.replace(r"\-", "-").replace(r"\+", "+");
+            matches!(class.as_str(), "+-" | "-+" | "-" | "+")
         }
         _ => false,
     };
@@ -330,6 +361,11 @@ mod tests {
                 r"0x[0-9a-fA-F_]+|\d[\d_]*",
                 r"\d+\.?\d*",
                 r"\d(?:_?\d)*",
+                r"\d+(?:_\d+)*",
+                r"\d+e(?:\d+|\d)",
+                r"[\-\+]?\d+",
+                r"[\-]?\d+",
+                r"[\+]\d+",
             ],
         );
         check(
@@ -349,6 +385,7 @@ mod tests {
             Some("identifier"),
             &[
                 "[a-zA-Z_][a-zA-Z0-9_]*",
+                "[a-zA-Z_]+",
                 "[A-Za-z_][A-Za-z0-9_]*",
                 r"[a-zA-Z_]\w*",
                 r"[_a-zA-Z$][\da-zA-Z_$]*",
@@ -377,9 +414,17 @@ mod tests {
                 r"\.",
                 r"\.?",
                 r"\d+e",
+                r"\d+e_",
                 r"\d+_",
                 r"\d+|0x",
                 r"(?:\d+e|\d+)",
+                r"\d+e(?:\d+)?",
+                r"\d+e(?:\d+|)",
+                r"\d+e\d*",
+                r"\d+(?:e(?:\d+)?)?",
+                r"(?:\d+e)?",
+                r"0x[0-9a-fA-F]*",
+                r"[\\-]\d+",
                 "[0-9-]+",
                 "[0-_]+",
                 r"[\\]\d+",
