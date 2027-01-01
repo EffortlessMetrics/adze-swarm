@@ -614,7 +614,8 @@ mod tests {
     fn test_keyword_boundaries_follow_what_a_token_matches() {
         type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
         // Tree-sitter 0.27.3 gives a token that is a rule behind the `word` rule
-        // no boundary, and so does the engine for imported grammars.
+        // no boundary, and so does the engine for imported grammars. See
+        // `keywords_end_where_tree_sitter_ends_them`.
         for (parse, words, has_boundary) in [
             (one_kw::parse_document as Parse, &["if"][..], true),
             (seq_kw::parse_document, &["if"], true),
