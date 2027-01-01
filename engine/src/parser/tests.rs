@@ -103,7 +103,7 @@ fn language() -> TSLanguage {
         reduce(WORDS, 2),
         shift(2, true),
     ];
-    let table = vec![
+    let table: Vec<[u16; SYMBOLS]> = vec![
         [0, 0, 0, 0],
         [3, 1, 3, 4],
         [5, 5, 0, 0],
@@ -127,7 +127,7 @@ fn language() -> TSLanguage {
         reserved_word_set_id: 0,
     };
     language.lex_modes = leak(vec![lex_mode; table.len()]).cast();
-    language.parse_table = leak(table).cast();
+    language.parse_table = leak(table).cast::<u16>();
     language.parse_actions = leak(actions);
     language.symbol_names = leak(names.iter().map(|name| name.as_ptr()).collect());
     language.symbol_metadata = leak([false, true, true, false].map(metadata).to_vec());
@@ -285,6 +285,7 @@ fn check_edits(exact: bool) {
     let mut text = "ab cde f ".repeat(3000);
     let (mut tree, all_tokens) = parser.parse(None, &text);
     assert_eq!(nodes(&tree, true).len(), 9001);
+    assert!(!nodes(&tree, true).iter().any(|facts| facts.5), "a mistake");
     assert!(all_tokens <= 9001);
     for (start, old_length, new) in [
         (0, 0, "x"),
