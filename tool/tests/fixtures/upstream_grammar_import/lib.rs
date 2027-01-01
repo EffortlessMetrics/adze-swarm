@@ -2311,7 +2311,11 @@ fn a_parse_stops_everywhere_and_leaves_nothing_behind() {
     // Valid text takes Tree-sitter's own steps, and a mistake the driver.
     stops!(ties, "a * b; a<b<c> > d; {a(b * c)}", "a * b; a<b ? c; (d");
     stops!(stacks, "[ a -b c ];", "[ a -b c ]; a ? b; [ a ];");
-    stops!(comments, r#""a" a: /* two */ b: # c"#, "a: /* one */ ) # two\n b:");
+    stops!(
+        comments,
+        r#""a" a: /* two */ b: # c"#,
+        "a: /* one */ ) # two\n b:"
+    );
     stops!(
         forked_comments,
         r#""a" a: /* two */ b: # c"#,

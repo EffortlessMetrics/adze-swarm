@@ -61,16 +61,6 @@ pub(super) fn subtree_to_node_with(
     }
     let mut frames = vec![frame(subtree)];
     loop {
-        if crate::parse_stop::requested() {
-            // Nobody gets to see the tree. Drop it without recursion.
-            let mut rest: Vec<Subtree> = Vec::new();
-            if let Some(frame) = frames.last_mut() {
-                rest.extend(frame.remaining.by_ref());
-            }
-            while let Some(mut subtree) = rest.pop() {
-                rest.append(&mut subtree.children);
-            }
-        }
         let next = frames
             .last_mut()
             .expect("root frame exists")
