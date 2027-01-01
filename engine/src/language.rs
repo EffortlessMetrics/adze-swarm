@@ -351,6 +351,19 @@ impl Lang {
         field!(self.alias_sequences).wrapping_add(usize::from(production) * length)
     }
 
+    /// The same as a slice, which is empty if there are no aliases.
+    #[inline]
+    #[must_use]
+    pub(crate) fn alias_row<'a>(self, production: u16) -> &'a [TSSymbol] {
+        let sequence = self.alias_sequence(production);
+        if sequence.is_null() {
+            return &[];
+        }
+        let length = usize::from(field!(self.max_alias_sequence_length));
+        // SAFETY: the table has a row of this length for each production.
+        unsafe { std::slice::from_raw_parts(sequence, length) }
+    }
+
     /// `ts_language_alias_at`. An extra at the end of a node can have the index
     /// after the last one.
     #[inline]

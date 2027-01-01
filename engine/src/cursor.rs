@@ -76,8 +76,8 @@ const FIRST_CAPACITY: u32 = 32;
 /// goes there.
 struct Children<'a> {
     list: &'a [Subtree],
-    /// Null if no child has an alias.
-    aliases: *const TSSymbol,
+    /// Empty if no child has an alias.
+    aliases: &'a [TSSymbol],
     position: Length,
     child_index: u32,
     structural_child_index: u32,
@@ -90,7 +90,7 @@ impl<'a> Children<'a> {
     fn from(parent: Subtree, language: Lang, entry: &Entry) -> Self {
         Self {
             list: parent.children(),
-            aliases: language.alias_sequence(parent.production_id()),
+            aliases: language.alias_row(parent.production_id()),
             position: entry.position,
             child_index: entry.child_index,
             structural_child_index: entry.structural_child_index,
@@ -116,9 +116,8 @@ impl<'a> Children<'a> {
 
     #[inline]
     fn has_alias(&self) -> bool {
-        // SAFETY: a sequence has a place for each child that is no extra.
-        !self.aliases.is_null()
-            && unsafe { *self.aliases.add(self.structural_child_index as usize) } != 0
+        let alias = self.aliases.get(self.structural_child_index as usize);
+        alias.is_some_and(|alias| *alias != 0)
     }
 
     /// Whether callers see this child, the current one.
@@ -159,10 +158,13 @@ impl<'a> Children<'a> {
     fn go_back(&mut self, child: Subtree) {
         self.position = backtrack(self.position, child.padding());
         self.child_index = self.child_index.wrapping_sub(1);
+        if !child.is_extra() && !self.aliases.is_empty() {
+            // As in C, which should look at the child before this one. So the
+            // index grows with each way forth and back over an extra, and the
+            // node loses its field. In the end, C reads behind its tables.
+            self.structural_child_index = self.structural_child_index.saturating_sub(1);
+        }
         if let Some(&previous) = self.current() {
-            // C looks at `child` here. Then the index grows with each way
-            // forth and back over an extra, until it is behind the aliases.
-            self.structural_child_index -= u32::from(!previous.is_extra());
             self.descendant_index = (self.descendant_index)
                 .wrapping_sub(previous.visible_descendant_count())
                 .wrapping_sub(self.is_visible(previous).into());
@@ -656,15 +658,13 @@ impl TreeCursor {
             let parent = parent.subtree();
             let subtree = entry.subtree();
             let production = parent.production_id();
-            let aliases = language.alias_sequence(production);
+            let aliases = language.alias_row(production);
             let symbol_of = |tree: Subtree, index: u32| {
-                if !aliases.is_null() && !tree.is_extra() {
-                    // SAFETY: a sequence has a place for each child that is no
-                    // extra.
-                    let alias = unsafe { *aliases.add(index as usize) };
-                    if alias != 0 {
-                        return alias;
-                    }
+                if !tree.is_extra()
+                    && let Some(&alias) = aliases.get(index as usize)
+                    && alias != 0
+                {
+                    return alias;
                 }
                 tree.symbol()
             };

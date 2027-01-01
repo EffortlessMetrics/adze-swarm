@@ -70,9 +70,9 @@ There is no safe interface yet.
   allocator.
 - A query can have 1,000 patterns inside each other. A deeper one gives a syntax
   error, where C can run out of stack.
-- A cursor that goes back to a node before a comment gives the node its right
-  name and field. In C each way there and back shifts them, in the end to a place
-  behind the tables of the grammar.
+- `ts_tree_cursor_goto_previous_sibling` over a comment can give the node a wrong
+  field or alias, as in C. If a cursor goes there and back again and again, C
+  reads behind the tables of the grammar, and this crate does not.
 - After an edit you get the tree that C gives for the new text alone, parse
   states included. C's own tree after an edit can differ from that, for instance
   behind a mistake. To get that one, call `ts_parser_set_exact_reuse(parser,
