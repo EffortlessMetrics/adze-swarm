@@ -164,6 +164,7 @@ pub(crate) struct LanguageScanner<'a> {
     language: &'a TSLanguage,
     pub(crate) instance: *mut c_void,
     line: LinePosition,
+    bytes_read: usize,
     /// Every lexer state of the language, once.
     lex_states: OnceLock<Vec<u16>>,
 }
@@ -179,6 +180,7 @@ impl<'a> LanguageScanner<'a> {
             language,
             instance,
             line: LinePosition::default(),
+            bytes_read: 0,
             lex_states: OnceLock::new(),
         };
         // Tree-sitter resets a new scanner before its first scan, and some
@@ -231,12 +233,18 @@ impl<'a> LanguageScanner<'a> {
             )
         };
         self.line = cursor.line.get();
+        self.bytes_read = cursor.position.saturating_sub(position);
         if !found || lexer.result_symbol == u16::MAX {
             return None;
         }
         let slot = usize::from(lexer.result_symbol).checked_sub(1)?;
         let (start, end) = cursor.range();
         Some(ScannedToken { slot, start, end })
+    }
+
+    /// How far the last scan went, past the end that it marked too.
+    pub(crate) fn bytes_read(&self) -> usize {
+        self.bytes_read
     }
 
     /// Whether a token over `span` that the parser has not asked for can stand.

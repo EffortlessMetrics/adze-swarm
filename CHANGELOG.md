@@ -98,6 +98,9 @@ Changes for the release after 0.10.0.
 - Parsers without `glr`, and imported grammars that do not need it, such as CSS,
   HTML, JSON, Lua and Ruby, take about 30 % less time in optimized builds and a
   fifth to a third less memory on the way. Trees and messages are the same (#876).
+- Lua files with errors parse in about half the time. While a mistake is repaired,
+  the parser remembers what an external scanner found when it read far ahead and
+  does not ask it again for the same place. Results are the same (#876).
 - Files with syntax errors in an ambiguous imported grammar parse faster. Large C
   files full of macros take less than half the time, some an eighth. Results are
   the same (#876).
