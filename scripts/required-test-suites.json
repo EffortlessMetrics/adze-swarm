@@ -67,6 +67,9 @@
   "generated-compat": [
     "a_cloned_language_shares_its_tables_until_it_changes",
     "bytes_that_are_not_utf8_keep_all_positions",
+    "changed_ranges_accept_any_edit_and_damaged_text",
+    "changed_ranges_are_places_in_the_new_text",
+    "changed_ranges_hold_every_other_kind",
     "comment_extra_is_an_upstream_only_grammar_capability",
     "debug_output_names_the_kind_and_the_place",
     "generated_arithmetic_respects_the_typed_precedence_tree",

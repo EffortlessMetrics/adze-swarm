@@ -5,7 +5,7 @@
 ))]
 
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
-use adze::ts_compat::{Language, Node, Parser, Tree};
+use adze::ts_compat::{InputEdit, Language, Node, Parser, Point, Range, Tree};
 use adze_example::json_like::grammar;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -255,6 +255,189 @@ fn debug_output_names_the_kind_and_the_place() {
     let ours = root_debug("{}");
     assert!(ours.starts_with("{Node "), "{ours}");
     assert!(ours.ends_with(" (0, 0) - (0, 2)}"), "{ours}");
+}
+
+/// The one edit that turns `old` into `new`.
+fn edit_between(old: &str, new: &str) -> InputEdit {
+    let same = |pair: &(u8, u8)| pair.0 == pair.1;
+    let start_byte = old.bytes().zip(new.bytes()).take_while(same).count();
+    let (old_rest, new_rest) = (&old[start_byte..], &new[start_byte..]);
+    let back = old_rest.bytes().rev().zip(new_rest.bytes().rev());
+    let back = back.take_while(same).count();
+    let (old_end_byte, new_end_byte) = (old.len() - back, new.len() - back);
+    let point = |text: &str, at: usize| {
+        let line = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+        (text[..at].matches('\n').count(), at - line).into()
+    };
+    InputEdit {
+        start_byte,
+        old_end_byte,
+        new_end_byte,
+        start_position: point(old, start_byte),
+        old_end_position: point(old, old_end_byte),
+        new_end_position: point(new, new_end_byte),
+    }
+}
+
+/// The kinds of the nodes around each byte, from the root down.
+fn kinds_around(tree: &Tree, len: usize) -> Vec<Vec<String>> {
+    let mut around = vec![Vec::new(); len];
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        for kinds in &mut around[node.byte_range()] {
+            kinds.push(node.kind().to_string());
+        }
+        stack.extend(node.children(&mut node.walk()));
+    }
+    around
+}
+
+#[test]
+fn changed_ranges_hold_every_other_kind() {
+    use adze_example::{operator_levels, statements};
+    macro_rules! language {
+        ($grammar:path) => {{
+            use $grammar as grammar;
+            Language::from_generated(
+                grammar::GRAMMAR_NAME,
+                &grammar::LANGUAGE_DESCRIPTOR_V2,
+                &grammar::START_IDENTITY,
+            )
+            .unwrap()
+        }};
+    }
+    let json = [
+        "{}",
+        "{\"a\": 1}",
+        "{\"a\": 1,\n \"bc\": 2}\n",
+        "{\"a\": 1, 2}",
+    ];
+    let levels = ["1", "x", "1+x", "1 +\n 2*x", "(1+2) * x", "1 + + x", " x "];
+    let program = [
+        "let a = 1;",
+        "let a = 1; print 2;",
+        "print 1 + 2;\nprint 3;\n",
+        "let bc = 1 + 2 + 3;\n\nprint 3;",
+        "let = 1; print 3;",
+    ];
+    let mut compared = 0;
+    for (language, sources) in [
+        (language!(grammar), &json[..]),
+        (language!(operator_levels::grammar), &levels),
+        (language!(statements::grammar), &program),
+    ] {
+        let mut parser = Parser::new();
+        parser.set_language(&language).unwrap();
+        for old in sources {
+            for new in sources {
+                let Some(mut tree) = parser.parse(old, None) else {
+                    continue;
+                };
+                let edit = edit_between(old, new);
+                tree.edit(&edit);
+                let Some(newer) = parser.parse(new, Some(&tree)) else {
+                    continue;
+                };
+                let ranges: Vec<_> = tree.changed_ranges(&newer).collect();
+                assert!(old != new || ranges.is_empty(), "{old:?}: {ranges:?}");
+                for range in &ranges {
+                    assert!(range.end_byte <= new.len(), "{new:?}: {range:?}");
+                    let text = &new[..range.start_byte];
+                    assert_eq!(range.start_point.row, text.matches('\n').count());
+                }
+                let before = kinds_around(&tree, old.len());
+                let after = kinds_around(&newer, new.len());
+                let moved = |at: usize| match at < edit.start_byte {
+                    true => Some(at),
+                    false => (at + edit.new_end_byte).checked_sub(edit.old_end_byte),
+                };
+                for (at, kinds) in before.iter().enumerate() {
+                    let is_replaced = (edit.start_byte..edit.old_end_byte).contains(&at);
+                    let is_space = old.as_bytes()[at].is_ascii_whitespace();
+                    let now = moved(at).filter(|_| !is_replaced && !is_space);
+                    let Some(now) = now else { continue };
+                    let is_reported = ranges
+                        .iter()
+                        .any(|range| (range.start_byte..range.end_byte).contains(&now));
+                    assert!(
+                        is_reported || *kinds == after[now],
+                        "byte {at} of {old:?}, now {new:?}: {ranges:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 250, "compared only {compared} bytes");
+}
+
+#[test]
+fn changed_ranges_are_places_in_the_new_text() {
+    let changes = |old: &str, texts: &[&str]| {
+        let mut parser = Parser::new();
+        parser.set_language(json_language()).unwrap();
+        let mut tree = parser.parse(old, None).unwrap();
+        let mut last = old;
+        for text in texts {
+            tree.edit(&edit_between(last, text));
+            last = text;
+        }
+        let newer = parser.parse(last, Some(&tree)).unwrap();
+        tree.changed_ranges(&newer).collect::<Vec<_>>()
+    };
+    let old = "{\n  \"a\": 1\n}\n";
+    // Another number and another name are no other syntax.
+    let renamed = "{\n  \"bcd\": 1\n}\n";
+    assert_eq!(changes(old, &[renamed, "{\n  \"bcd\": 234\n}\n"]), []);
+    // Without an edit the trees are taken as they are.
+    assert_eq!(changes(old, &[]), []);
+    let expected = |shift: usize| Range {
+        start_byte: 10 + shift,
+        end_byte: 18 + shift,
+        start_point: Point::new(1, 8 + shift),
+        end_point: Point::new(1, 16 + shift),
+    };
+    let longer = "{\n  \"a\": 1, \"b\": 2\n}\n";
+    assert_eq!(changes(old, &[longer]), [expected(0)]);
+    // Two edits, and the second moves what the first one wrote.
+    let both = "{\n  \"abc\": 1, \"b\": 2\n}\n";
+    assert_eq!(changes(old, &[longer, both]), [expected(2)]);
+}
+
+#[test]
+fn changed_ranges_accept_any_edit_and_damaged_text() {
+    let mut parser = Parser::new();
+    parser.set_language(json_language()).unwrap();
+    let sources = ["", "[1, 2]", "[1, ", "{\"a\" 1}", "]", "\n\n[1]\n"];
+    let far = usize::MAX;
+    for old in sources {
+        for new in sources {
+            let tree = parser.parse(new, None);
+            let Some((mut old, new)) = parser.parse(old, None).zip(tree) else {
+                continue;
+            };
+            for (start_byte, old_end_byte, new_end_byte) in [
+                (0, 0, 0),
+                (1, 3, 2),
+                (3, 1, 0),
+                (0, far, 1),
+                (1, 1, far),
+                (far, far, far),
+            ] {
+                old.edit(&InputEdit {
+                    start_byte,
+                    old_end_byte,
+                    new_end_byte,
+                    start_position: (start_byte, far).into(),
+                    old_end_position: (old_end_byte, 0).into(),
+                    new_end_position: (new_end_byte, 1).into(),
+                });
+                let ranges: Vec<_> = old.changed_ranges(&new).collect();
+                assert!(ranges.iter().all(|range| range.start_byte < range.end_byte));
+                assert!(ranges.is_sorted_by(|a, b| a.end_byte < b.start_byte));
+            }
+        }
+    }
 }
 
 // Positions are byte columns on both sides (including after non-ASCII keys).
