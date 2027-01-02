@@ -90,3 +90,8 @@ harness = false
 [[bench]]
 name = "perf_snapshot"
 harness = false
+
+[[bench]]
+name = "serialization"
+harness = false
+required-features = ["serialization"]
