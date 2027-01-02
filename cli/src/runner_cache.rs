@@ -830,8 +830,21 @@ fn inspect_entry(
     invalid: InvalidManifest,
 ) -> anyhow::Result<Option<UnstartedLease>> {
     let store = open_store(config)?;
-    let Some(lease) = store.acquire(key).context(CacheStorageFailure)? else {
-        return Ok(None);
+    let lease = match store.acquire(key) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            // Byte-corrupt artifacts fail verification inside acquire, so
+            // no lease exists for lease-scoped retirement. Only the
+            // pre-build path may attempt key-specific corrupt retirement;
+            // a refused or failed attempt keeps the original error (#1269).
+            if matches!(invalid, InvalidManifest::Retire)
+                && matches!(store.retire_corrupt(key), Ok(true))
+            {
+                return Ok(None);
+            }
+            return Err(error).context(CacheStorageFailure);
+        }
     };
     let manifest = lease.manifest().context(CacheStorageFailure);
     let identity = lease.executable_identity().context(CacheStorageFailure);
@@ -2045,6 +2058,33 @@ mod tests {
             .unwrap();
         assert_eq!(lease.manifest().unwrap(), encoded);
         lease.cancel().unwrap();
+        assert!(validates(&config, &key));
+    }
+
+    #[test]
+    fn corrupt_owned_bytes_are_retired_only_for_rebuild() {
+        let root = tempfile::tempdir().unwrap();
+        let key = "b".repeat(64);
+        let encoded = manifest(&key, b"fresh");
+        let (config, original) = publish_fixture(root.path(), &key, b"fresh", &encoded);
+        // Corrupt the published executable in place: same file, wrong bytes.
+        std::fs::write(original.join(super::Artifact::Executable.name()), b"xxxxx").unwrap();
+        // Lookup never retires: the corrupt entry and its bytes stay put.
+        assert!(super::validate_entry(&config, &key).is_err());
+        assert_eq!(
+            std::fs::read(original.join(super::Artifact::Executable.name())).unwrap(),
+            b"xxxxx"
+        );
+        // The pre-build path may retire the corrupt entry so the same key
+        // can be published again instead of staying Busy forever (#1269).
+        assert!(
+            super::inspect_entry(&config, &key, super::InvalidManifest::Retire)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!original.exists());
+        let (_, replacement) = publish_fixture(root.path(), &key, b"fresh", &encoded);
+        assert_ne!(replacement, original);
         assert!(validates(&config, &key));
     }
 

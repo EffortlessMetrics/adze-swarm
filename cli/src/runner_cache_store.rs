@@ -735,11 +735,25 @@ impl Store {
                     });
                 }
             }
-            if !namespace.retire_matching(None)? {
+            if !namespace.retire_matching(RetireMode::Capacity)? {
                 return Err(StoreError::Capacity);
             }
         }
         Err(StoreError::Capacity)
+    }
+
+    /// Retire a published entry whose bytes failed store verification, so
+    /// its key can be reserved again. Only the exact entry observed under
+    /// the namespace and slot locks is eligible: no durable runs, and every
+    /// recorded artifact still present under its recorded name and file
+    /// identity. Contents are deliberately not re-verified — corruption is
+    /// the reason for the call — but an unknown name, a replaced file or a
+    /// live owner retains the entry and reports the refusal (#1269).
+    pub(crate) fn retire_corrupt(&self, key: &str) -> Result<bool> {
+        if !valid_key(key) {
+            return Err(invalid("invalid entry key"));
+        }
+        self.namespace()?.retire_matching(RetireMode::Corrupt(key))
     }
 
     pub(crate) fn acquire(&self, key: &str) -> Result<Option<UnstartedLease>> {
@@ -907,10 +921,9 @@ impl NamespaceGuard {
 
     // Capacity pressure may choose any eligible entry. Manifest rejection
     // only permits the exact publication inspected by the failed validator.
-    fn retire_matching(
-        &mut self,
-        rejected: Option<(&str, Token, &[ArtifactRecord])>,
-    ) -> Result<bool> {
+    // Corrupt retirement permits only the named key, and proves ownership
+    // by recorded names and file identities instead of contents (#1269).
+    fn retire_matching(&mut self, mode: RetireMode<'_>) -> Result<bool> {
         let mut eligible: Vec<_> = self
             .state
             .slots
@@ -923,9 +936,13 @@ impl NamespaceGuard {
                     runs,
                     files,
                 }) if runs.is_empty()
-                    && rejected.is_none_or(|(wanted, observed, artifacts)| {
-                        wanted == key && observed == *token && artifacts == files.as_slice()
-                    }) =>
+                    && match mode {
+                        RetireMode::Capacity => true,
+                        RetireMode::Rejected(wanted, observed, artifacts) => {
+                            wanted == key && observed == *token && artifacts == files.as_slice()
+                        }
+                        RetireMode::Corrupt(wanted) => wanted == key,
+                    } =>
                 {
                     Some((token.id, index))
                 }
@@ -952,7 +969,14 @@ impl NamespaceGuard {
             }
             // No phase change until every file still has its original
             // identity and contents, including during unrelated eviction.
-            verify_artifacts(&self.store.entry_path(token), &files)?;
+            // A corrupt entry is the exception: its contents already failed
+            // verification, so ownership is proved by identity alone.
+            let corrupt = matches!(mode, RetireMode::Corrupt(_));
+            if corrupt {
+                verify_identities(&self.store.entry_path(token), &files)?;
+            } else {
+                verify_artifacts(&self.store.entry_path(token), &files)?;
+            }
             let retirer = self.state.token(index, token.generation)?;
             self.state.slots[index].entry = Some(Entry::Retiring {
                 token,
@@ -961,7 +985,7 @@ impl NamespaceGuard {
                 retirer,
             });
             self.persist(false)?;
-            remove_known_files(&self.store.entry_path(token), &files)?;
+            remove_known_files(&self.store.entry_path(token), &files, corrupt)?;
             self.state.slots[index].entry = None;
             self.persist(false)?;
             drop(slot_lock);
@@ -1029,7 +1053,25 @@ fn verify_names(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
     Ok(())
 }
 
-fn remove_known_files(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
+/// Why an entry is being retired, and therefore what proves that its
+/// files are still the store's own.
+enum RetireMode<'a> {
+    Capacity,
+    Rejected(&'a str, Token, &'a [ArtifactRecord]),
+    Corrupt(&'a str),
+}
+
+/// Names and file identities, without contents. Corrupt-byte retirement
+/// proves ownership this way; anything unknown or replaced refuses.
+fn verify_identities(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
+    verify_names(directory, files)?;
+    for file in files {
+        drop(open_owned_artifact(directory, file)?);
+    }
+    Ok(())
+}
+
+fn remove_known_files(directory: &Path, files: &[ArtifactRecord], corrupt: bool) -> Result<()> {
     verify_names(directory, files)?;
     // Never unlink via a published pathname after a separate identity check.
     // Claim all names into a fresh private directory, then verify the files
@@ -1050,7 +1092,11 @@ fn remove_known_files(directory: &Path, files: &[ArtifactRecord]) -> Result<()> 
             std::fs::rename(directory.join(name), claimed.join(name)),
         )?;
     }
-    verify_artifacts(&claimed, files)?;
+    if corrupt {
+        verify_identities(&claimed, files)?;
+    } else {
+        verify_artifacts(&claimed, files)?;
+    }
     for file in files {
         disk(
             "retire owned artifact",
@@ -1334,7 +1380,7 @@ impl UnstartedLease {
         self.cancel()?;
         store
             .namespace()?
-            .retire_matching(Some((key, entry, &files)))
+            .retire_matching(RetireMode::Rejected(key, entry, &files))
     }
 
     pub(crate) fn cancel(self) -> Result<()> {
