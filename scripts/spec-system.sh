@@ -45,6 +45,15 @@ toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.
   trap 'rmdir "$build_dir"' EXIT
   cd "$build_dir"
   export RUSTUP_TOOLCHAIN="$toolchain" ADZE_CARGO_ALLOW_REVISION="$revision"
+  # RUSTUP_TOOLCHAIN only takes effect through the rustup shims. When cargo
+  # resolves to a system binary instead, the build below fails with a
+  # misleading manifest error (for example `resolver` setting `3` from an
+  # old cargo), so refuse here with the actual requirement.
+  resolved=$(cargo --version | awk '{print $2}')
+  if [[ "$resolved" != "$toolchain" ]]; then
+    echo "spec-system: this script needs Rust $toolchain (from rust-toolchain.toml) via the rustup shims, but cargo resolved to $resolved. Install rustup and the $toolchain toolchain, or put the rustup shims first on PATH." >&2
+    exit 1
+  fi
   # --target-dir alone leaves intermediates under a configured build-dir.
   # The adapter must link only artifacts from this pinned checkout.
   CARGO_BUILD_BUILD_DIR="$tree/target" \
