@@ -985,7 +985,11 @@ fn registry_config_json(dl_url: &str) -> String {
 }
 
 const HTTP_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const HTTP_READER_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+// After the child is reaped its pipes reach EOF, so readers finish almost
+// immediately; this is only the bound for a descendant holding a pipe open.
+// 100ms was short enough for a descheduled reader thread to lose its final
+// bytes on a loaded runner (#1233).
+const HTTP_READER_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 const HTTP_PORT_LINE_LIMIT: usize = 64;
 const HTTP_STDERR_LIMIT: usize = 8192;
 
@@ -2858,7 +2862,12 @@ binary.write_text('installed fixture')
 
     fn server_test_limits() -> ServerStartupLimits {
         ServerStartupLimits {
-            timeout: std::time::Duration::from_secs(2),
+            // The handshake event (port line, EOF, or exit) decides the
+            // outcome; this is only the bound for a child that never
+            // answers. 2s was short enough for Python cold-start on a
+            // loaded runner to be misclassified as Timeout (#1233). The
+            // explicit 150ms negative timeout test is unaffected.
+            timeout: std::time::Duration::from_secs(60),
             port_line_bytes: 16,
             stderr_bytes: 1024,
         }
@@ -3218,17 +3227,16 @@ binary.write_text('installed fixture')
     }
 
     fn registry_http_get(port: u16, path: &str) -> String {
+        // Generous bounds: a loaded runner must not turn a healthy local
+        // server into a connection failure (#1233).
+        let timeout = std::time::Duration::from_secs(60);
         let mut connection = std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
-            std::time::Duration::from_secs(2),
+            timeout,
         )
         .expect("loopback registry connection");
-        connection
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        connection
-            .set_write_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
+        connection.set_read_timeout(Some(timeout)).unwrap();
+        connection.set_write_timeout(Some(timeout)).unwrap();
         write!(connection, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
         let mut response = String::new();
         connection.read_to_string(&mut response).unwrap();
