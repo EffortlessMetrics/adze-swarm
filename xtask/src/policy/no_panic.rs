@@ -2051,10 +2051,15 @@ fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
 }
 
 fn ignored_directory(name: &str) -> bool {
+    // `grammar_*` directories are generated parser output, never committed
+    // source: `tool/.gitignore` declares them (under wrappers such as `a/`,
+    // `flat/`, `relative/`) as build_parser test artifacts, and no tracked
+    // directory uses the prefix. Pruning them keeps a checkout where the
+    // tool tests already ran from failing this gate on stale build output.
     matches!(
         name,
         "target" | ".git" | "node_modules" | "corpus" | "baselines" | "clippy-report"
-    )
+    ) || name.starts_with("grammar_")
 }
 
 fn scan_file(path: &Path, rel: &str, scope: Scope) -> std::result::Result<Vec<Finding>, String> {
@@ -3074,6 +3079,35 @@ mod tests {
         assert_eq!(scope("runtime/derive/src/lib.rs"), "production");
         assert_eq!(scope("runtime/fuzz/fuzz_targets/target.rs"), "out_of_scope");
         assert_eq!(scope("runtime/fuzz/nested/src/deep.rs"), "out_of_scope");
+    }
+
+    #[test]
+    fn test_scan_workspace_skips_generated_grammar_output_dirs() {
+        // `tool/.gitignore` declares `grammar_*/` (and wrappers such as
+        // `a/`, `flat/`, `relative/`) as generated build_parser test
+        // artifacts. Generated parsers left in the tree by a test run are
+        // build output, not production source: they must not enter the
+        // scan at all, or `just ci-supported` fails on any checkout where
+        // the tool tests ran before the gate.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write fixture");
+        };
+        let body = "fn f(v: &[i32]) -> i32 { v[0] }\n";
+        write("tool/src/lib.rs", body);
+        write("tool/grammar_demo/parser_demo.rs", body);
+        write("tool/a/b/grammar_deep/parser_deep.rs", body);
+
+        let (findings, stats) = scan_workspace(dir.path(), &["tool/".to_string()]).expect("scan");
+        assert!(stats.failed.is_empty(), "{:?}", stats.failed);
+        assert_eq!(stats.production_files, 1);
+        assert_eq!(stats.scanned, 1);
+        assert!(
+            findings.iter().all(|f| f.path == "tool/src/lib.rs"),
+            "generated parser output must not be scanned: {findings:?}"
+        );
     }
 
     #[test]
