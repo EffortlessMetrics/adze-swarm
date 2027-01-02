@@ -156,6 +156,69 @@ fn test_retire_published_allows_same_key_reserve_and_preserves_active() {
 }
 
 #[test]
+fn test_retire_corrupt_recovers_key_and_republishes_new_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 2, 1024);
+    let original = publish(&store, 1);
+    let directory = store.entry_path(original);
+    // Corrupt the executable in place: same file, wrong bytes.
+    std::fs::write(directory.join(Artifact::Executable.name()), b"xyz").unwrap();
+    assert!(store.acquire(&key(1)).is_err());
+    assert!(matches!(
+        store.reserve(&key(1), 64),
+        Err(StoreError::Busy("entry key"))
+    ));
+    assert!(store.retire_corrupt(&key(1)).unwrap());
+    assert!(!directory.exists());
+    // The same key reserves and republishes as a new generation.
+    let replacement = publish(&store, 1);
+    assert_ne!(replacement, original);
+    assert_eq!(
+        store.inspect(&key(1)).unwrap(),
+        Some(b"literal manifest".to_vec())
+    );
+}
+
+#[test]
+fn test_retire_corrupt_preserves_active_unknown_and_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 3, 4096);
+
+    // A durable unstarted run blocks corrupt retirement of its own entry.
+    let active_token = publish(&store, 1);
+    let active_dir = store.entry_path(active_token);
+    let lease = store.acquire(&key(1)).unwrap().unwrap();
+    std::fs::write(active_dir.join(Artifact::Executable.name()), b"xyz").unwrap();
+    assert!(!store.retire_corrupt(&key(1)).unwrap());
+    assert_eq!(
+        std::fs::read(active_dir.join(Artifact::Executable.name())).unwrap(),
+        b"xyz"
+    );
+    lease.cancel().unwrap();
+    // Once the run is gone, the same corrupt entry retires.
+    assert!(store.retire_corrupt(&key(1)).unwrap());
+
+    // Unknown extra content is never deletion authority.
+    let unknown_token = publish(&store, 3);
+    let unknown_dir = store.entry_path(unknown_token);
+    std::fs::write(unknown_dir.join(Artifact::Executable.name()), b"xyz").unwrap();
+    let sentinel = unknown_dir.join("unclaimed.txt");
+    std::fs::write(&sentinel, b"keep").unwrap();
+    assert!(store.retire_corrupt(&key(3)).is_err());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    std::fs::remove_file(&sentinel).unwrap();
+
+    // A replaced file (new identity) refuses and is preserved.
+    let executable = unknown_dir.join(Artifact::Executable.name());
+    let moved = root.path().join("moved original");
+    std::fs::rename(&executable, &moved).unwrap();
+    std::fs::write(&executable, b"xyz").unwrap();
+    assert!(store.retire_corrupt(&key(3)).is_err());
+    assert_eq!(std::fs::read(&executable).unwrap(), b"xyz");
+    assert_eq!(std::fs::read(&moved).unwrap(), b"xyz");
+}
+
+#[test]
 fn test_owned_copy_preserves_literal_bytes_and_refuses_replacement() {
     let root = tempfile::tempdir().unwrap();
     let store = open_test_store(root.path(), 2, 1024);
@@ -1193,7 +1256,7 @@ fn test_stale_rejection_cannot_retire_new_publication_for_same_key() {
         !store
             .namespace()
             .unwrap()
-            .retire_matching(Some((&key(1), first, &observed)))
+            .retire_matching(RetireMode::Rejected(&key(1), first, &observed))
             .unwrap()
     );
     assert_eq!(record(&store), before);
@@ -1249,7 +1312,7 @@ fn test_rejection_respects_exclusive_slot_and_unknown_execution() {
             !store
                 .namespace()
                 .unwrap()
-                .retire_matching(Some((&key(1), token, &files)))
+                .retire_matching(RetireMode::Rejected(&key(1), token, &files))
                 .unwrap()
         );
         assert_eq!(record(&store), before);
@@ -1344,7 +1407,7 @@ fn test_retirement_rechecks_bytes_after_the_initial_verification() {
             b"xyz"
         };
         std::fs::write(&path, expected).unwrap();
-        assert!(remove_known_files(&directory, files).is_err());
+        assert!(remove_known_files(&directory, files, false).is_err());
         let entries: Vec<_> = std::fs::read_dir(&directory)
             .unwrap()
             .map(|entry| entry.unwrap().path())
