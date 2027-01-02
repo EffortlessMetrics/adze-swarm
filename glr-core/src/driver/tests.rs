@@ -483,14 +483,16 @@ fn recovery_bounds_the_bytes_of_failed_reads() {
 }
 
 /// All of the unusable text is pending until some token can be read. Copying it
-/// at every step took minutes here.
+/// at every step takes time that grows with the square of the length. The text
+/// is long enough for that to take several times the limit. The search for a
+/// repair is bounded and takes most of the time, far more on a busy machine.
 #[test]
 fn recovery_takes_linear_time_on_a_long_run_of_unusable_tokens() {
-    let input = format!("a{}", "c".repeat(200_000));
+    let input = format!("a{}", "c".repeat(800_000));
     let started = std::time::Instant::now();
     let parsed = recover(&input).unwrap_or_else(|failure| panic!("{failure:?}"));
     assert_eq!(parsed.errors.len(), 1);
-    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    assert!(started.elapsed().as_secs() < 120, "{:?}", started.elapsed());
 }
 
 /// Both readings of `o` stay open to the end, on two stacks that share only the
